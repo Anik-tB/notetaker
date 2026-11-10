@@ -119,6 +119,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         var valid = false
         var scale = 0f
         var lastFrame = 0L
+        /** Strokes added since [node] was recorded: drawn on a light overlay until merged. */
+        val pending = ArrayList<PageItem>()
+        val overlay = RenderNode("tile-new")
+        var overlayValid = false
     }
 
     private class Nodes {
@@ -134,7 +138,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
 
         fun discard() {
-            tiles.values.forEach { it.node.discardDisplayList() }
+            tiles.values.forEach { it.node.discardDisplayList(); it.overlay.discardDisplayList() }
             tiles.clear()
         }
     }
@@ -328,8 +332,26 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     /** Called by the host when a page's items changed or finished loading. */
-    fun onPageContentChanged(pageId: Long, dirty: RectF? = null) {
+    fun onPageContentChanged(pageId: Long, dirty: RectF? = null, added: List<PageItem>? = null) {
         val n = nodes[pageId]
+        if (added != null && n != null && selection?.pageId != pageId) {
+            // Fast path for new strokes: don't re-render the band (cost grows with everything
+            // already written); put the stroke on the band's overlay and merge when writing pauses.
+            for (item in added) {
+                val b = item.bounds
+                for ((i, t) in n.tiles) {
+                    if ((i + 1) * TILE >= b.top - 4f && i * TILE <= b.bottom + 4f && t.valid) {
+                        t.pending += item
+                        t.overlayValid = false
+                        if (t.pending.size > 60) t.valid = false
+                    }
+                }
+            }
+            removeCallbacks(mergeOverlays)
+            postDelayed(mergeOverlays, 1200)
+            surface.invalidate()
+            return
+        }
         if (dirty == null) n?.invalidateAll() else n?.invalidate(dirty.top - 8f, dirty.bottom + 8f)
         if (selection?.pageId == pageId) {
             // Keep the selection in sync with undo/redo: drop items that no longer exist.
@@ -429,6 +451,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     val k = zoom / t.scale
                     canvas.scale(k, k)
                     canvas.drawRenderNode(t.node)
+                    if (t.pending.isNotEmpty()) {
+                        if (!t.overlayValid || !t.overlay.hasDisplayList()) recordOverlay(t, i, page)
+                        canvas.drawRenderNode(t.overlay)
+                    }
                     canvas.restore()
                 }
 
@@ -446,13 +472,38 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
     }
 
+    /** Writing paused: fold overlay strokes back into the cached bands. */
+    private val mergeOverlays = Runnable {
+        if (mode == Mode.INK) { postDelayed(mergeOverlaysRef(), 800); return@Runnable }
+        var any = false
+        for (n in nodes.values) for (t in n.tiles.values) if (t.pending.isNotEmpty()) { t.valid = false; any = true }
+        if (any) surface.invalidate()
+    }
+    private fun mergeOverlaysRef(): Runnable = mergeOverlays
+
+    private fun recordOverlay(t: Tile, index: Int, page: Page) {
+        val top = index * TILE
+        val bottom = min(top + TILE, page.height)
+        val wPx = ceil(page.width * t.scale).toInt().coerceAtLeast(1)
+        val hPx = ceil((bottom - top + 2f / t.scale) * t.scale).toInt().coerceAtLeast(1)
+        t.overlay.setPosition(0, 0, wPx, hPx)
+        val c = t.overlay.beginRecording(wPx, hPx)
+        c.scale(t.scale, t.scale)
+        c.translate(0f, -top)
+        c.clipRect(0f, top, page.width, bottom + 2f / t.scale)
+        m2.setScale(t.scale, t.scale)
+        renderer.drawItems(c, t.pending, m2, PaperColors.isDark(page.paperColor))
+        t.overlay.endRecording()
+        t.overlayValid = true
+    }
+
     /** Frees GPU layers of bands not drawn for a while (keeps memory flat on long notebooks). */
     private fun releaseOffscreenTiles() {
         for (n in nodes.values) {
             val it = n.tiles.entries.iterator()
             while (it.hasNext()) {
                 val e = it.next()
-                if (frame - e.value.lastFrame > 120) { e.value.node.discardDisplayList(); it.remove() }
+                if (frame - e.value.lastFrame > 120) { e.value.node.discardDisplayList(); e.value.overlay.discardDisplayList(); it.remove() }
             }
         }
     }
@@ -513,6 +564,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         t.node.endRecording()
         t.valid = true
         t.scale = scale
+        t.pending.clear()
+        t.overlay.discardDisplayList()
     }
 
     private fun recordSelection(page: Page) {

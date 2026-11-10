@@ -43,7 +43,7 @@ class EditorSession(
 
     /** Called (main thread) when a page's content changed or finished loading. */
     /** [dirty] = page area that changed (null = whole page). */
-    var onPageChanged: (pageId: Long, dirty: RectF?) -> Unit = { _, _ -> }
+    var onPageChanged: (pageId: Long, dirty: RectF?, added: List<PageItem>?) -> Unit = { _, _, _ -> }
     var onUndoState: (canUndo: Boolean, canRedo: Boolean) -> Unit = { _, _ -> }
     var onPagesChanged: () -> Unit = {}
     var recognitionLanguage: String = "en-US"
@@ -74,7 +74,7 @@ class EditorSession(
                 val c = repo.loadContent(notebookId, pageId)
                 loading.remove(pageId)
                 if (!contents.containsKey(pageId)) contents[pageId] = c
-                onPageChanged(pageId, null)
+                onPageChanged(pageId, null, null)
             }
         }
         return null
@@ -97,8 +97,12 @@ class EditorSession(
             if (undoStack.size > 300) undoStack.removeFirst()
             redoStack.clear()
         }
-        changed(action.pageId, dirtyOf(action))
+        changed(action.pageId, dirtyOf(action), pureAdd(action))
     }
+
+    /** Only new ink was added (the common case while writing): the view can draw it incrementally. */
+    private fun pureAdd(a: EditAction): List<PageItem>? =
+        if (a.removed.isEmpty() && a.added.isNotEmpty() && a.added.all { it is InkItem }) a.added else null
 
     /** Records an action whose effect was already applied to the content (e.g. live erasing). */
     fun recordApplied(action: EditAction) {
@@ -115,7 +119,7 @@ class EditorSession(
         c.removeAll(a.added)
         c.addAll(a.removed)
         redoStack.addLast(a)
-        changed(a.pageId, dirtyOf(a))
+        changed(a.pageId, dirtyOf(a), null)
         return a.pageId
     }
 
@@ -125,7 +129,7 @@ class EditorSession(
         c.removeAll(a.removed)
         c.addAll(a.added)
         undoStack.addLast(a)
-        changed(a.pageId, dirtyOf(a))
+        changed(a.pageId, dirtyOf(a), pureAdd(a))
         return a.pageId
     }
 
@@ -155,12 +159,12 @@ class EditorSession(
         return RectF(all.first().bounds).apply { all.forEach { union(it.bounds) } }
     }
 
-    private fun changed(pageId: Long, area: RectF?) {
+    private fun changed(pageId: Long, area: RectF?, added: List<PageItem>? = null) {
         everChanged = true
-        maybeGrow(pageId)
+        maybeGrow(pageId, added)
         dirty += pageId
         notifyUndo()
-        onPageChanged(pageId, area)
+        onPageChanged(pageId, area, added)
         scheduleSave()
     }
 
@@ -168,12 +172,13 @@ class EditorSession(
      * Infinite pages: keep [GROW_MARGIN] units of empty paper below the lowest item, growing in
      * steps so the layout doesn't shift on every stroke. Pages never shrink by themselves.
      */
-    private fun maybeGrow(pageId: Long) {
+    private fun maybeGrow(pageId: Long, added: List<PageItem>? = null) {
         val page = page(pageId) ?: return
         if (!page.infinite) return
         val c = contents[pageId] ?: return
         var bottom = 0f
-        for (item in c.items) bottom = maxOf(bottom, item.bounds.bottom)
+        // New strokes only: check just them instead of scanning the whole page.
+        for (item in added ?: c.items) bottom = maxOf(bottom, item.bounds.bottom)
         val needed = bottom + GROW_MARGIN
         if (needed <= page.height) return
         val newHeight = kotlin.math.ceil(needed / GROW_STEP) * GROW_STEP

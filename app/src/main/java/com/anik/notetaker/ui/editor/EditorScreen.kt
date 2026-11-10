@@ -146,8 +146,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     DisposableEffect(Unit) {
         session.recognitionLanguage = prefs.recognitionLang
         session.recognitionEnabled = prefs.recognitionEnabled
-        session.onPageChanged = { id, dirty ->
-            view.onPageContentChanged(id, dirty)
+        session.onPageChanged = { id, dirty, added ->
+            view.onPageContentChanged(id, dirty, added)
             if (showPages) versions[id] = (versions[id] ?: 0) + 1
         }
         session.onUndoState = { u, r -> canUndo = u; canRedo = r }
@@ -177,7 +177,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         KeyBus.handler = { e -> handleKey(e, view, session, { tools }, { tools = it }, { showAi }) }
         onDispose {
             prefs.saveTools(view.tools)
-            session.onPageChanged = { _, _ -> }
+            session.onPageChanged = { _, _, _ -> }
             session.onPagesChanged = {}
             KeyBus.handler = null
             val idx = view.currentPageIndex
