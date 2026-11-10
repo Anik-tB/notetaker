@@ -164,7 +164,7 @@ fun NewNotebookDialog(onDismiss: () -> Unit, onCreate: (NewNotebookSpec) -> Unit
             }
         },
         confirmButton = {
-            TextButton(onClick = { onCreate(NewNotebookSpec(title.ifBlank { "Untitled" }, template, paper, size, cover)) }) { Text("Create") }
+            TextButton(onClick = { onCreate(NewNotebookSpec(title.trim(), template, paper, size, cover)) }) { Text("Create") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

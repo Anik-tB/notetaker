@@ -23,12 +23,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -88,10 +90,13 @@ fun PagesPanel(
     onMove: (Int, Int) -> Unit,
     onStyle: (Page) -> Unit,
     onClear: (Page) -> Unit,
+    onBookmark: (Page) -> Unit,
     onDelete: (Page) -> Unit,
     onClose: () -> Unit,
 ) {
     val listState = rememberLazyListState()
+    var onlyBookmarks by remember { mutableStateOf(false) }
+    val visible = pages.withIndex().filter { !onlyBookmarks || it.value.bookmarked }
     LaunchedEffect(Unit) { listState.scrollToItem(currentIndex.coerceAtLeast(0)) }
     Surface(Modifier.padding(12.dp).width(264.dp).fillMaxHeight(), shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surface, shadowElevation = 14.dp) {
@@ -100,17 +105,26 @@ fun PagesPanel(
                 Text("Pages (${pages.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close") }
             }
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!onlyBookmarks, { onlyBookmarks = false }, label = { Text("All") })
+                FilterChip(onlyBookmarks, { onlyBookmarks = true }, label = { Text("Bookmarked") },
+                    leadingIcon = { Icon(Icons.Default.Bookmark, null, Modifier.size(16.dp)) })
+            }
+            if (onlyBookmarks && visible.isEmpty()) Text("No bookmarks yet. Use ⋮ → Bookmark this page.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(16.dp))
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                itemsIndexed(pages, key = { _, p -> p.id }) { i, page ->
+                items(visible.size, key = { visible[it].value.id }) { k ->
+                    val (i, page) = visible[k]
                     PageThumb(session, page, i, i == currentIndex, versions[page.id] ?: 0, pages.size,
                         onClick = { onGo(i) }, onAddAfter = { onAddAfter(page) }, onDuplicate = { onDuplicate(page) },
                         onMove = { to -> onMove(i, to) }, onStyle = { onStyle(page) }, onClear = { onClear(page) },
-                        onDelete = { onDelete(page) })
+                        onBookmark = { onBookmark(page) }, onDelete = { onDelete(page) })
                 }
             }
             HorizontalDivider()
@@ -125,7 +139,7 @@ fun PagesPanel(
 private fun PageThumb(
     session: EditorSession, page: Page, index: Int, current: Boolean, version: Int, count: Int,
     onClick: () -> Unit, onAddAfter: () -> Unit, onDuplicate: () -> Unit, onMove: (Int) -> Unit,
-    onStyle: () -> Unit, onClear: () -> Unit, onDelete: () -> Unit,
+    onStyle: () -> Unit, onClear: () -> Unit, onBookmark: () -> Unit, onDelete: () -> Unit,
 ) {
     val bmp by produceState<Bitmap?>(null, page, version) {
         if (version > 0) kotlinx.coroutines.delay(400) // let fast edits settle before re-rendering
@@ -141,6 +155,8 @@ private fun PageThumb(
                 .clickable(onClick = onClick)
         ) {
             bmp?.let { Image(it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxSize()) }
+            if (page.bookmarked) Icon(Icons.Default.Bookmark, "Bookmarked", tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(22.dp))
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${index + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = if (current) FontWeight.Bold else FontWeight.Normal)
@@ -151,6 +167,7 @@ private fun PageThumb(
                     DropdownMenuItem(text = { Text("Duplicate") }, onClick = { menu = false; onDuplicate() })
                     if (index > 0) DropdownMenuItem(text = { Text("Move up") }, onClick = { menu = false; onMove(index - 1) })
                     if (index < count - 1) DropdownMenuItem(text = { Text("Move down") }, onClick = { menu = false; onMove(index + 1) })
+                    DropdownMenuItem(text = { Text(if (page.bookmarked) "Remove bookmark" else "Bookmark") }, onClick = { menu = false; onBookmark() })
                     DropdownMenuItem(text = { Text("Template & paper…") }, onClick = { menu = false; onStyle() })
                     DropdownMenuItem(text = { Text("Clear page") }, onClick = { menu = false; onClear() })
                     DropdownMenuItem(text = { Text("Delete page", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; onDelete() })

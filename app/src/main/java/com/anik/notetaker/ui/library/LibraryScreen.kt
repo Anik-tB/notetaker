@@ -41,6 +41,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Close
@@ -90,10 +98,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anik.notetaker.NoteApp
+import com.anik.notetaker.data.AutoBackup
 import com.anik.notetaker.data.CoverColors
 import com.anik.notetaker.data.Exporter
 import com.anik.notetaker.data.Folder
 import com.anik.notetaker.data.Notebook
+import com.anik.notetaker.ui.Auth
 import com.anik.notetaker.ui.ColorDot
 import com.anik.notetaker.ui.ConfirmDialog
 import com.anik.notetaker.ui.NewNotebookDialog
@@ -136,6 +146,20 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     var sortMenu by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<String?>(null) }
     var hits by remember { mutableStateOf<List<HitRow>>(emptyList()) }
+    var listView by remember { mutableStateOf(app.prefs.libraryList) }
+    val pageCounts by repo.pageCounts().collectAsState(initial = emptyList()).let { st ->
+        androidx.compose.runtime.derivedStateOf { st.value.associate { it.notebookId to it.count } }
+    }
+    val backupStatus by AutoBackup.status.collectAsState()
+    LaunchedEffect(Unit) { AutoBackup.refresh(app.prefs) }
+
+    /** Opens a notebook; locked ones ask for fingerprint / face / PIN first. */
+    fun open(nb: Notebook, pageId: Long?) {
+        val act = activity
+        if (nb.locked && act != null) {
+            Auth.authenticate(act, "Unlock “${nb.title}”", "This notebook is locked", onSuccess = { onOpen(nb.id, pageId) })
+        } else onOpen(nb.id, pageId)
+    }
 
     val currentFolderId = (filter as? Filter.InFolder)?.folder?.id
 
@@ -245,7 +269,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
             ) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
                     val title = when (val f = filter) {
-                        Filter.All -> "All notes"
+                        Filter.All -> greeting()
                         Filter.Favorites -> "Favorites"
                         Filter.Trash -> "Recently deleted"
                         is Filter.InFolder -> f.folder.name
@@ -253,12 +277,26 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                     Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(if (query.isBlank()) title else "Search", style = MaterialTheme.typography.headlineMedium)
-                            Text(
-                                if (query.isBlank()) "${shown.size} notebook" + (if (shown.size == 1) "" else "s") else "${hits.size} matching pages",
-                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                                Text(
+                                    when {
+                                        query.isNotBlank() -> "${hits.size} matching pages"
+                                        filter == Filter.All -> java.text.SimpleDateFormat("EEEE, MMMM d", java.util.Locale.getDefault()).format(java.util.Date())
+                                        else -> "${shown.size} notebook" + (if (shown.size == 1) "" else "s")
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (filter == Filter.All && query.isBlank()) {
+                                    Spacer(Modifier.width(12.dp))
+                                    BackupBadge(backupStatus, onSettings)
+                                }
+                            }
                         }
-                        SearchPill(query, { query = it }, Modifier.width(340.dp))
+                        SearchPill(query, { query = it }, Modifier.width(320.dp))
+                        Spacer(Modifier.width(4.dp))
+                        IconButton(onClick = { listView = !listView; app.prefs.libraryList = listView }) {
+                            Icon(if (listView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList, if (listView) "Grid view" else "List view")
+                        }
                         Box {
                             IconButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort") }
                             DropdownMenu(sortMenu, { sortMenu = false }) {
@@ -278,33 +316,61 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                     }
 
                     if (query.isNotBlank()) {
-                        SearchResults(hits) { onOpen(it.notebook.id, it.pageId) }
-                    } else if (shown.isEmpty()) {
-                        EmptyState(filter == Filter.Trash) { showNew = true }
+                        SearchResults(hits) { h -> open(h.notebook, h.pageId) }
                     } else {
-                        if (filter == Filter.Trash) {
-                            var confirmEmpty by remember { mutableStateOf(false) }
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
-                                Text("Items stay here until you delete them.", style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { confirmEmpty = true }) { Text("Empty", color = MaterialTheme.colorScheme.error) }
-                            }
-                            if (confirmEmpty) ConfirmDialog("Empty trash?", "Permanently delete ${trashed.size} notebooks. This can't be undone.",
-                                onDismiss = { confirmEmpty = false }) { scope.launch { trashed.forEach { repo.deleteForever(it) } } }
-                        }
+                        var confirmEmpty by remember { mutableStateOf(false) }
+                        if (confirmEmpty) ConfirmDialog("Empty trash?", "Permanently delete ${trashed.size} notebooks. This can't be undone.",
+                            onDismiss = { confirmEmpty = false }) { scope.launch { trashed.forEach { repo.deleteForever(it) } } }
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(176.dp),
+                            columns = if (listView) GridCells.Fixed(1) else GridCells.Adaptive(176.dp),
                             horizontalArrangement = Arrangement.spacedBy(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(26.dp),
-                            contentPadding = PaddingValues(top = 4.dp, bottom = 120.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (listView) 8.dp else 26.dp),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 130.dp),
                         ) {
-                            if (filter == Filter.All && sort == 0 && shown.size > 4) {
-                                item(span = { GridItemSpan(maxLineSpan) }) {
-                                    Text("Recent", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 2.dp))
+                            if (filter == Filter.All) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "actions") {
+                                    QuickActions(
+                                        onNotebook = { showNew = true },
+                                        onQuick = { scope.launch { onOpen(repo.createQuickNote(null), null) } },
+                                        onPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
+                                        onScan = { startScan() },
+                                        onImages = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    )
+                                }
+                                val recent = notebooks.sortedByDescending { it.updatedAt }.take(3)
+                                if (recent.isNotEmpty() && notebooks.size > 1) {
+                                    item(span = { GridItemSpan(maxLineSpan) }, key = "continue-title") { SectionTitle("Continue writing") }
+                                    item(span = { GridItemSpan(maxLineSpan) }, key = "continue") {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                                            recent.forEach { nb ->
+                                                ContinueCard(nb, pageCounts[nb.id] ?: 0, Modifier.weight(1f)) { open(nb, null) }
+                                            }
+                                            repeat(3 - recent.size) { Spacer(Modifier.weight(1f)) }
+                                        }
+                                    }
+                                }
+                                if (shown.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "all-title") {
+                                    SectionTitle("All notebooks", "${shown.size}")
+                                }
+                            }
+                            if (filter == Filter.Trash && trashed.isNotEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "trash-bar") {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Items stay here until you delete them.", style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { confirmEmpty = true }) { Text("Empty", color = MaterialTheme.colorScheme.error) }
+                                    }
+                                }
+                            }
+                            if (shown.isEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "empty") {
+                                    Box(Modifier.fillMaxWidth().height(420.dp)) { EmptyState(filter == Filter.Trash) { showNew = true } }
                                 }
                             }
                             items(shown, key = { it.id }) { nb ->
-                                NotebookCard(nb, folders, onOpen = { if (!nb.trashed) onOpen(nb.id, null) }, onProgress = { progress = it })
+                                val count = pageCounts[nb.id] ?: 0
+                                if (listView) NotebookRow(nb, count, folders, onOpen = { if (!nb.trashed) open(nb, null) }, onProgress = { progress = it })
+                                else NotebookCard(nb, count, folders, onOpen = { if (!nb.trashed) open(nb, null) }, onProgress = { progress = it })
                             }
                         }
                     }
@@ -474,21 +540,10 @@ private fun FolderItem(f: Folder, count: Int, selected: Boolean, onClick: () -> 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NotebookCard(nb: Notebook, folders: List<Folder>, onOpen: () -> Unit, onProgress: (String?) -> Unit) {
-    val repo = NoteApp.instance.repo
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+private fun NotebookCard(nb: Notebook, pages: Int, folders: List<Folder>, onOpen: () -> Unit, onProgress: (String?) -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    var rename by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var moveMenu by remember { mutableStateOf(false) }
-    var coverMenu by remember { mutableStateOf(false) }
 
-    val thumb by produceState<Bitmap?>(null, nb.id, nb.updatedAt) {
-        value = withContext(Dispatchers.IO) {
-            repo.thumbFile(nb.id).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
-        }
-    }
+    val thumb = rememberThumb(nb)
 
     Column(Modifier.combinedClickable(onClick = onOpen, onLongClick = { menu = true })) {
         Box(
@@ -498,7 +553,7 @@ private fun NotebookCard(nb: Notebook, folders: List<Folder>, onOpen: () -> Unit
                 .background(Color.White)
                 .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
         ) {
-            val t = thumb
+            val t = thumb.takeIf { !nb.locked }
             if (t != null) {
                 Image(t.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
                 // cover colour as a thin spine
@@ -516,30 +571,53 @@ private fun NotebookCard(nb: Notebook, folders: List<Folder>, onOpen: () -> Unit
             }
             if (nb.favorite) Icon(Icons.Default.Star, null, tint = Color(0xFFFFB800),
                 modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color(0xCCFFFFFF), CircleShape).padding(4.dp).size(16.dp))
+            if (nb.locked) Box(Modifier.align(Alignment.Center).size(56.dp).clip(CircleShape).background(Color(0x33FFFFFF)),
+                contentAlignment = Alignment.Center) { Icon(Icons.Default.Lock, "Locked", tint = Color.White, modifier = Modifier.size(28.dp)) }
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(nb.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(relativeTime(nb.updatedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${pages} page" + (if (pages == 1) "" else "s") + " · " + relativeTime(nb.updatedAt),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            NotebookMenu(nb, folders, menu, { menu = it }, onOpen, onProgress)
+        }
+    }
+}
+
+/** Long-press / ⋯ menu shared by grid cards and list rows. */
+@Composable
+private fun NotebookMenu(
+    nb: Notebook, folders: List<Folder>, menu: Boolean, setMenu: (Boolean) -> Unit,
+    onOpen: () -> Unit, onProgress: (String?) -> Unit,
+) {
+    val repo = NoteApp.instance.repo
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val scope = rememberCoroutineScope()
+    var rename by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var moveMenu by remember { mutableStateOf(false) }
+    var coverMenu by remember { mutableStateOf(false) }
+    val setMenuState = setMenu
             Box {
-                IconButton(onClick = { menu = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.MoreHoriz, "More", Modifier.size(20.dp)) }
-                DropdownMenu(menu, { menu = false }) {
+                IconButton(onClick = { setMenuState(true) }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.MoreHoriz, "More", Modifier.size(20.dp)) }
+                DropdownMenu(menu, { setMenuState(false) }) {
                     if (nb.trashed) {
-                        DropdownMenuItem(text = { Text("Restore") }, onClick = { menu = false; scope.launch { repo.restore(nb) } })
-                        DropdownMenuItem(text = { Text("Delete forever", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; confirmDelete = true })
+                        DropdownMenuItem(text = { Text("Restore") }, onClick = { setMenuState(false); scope.launch { repo.restore(nb) } })
+                        DropdownMenuItem(text = { Text("Delete forever", color = MaterialTheme.colorScheme.error) }, onClick = { setMenuState(false); confirmDelete = true })
                     } else {
-                        DropdownMenuItem(text = { Text("Open") }, onClick = { menu = false; onOpen() })
-                        DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; rename = true })
+                        DropdownMenuItem(text = { Text("Open") }, onClick = { setMenuState(false); onOpen() })
+                        DropdownMenuItem(text = { Text("Rename") }, onClick = { setMenuState(false); rename = true })
                         DropdownMenuItem(
                             text = { Text(if (nb.favorite) "Remove from favorites" else "Add to favorites") },
                             leadingIcon = { Icon(if (nb.favorite) Icons.Default.StarBorder else Icons.Default.Star, null) },
-                            onClick = { menu = false; scope.launch { repo.setFavorite(nb, !nb.favorite) } })
-                        DropdownMenuItem(text = { Text("Move to folder…") }, onClick = { menu = false; moveMenu = true })
-                        DropdownMenuItem(text = { Text("Cover colour…") }, onClick = { menu = false; coverMenu = true })
-                        DropdownMenuItem(text = { Text("Duplicate") }, onClick = { menu = false; scope.launch { repo.duplicateNotebook(nb) } })
+                            onClick = { setMenuState(false); scope.launch { repo.setFavorite(nb, !nb.favorite) } })
+                        DropdownMenuItem(text = { Text("Move to folder…") }, onClick = { setMenuState(false); moveMenu = true })
+                        DropdownMenuItem(text = { Text("Cover colour…") }, onClick = { setMenuState(false); coverMenu = true })
+                        DropdownMenuItem(text = { Text("Duplicate") }, onClick = { setMenuState(false); scope.launch { repo.duplicateNotebook(nb) } })
                         DropdownMenuItem(text = { Text("Share as PDF") }, onClick = {
-                            menu = false
+                            setMenuState(false)
                             onProgress("Exporting PDF…")
                             scope.launch {
                                 runCatching { Exporter.notebookToPdf(context, repo, nb) }
@@ -548,8 +626,17 @@ private fun NotebookCard(nb: Notebook, folders: List<Folder>, onOpen: () -> Unit
                                 onProgress(null)
                             }
                         })
+                        DropdownMenuItem(
+                            text = { Text(if (nb.locked) "Remove lock" else "Lock with fingerprint / PIN") },
+                            leadingIcon = { Icon(if (nb.locked) Icons.Default.LockOpen else Icons.Default.Lock, null) },
+                            onClick = {
+                                setMenuState(false)
+                                val act = activity ?: return@DropdownMenuItem
+                                Auth.authenticate(act, if (nb.locked) "Remove lock" else "Lock notebook", nb.title,
+                                    onSuccess = { scope.launch { repo.setLocked(nb, !nb.locked) } })
+                            })
                         HorizontalDivider()
-                        DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; scope.launch { repo.trash(nb) } })
+                        DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { setMenuState(false); scope.launch { repo.trash(nb) } })
                     }
                 }
                 DropdownMenu(moveMenu, { moveMenu = false }) {
@@ -567,12 +654,142 @@ private fun NotebookCard(nb: Notebook, folders: List<Folder>, onOpen: () -> Unit
                     }
                 }
             }
-        }
-    }
     if (rename) TextPromptDialog("Rename notebook", nb.title, label = "Title", onDismiss = { rename = false }) {
         rename = false
         scope.launch { repo.renameNotebook(nb, it) }
     }
     if (confirmDelete) ConfirmDialog("Delete forever?", "“${nb.title}” and all its pages will be permanently deleted.",
         onDismiss = { confirmDelete = false }) { scope.launch { repo.deleteForever(nb) } }
+}
+
+@Composable
+private fun rememberThumb(nb: Notebook): Bitmap? {
+    val repo = NoteApp.instance.repo
+    val thumb by produceState<Bitmap?>(null, nb.id, nb.updatedAt) {
+        value = withContext(Dispatchers.IO) {
+            repo.thumbFile(nb.id).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
+        }
+    }
+    return thumb
+}
+
+private fun greeting(): String = when (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)) {
+    in 5..11 -> "Good morning"
+    in 12..16 -> "Good afternoon"
+    else -> "Good evening"
+}
+
+@Composable
+private fun SectionTitle(text: String, trailing: String? = null) {
+    Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)) {
+        Text(text, style = MaterialTheme.typography.titleMedium)
+        if (trailing != null) Text("  $trailing", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Shows whether automatic backup is set up and when it last ran; tap to open settings. */
+@Composable
+private fun BackupBadge(status: AutoBackup.Status, onClick: () -> Unit) {
+    val (icon, text, color) = when (status) {
+        AutoBackup.Status.NotSetUp -> Triple(Icons.Default.CloudOff, "Backup not set up", MaterialTheme.colorScheme.tertiary)
+        AutoBackup.Status.Running -> Triple(Icons.Default.CloudSync, "Backing up…", MaterialTheme.colorScheme.primary)
+        is AutoBackup.Status.Done -> Triple(Icons.Default.CloudDone, "Backed up " + relativeTime(status.time), Color(0xFF1FA463))
+        is AutoBackup.Status.Failed -> Triple(Icons.Default.CloudOff, "Backup failed", MaterialTheme.colorScheme.error)
+    }
+    Row(
+        Modifier.clip(CircleShape).background(color.copy(alpha = 0.12f)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = color, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text, style = MaterialTheme.typography.labelMedium, color = color)
+    }
+}
+
+@Composable
+private fun QuickActions(onNotebook: () -> Unit, onQuick: () -> Unit, onPdf: () -> Unit, onScan: () -> Unit, onImages: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        ActionTile("New notebook", "Pick paper & template", Icons.Default.AutoStories, Color(0xFF0D84FF), Modifier.weight(1f), onNotebook)
+        ActionTile("Quick note", "Blank infinite page", Icons.Default.Bolt, Color(0xFFFF8A00), Modifier.weight(1f), onQuick)
+        ActionTile("Import PDF", "Annotate documents", Icons.Default.PictureAsPdf, Color(0xFFE5484D), Modifier.weight(1f), onPdf)
+        ActionTile("Scan", "Paper to pages", Icons.Default.DocumentScanner, Color(0xFF1FA463), Modifier.weight(1f), onScan)
+        ActionTile("Images", "Photos as pages", Icons.Default.Image, Color(0xFF7B5CFF), Modifier.weight(1f), onImages)
+    }
+}
+
+@Composable
+private fun ActionTile(title: String, subtitle: String, icon: ImageVector, accent: Color, modifier: Modifier, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = modifier) {
+        Column(Modifier.padding(16.dp)) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = accent, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Wide card for the "Continue writing" row: preview of the page you were on. */
+@Composable
+private fun ContinueCard(nb: Notebook, pages: Int, modifier: Modifier, onOpen: () -> Unit) {
+    val thumb = rememberThumb(nb).takeIf { !nb.locked }
+    Surface(onClick = onOpen, shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = modifier) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.width(78.dp).aspectRatio(0.74f).clip(RoundedCornerShape(12.dp))
+                    .background(if (thumb != null) Color.White else Color(nb.coverColor))
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (thumb != null) Image(thumb.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+                else if (nb.locked) Icon(Icons.Default.Lock, null, tint = Color.White)
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(nb.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(4.dp))
+                Text("Page ${(nb.lastPage + 1).coerceAtMost(pages.coerceAtLeast(1))} of ${pages.coerceAtLeast(1)}",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(relativeTime(nb.updatedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Text("Continue  →", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+/** List-view row. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NotebookRow(nb: Notebook, pages: Int, folders: List<Folder>, onOpen: () -> Unit, onProgress: (String?) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val thumb = rememberThumb(nb).takeIf { !nb.locked }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).combinedClickable(onClick = onOpen, onLongClick = { menu = true })
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.width(44.dp).aspectRatio(0.74f).clip(RoundedCornerShape(8.dp))
+                .background(if (thumb != null) Color.White else Color(nb.coverColor)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (thumb != null) Image(thumb.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+            else if (nb.locked) Icon(Icons.Default.Lock, null, tint = Color.White, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(nb.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (nb.favorite) Icon(Icons.Default.Star, null, tint = Color(0xFFFFB800), modifier = Modifier.padding(start = 6.dp).size(16.dp))
+            }
+            Text("${pages} page" + (if (pages == 1) "" else "s"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(relativeTime(nb.updatedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(8.dp))
+        NotebookMenu(nb, folders, menu, { menu = it }, onOpen, onProgress)
+    }
 }

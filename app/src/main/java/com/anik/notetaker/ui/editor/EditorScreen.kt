@@ -12,6 +12,11 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +28,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FlashOn
@@ -371,6 +379,12 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     IconButton(onClick = { moreMenu = true }) { MoreIcon() }
                     DropdownMenu(moreMenu, { moreMenu = false }) {
                         MoreMenuItem("Add page after this", Icons.Default.Add) { moreMenu = false; addPageAfter(null) }
+                        val cur = session.pages.getOrNull(pageIndex)
+                        MoreMenuItem(if (cur?.bookmarked == true) "Remove bookmark" else "Bookmark this page",
+                            if (cur?.bookmarked == true) Icons.Default.BookmarkRemove else Icons.Default.BookmarkAdd) {
+                            moreMenu = false
+                            cur?.let { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } }
+                        }
                         MoreMenuItem("Page template & paper…", Icons.Default.Wallpaper) { moreMenu = false; styleFor = session.pages.getOrNull(pageIndex) }
                         MoreMenuItem("Insert PDF pages…", Icons.Default.PictureAsPdf) { moreMenu = false; pdfInsert.launch(arrayOf("application/pdf")) }
                         MoreMenuItem("Insert images as pages…", Icons.Default.Image) {
@@ -440,11 +454,19 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
                 Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 3.dp, shadowElevation = 2.dp, onClick = { zoomMenu = true }) {
-                    Text("${pageIndex + 1} / ${pages?.size ?: 0}   ·   $zoom%", Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
-                        style = MaterialTheme.typography.labelMedium)
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (pages?.getOrNull(pageIndex)?.bookmarked == true) {
+                            Icon(Icons.Default.Bookmark, "Bookmarked", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text("${pageIndex + 1} / ${pages?.size ?: 0}   ·   $zoom%", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 DropdownMenu(zoomMenu, { zoomMenu = false }) {
                     MoreMenuItem("Go to page…") { zoomMenu = false; goToPage = true }
+                    pages.orEmpty().withIndex().filter { it.value.bookmarked }.take(12).forEach { (i, _) ->
+                        MoreMenuItem("Bookmark · page ${i + 1}", Icons.Default.Bookmark) { zoomMenu = false; view.scrollToPage(i, smooth = true) }
+                    }
                     MoreMenuItem("Add page after this", Icons.Default.Add) { zoomMenu = false; addPageAfter(null) }
                     HorizontalDivider()
                     listOf(100 to "Fit width", 150 to "150%", 200 to "200%", 300 to "300%", 60 to "Overview").forEach { (p, label) ->
@@ -463,6 +485,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                         onMove = { from, to -> scope.launch { repo.movePage(notebookId, from, to) } },
                         onStyle = { styleFor = it },
                         onClear = { session.clearPage(it.id) },
+                        onBookmark = { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } },
                         onDelete = { deleteFor = it },
                         onClose = { showPages = false },
                     )

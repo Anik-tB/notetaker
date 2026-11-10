@@ -51,6 +51,8 @@ data class Notebook(
     val trashed: Boolean = false,
     /** New pages in this notebook grow downward as you write. */
     @ColumnInfo(defaultValue = "0") val infinite: Boolean = false,
+    /** Opening requires fingerprint / face / device PIN. */
+    @ColumnInfo(defaultValue = "0") val locked: Boolean = false,
 )
 
 @Entity(tableName = "pages", indices = [Index("notebookId")])
@@ -70,7 +72,10 @@ data class Page(
     val updatedAt: Long = System.currentTimeMillis(),
     /** Infinite page: height grows automatically when you write near the bottom. */
     @ColumnInfo(defaultValue = "0") val infinite: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val bookmarked: Boolean = false,
 )
+
+data class PageCount(val notebookId: Long, val count: Int)
 
 /** Full-text index: handwriting (recognised), PDF text and typed text per page. */
 @Fts4

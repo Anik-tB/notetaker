@@ -69,6 +69,12 @@ interface NoteDao {
     @Query("SELECT COUNT(*) FROM pages WHERE notebookId = :notebookId")
     suspend fun pageCount(notebookId: Long): Int
 
+    @Query("SELECT notebookId, COUNT(*) AS count FROM pages GROUP BY notebookId")
+    fun pageCounts(): Flow<List<PageCount>>
+
+    @Query("UPDATE pages SET bookmarked = :on WHERE id = :pageId")
+    suspend fun setBookmarked(pageId: Long, on: Boolean)
+
     @Query("SELECT * FROM pages WHERE id = :id")
     suspend fun page(id: Long): Page?
 
@@ -124,7 +130,7 @@ interface NoteDao {
 
 @Database(
     entities = [Folder::class, Notebook::class, Page::class, PageText::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class NoteDatabase : RoomDatabase() {
@@ -136,8 +142,16 @@ abstract class NoteDatabase : RoomDatabase() {
         fun create(context: Context): NoteDatabase =
             // No destructive fallback: schema changes must ship a Migration so notes are never wiped.
             Room.databaseBuilder(context, NoteDatabase::class.java, NAME)
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
+
+        /** v3: page bookmarks, notebook lock. */
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pages ADD COLUMN bookmarked INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE notebooks ADD COLUMN locked INTEGER NOT NULL DEFAULT 0")
+            }
+        }
 
         /** v2: infinite pages. */
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {

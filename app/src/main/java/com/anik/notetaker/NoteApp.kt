@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import kotlinx.coroutines.launch
 import com.anik.notetaker.data.NoteDatabase
 import com.anik.notetaker.data.Repository
 import com.anik.notetaker.ink.EraserMode
@@ -26,6 +27,11 @@ class NoteApp : Application() {
         instance = this
         repo = Repository(this, NoteDatabase.create(this))
         prefs = Prefs(getSharedPreferences("settings", Context.MODE_PRIVATE))
+        // Daily automatic backup, a few seconds after start so it never slows the launch.
+        appScope.launch {
+            kotlinx.coroutines.delay(8000)
+            com.anik.notetaker.data.AutoBackup.runIfDue(this@NoteApp, repo, prefs)
+        }
     }
 
     companion object {
@@ -116,6 +122,27 @@ class Prefs(private val sp: SharedPreferences) {
         get() = sp.getString("presets", null)?.split(';')?.mapNotNull { PenPreset.decode(it) }?.takeIf { it.size == 5 }
             ?: PenPreset.DEFAULTS
         set(v) = sp.edit { putString("presets", v.joinToString(";") { it.encode() }) }
+
+    /** Folder (SAF tree uri) for automatic daily backups; blank = not set up. */
+    var backupFolder: String
+        get() = sp.getString("backupFolder", "")!!
+        set(v) = sp.edit { putString("backupFolder", v) }
+
+    var autoBackup: Boolean
+        get() = sp.getBoolean("autoBackup", false)
+        set(v) = sp.edit { putBoolean("autoBackup", v) }
+
+    var lastBackup: Long
+        get() = sp.getLong("lastBackup", 0L)
+        set(v) = sp.edit { putLong("lastBackup", v) }
+
+    var lastBackupError: String
+        get() = sp.getString("lastBackupError", "")!!
+        set(v) = sp.edit { putString("lastBackupError", v) }
+
+    var libraryList: Boolean
+        get() = sp.getBoolean("libraryList", false)
+        set(v) = sp.edit { putBoolean("libraryList", v) }
 
     var toolbarOnLeft: Boolean
         get() = sp.getBoolean("toolbarLeft", false)

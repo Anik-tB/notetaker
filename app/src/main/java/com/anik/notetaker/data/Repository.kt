@@ -41,6 +41,16 @@ class Repository(private val context: Context, val db: NoteDatabase) {
     fun trashed(): Flow<List<Notebook>> = dao.trashedNotebooks()
     fun folders(): Flow<List<Folder>> = dao.folders()
     fun pagesFlow(notebookId: Long) = dao.pagesFlow(notebookId)
+    fun pageCounts() = dao.pageCounts()
+
+    suspend fun setBookmarked(page: Page, on: Boolean) = dao.setBookmarked(page.id, on)
+    suspend fun setLocked(nb: Notebook, locked: Boolean) = dao.updateNotebook(nb.copy(locked = locked))
+
+    /** Blank infinite notebook, ready to write in (the "Quick note" action). */
+    suspend fun createQuickNote(folderId: Long?): Long {
+        val title = "Quick note · " + java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
+        return createNotebook(title, folderId, CoverColors.all[5], Template.BLANK, PaperColors.WHITE, PageSizes.all.first { it.infinite })
+    }
 
     suspend fun search(raw: String): List<SearchHit> {
         // Prefix-match every word; strip FTS operators so user text can't break the query.
@@ -63,7 +73,8 @@ class Repository(private val context: Context, val db: NoteDatabase) {
     ): Long {
         val id = dao.insertNotebook(
             Notebook(
-                title = title.ifBlank { "Untitled" }, folderId = folderId, coverColor = cover,
+                title = title.ifBlank { "Notes · " + java.text.SimpleDateFormat("MMM d", java.util.Locale.getDefault()).format(java.util.Date()) },
+                folderId = folderId, coverColor = cover,
                 defaultTemplate = template.name, defaultPaper = paper,
                 pageWidth = size.width, pageHeight = size.height, infinite = size.infinite,
             )

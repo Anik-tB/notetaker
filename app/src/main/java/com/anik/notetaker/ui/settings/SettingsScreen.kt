@@ -40,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.anik.notetaker.BuildConfig
 import com.anik.notetaker.MainActivity
 import com.anik.notetaker.NoteApp
+import com.anik.notetaker.data.AutoBackup
 import com.anik.notetaker.data.Exporter
 import com.anik.notetaker.ink.PenButtonAction
 import com.anik.notetaker.recognition.HandwritingRecognizer
@@ -96,6 +98,21 @@ fun SettingsScreen(onBack: () -> Unit, onThemeChanged: (Int) -> Unit) {
         }
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> confirmRestore = uri }
+    val backupStatus by AutoBackup.status.collectAsState()
+    var autoOn by remember { mutableStateOf(prefs.autoBackup) }
+    var folderName by remember { mutableStateOf(AutoBackup.folderName(context, prefs)) }
+    LaunchedEffect(Unit) { AutoBackup.refresh(prefs) }
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null) {
+            runCatching { AutoBackup.setFolder(context, prefs, tree) }
+                .onSuccess {
+                    autoOn = true
+                    folderName = AutoBackup.folderName(context, prefs)
+                    scope.launch { AutoBackup.runNow(context, app.repo, prefs) }
+                }
+                .onFailure { Toast.makeText(context, "Can't use that folder: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -186,7 +203,33 @@ fun SettingsScreen(onBack: () -> Unit, onThemeChanged: (Int) -> Unit) {
                     singleLine = true, modifier = Modifier.fillMaxWidth())
             }
 
-            Section("Backup & restore") {
+            Section("Automatic backup") {
+                Toggle("Back up every day", "Saves a full copy into a folder you choose (keeps the latest 5). " +
+                    "Pick a Google Drive folder to keep it off the tablet.", autoOn && prefs.backupFolder.isNotBlank()) { on ->
+                    if (on && prefs.backupFolder.isBlank()) pickFolder.launch(null)
+                    else { autoOn = on; prefs.autoBackup = on }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Folder: " + (folderName ?: "not chosen"), style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            when (val st = backupStatus) {
+                                AutoBackup.Status.NotSetUp -> "No backup yet"
+                                AutoBackup.Status.Running -> "Backing up now…"
+                                is AutoBackup.Status.Done -> "Last backup: " + com.anik.notetaker.ui.relativeTime(st.time)
+                                is AutoBackup.Status.Failed -> "Last attempt failed: ${st.message}"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (backupStatus is AutoBackup.Status.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(onClick = { pickFolder.launch(null) }) { Text(if (folderName == null) "Choose folder" else "Change") }
+                    Button(onClick = { scope.launch { AutoBackup.runNow(context, app.repo, prefs) } },
+                        enabled = prefs.backupFolder.isNotBlank() && backupStatus !is AutoBackup.Status.Running) { Text("Back up now") }
+                }
+            }
+
+            Section("Manual backup & restore") {
                 Text("Saves every notebook, PDF, image and setting into one .zip. Choose Google Drive in the save dialog for an off-device copy.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
