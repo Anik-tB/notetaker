@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Download
@@ -114,6 +116,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var presets by remember { mutableStateOf(prefs.presets) }
     var toolBeforeButton by remember { mutableStateOf(Tool.PEN) }
     var zoomMenu by remember { mutableStateOf(false) }
+    var pasteAt by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
     var goToPage by remember { mutableStateOf(false) }
     var customColors by remember { mutableStateOf(prefs.customColors) }
     var canUndo by remember { mutableStateOf(false) }
@@ -157,7 +160,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         view.keepScreenOn = prefs.keepScreenOn
         view.listener = object : NoteCanvasView.Listener {
             override fun onCurrentPage(index: Int) { pageIndex = index }
-            override fun onSelection(info: NoteCanvasView.SelectionInfo?) { selection = info }
+            override fun onSelection(info: NoteCanvasView.SelectionInfo?) { selection = info; if (info != null) pasteAt = null }
+            override fun onPasteMenu(x: Float, y: Float) { pasteAt = androidx.compose.ui.geometry.Offset(x, y) }
             override fun onTextRequest(page: Page, x: Float, y: Float, existing: TextItem?) { textReq = TextRequest(page, x, y, existing) }
             override fun onZoom(percent: Int) { zoom = percent }
             override fun onUndoGesture() { session.undo() }
@@ -424,6 +428,21 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
 
+            pasteAt?.let { at ->
+                LaunchedEffect(at) { kotlinx.coroutines.delay(5000); pasteAt = null }
+                val half = with(density) { 60.dp.toPx() }
+                Box(Modifier.offset { IntOffset((at.x - half).roundToInt().coerceAtLeast(8), (at.y - half * 1.3f).roundToInt().coerceAtLeast(8)) }) {
+                    Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.TextButton(onClick = { pasteAt = null; view.paste() }) {
+                                Icon(Icons.Default.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Paste")
+                            }
+                            androidx.compose.material3.IconButton(onClick = { pasteAt = null }) { Icon(Icons.Default.Close, "Cancel", Modifier.size(18.dp)) }
+                        }
+                    }
+                }
+            }
+
             selection?.let { sel ->
                 val barH = with(density) { 56.dp.toPx() }
                 val margin = with(density) { 8.dp.toPx() }
@@ -434,7 +453,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                         inkCount = sel.inkCount,
                         onDelete = { view.deleteSelection() },
                         onCut = { view.cutSelection() },
-                        onCopy = { view.copySelection(); toast("Copied — use Paste in the lasso tool") },
+                        onCopy = { view.copySelection(); toast("Copied — press and hold on the page to paste") },
                         onDuplicate = { view.duplicateSelection() },
                         onColor = { view.recolorSelection(it) },
                         onToText = {

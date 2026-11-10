@@ -71,6 +71,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         fun onRedoGesture() {}
         /** Focus Pen button clicked (pressed and released without writing). */
         fun onPenButtonClick() {}
+        /** Long-press on empty paper with something to paste: show a Paste button at (x, y). */
+        fun onPasteMenu(x: Float, y: Float) {}
     }
 
     data class SelectionInfo(val screenRect: RectF, val count: Int, val inkCount: Int)
@@ -785,8 +787,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
 
         if (readOnly) { mode = Mode.PEN_PAN; panLastX = downX; panLastY = downY; return }
-        when (force ?: effectiveTool(e, idx)) {
-            Tool.PEN, Tool.HIGHLIGHTER, Tool.SHAPE -> startInk(e, idx, effectiveTool(e, idx))
+        val tool = force ?: effectiveTool(e, idx)
+        if (tool == Tool.PEN || tool == Tool.HIGHLIGHTER || tool == Tool.SHAPE || tool == Tool.TEXT || tool == Tool.LASSO) {
+            armLongPress(downX, downY, pen = !finger)
+        }
+        when (tool) {
+            Tool.PEN, Tool.HIGHLIGHTER, Tool.SHAPE -> startInk(e, idx, tool)
             Tool.ERASER -> startErase(e, idx)
             Tool.LASSO -> startLasso(e, idx)
             Tool.TEXT -> mode = Mode.TAP
@@ -795,10 +801,64 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
     }
 
+    // ---- Press and hold (pen or finger) to select the object underneath, or to paste.
+    private var longX = 0f
+    private var longY = 0f
+    private var longFromPen = false
+
+    private val longPress = Runnable {
+        val wasInk = mode == Mode.INK
+        if (!(wasInk || mode == Mode.GESTURE || mode == Mode.TAP)) return@Runnable
+        if (mode == Mode.GESTURE && gMoved) return@Runnable
+        val slot = slotAt(longX, longY) ?: return@Runnable
+        val content = session?.content(slot.page.id) ?: return@Runnable
+        val hit = hitTest(content, toPage(slot, longX, longY))
+        if (hit == null && !canPaste) return@Runnable
+        if (wasInk) {
+            strokeId?.let { inProgress.cancelStroke(it, null); strokeMeta.remove(it) }
+            strokeId = null
+            removeCallbacks(holdCheck)
+        }
+        if (mode == Mode.GESTURE) { velocity?.recycle(); velocity = null }
+        mode = Mode.DONE
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        if (hit != null) {
+            select(slot.page.id, listOf(hit))
+        } else {
+            pasteTarget = slot.page.id to toPage(slot, longX, longY)
+            listener?.onPasteMenu(longX, longY)
+        }
+    }
+
+    private fun armLongPress(x: Float, y: Float, pen: Boolean) {
+        longX = x; longY = y; longFromPen = pen
+        removeCallbacks(longPress)
+        postDelayed(longPress, if (pen) 480L else 520L)
+    }
+
+    private fun cancelLongPress() = removeCallbacks(longPress)
+
+    /** Topmost item under a page point (strokes by their real shape, with a finger-sized margin). */
+    private fun hitTest(content: PageContent, p: PointF): PageItem? {
+        val r = 14f * density / zoom
+        val box = androidx.ink.geometry.ImmutableBox.fromCenterAndDimensions(ImmutableVec(p.x, p.y), r * 2, r * 2)
+        val probe = RectF(p.x - r, p.y - r, p.x + r, p.y + r)
+        // Text and images first if they're on top in z-order; iterate from the top down.
+        for (item in content.items.asReversed()) {
+            if (!RectF.intersects(item.bounds, probe)) continue
+            when (item) {
+                is InkItem -> if (box.intersects(item.stroke.shape, AffineTransform.IDENTITY)) return item
+                else -> if (item.bounds.contains(p.x, p.y)) return item
+            }
+        }
+        return null
+    }
+
     private fun penMove(e: MotionEvent) {
         val idx = e.findPointerIndex(activePointer)
         if (idx < 0) return
         cursorX = e.getX(idx); cursorY = e.getY(idx)
+        if (hypot(e.getX(idx) - longX, e.getY(idx) - longY) > touchSlop) cancelLongPress()
         when (mode) {
             Mode.INK -> inkMove(e, idx)
             Mode.ERASE -> eraseMove(e, idx)
@@ -819,6 +879,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun penUp(e: MotionEvent, cancelled: Boolean) {
+        cancelLongPress()
         val idx = e.findPointerIndex(activePointer).coerceAtLeast(0)
         when (mode) {
             Mode.INK -> inkUp(e, cancelled)
@@ -1247,12 +1308,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     val canPaste get() = clipboard?.isNotEmpty() == true
 
+    private var pasteTarget: Pair<Long, PointF>? = null
+
     fun paste() {
         val items = clipboard ?: return
-        val slot = currentSlot() ?: return
+        val target = pasteTarget
+        pasteTarget = null
+        val slot = target?.let { slotById(it.first) } ?: currentSlot() ?: return
         val src = RectF(items.first().bounds).apply { items.forEach { union(it.bounds) } }
-        // Centre of the visible part of the page.
-        val c = toPage(slot, width / 2f, height / 2f)
+        // At the long-pressed point, else the centre of the visible part of the page.
+        val c = target?.second ?: toPage(slot, width / 2f, height / 2f)
         val m = Matrix().apply { setTranslate(c.x.coerceIn(0f, slot.page.width) - src.centerX(), c.y.coerceIn(0f, slot.page.height) - src.centerY()) }
         val copies = items.map { it.transformed(m) }
         session?.apply(EditAction(slot.page.id, emptyList(), copies))
@@ -1387,6 +1452,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun beginGesture(e: MotionEvent) {
         mode = Mode.GESTURE
+        if (e.pointerCount == 1 && !readOnly) armLongPress(e.x, e.y, pen = false) else cancelLongPress()
         velocity?.recycle()
         velocity = VelocityTracker.obtain().also { it.addMovement(e) }
         gStart = e.eventTime
@@ -1411,6 +1477,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         velocity?.addMovement(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_POINTER_DOWN -> {
+                cancelLongPress()
                 gMaxPointers = max(gMaxPointers, e.pointerCount)
                 resetGestureRef(e, -1)
             }
@@ -1424,6 +1491,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 for (i in 0 until e.pointerCount) span += hypot(e.getX(i) - fx, e.getY(i) - fy)
                 span /= e.pointerCount
                 if (!gMoved && hypot(fx - gStartX, fy - gStartY) + abs(span - gLastSpan) > touchSlop) {
+                    cancelLongPress()
                     gMoved = true
                     gesturing = true
                 }
@@ -1444,6 +1512,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun endGesture(e: MotionEvent, cancelled: Boolean) {
+        cancelLongPress()
         val vt = velocity
         if (!cancelled && !gMoved && e.eventTime - gStart < 300) {
             tap(gMaxPointers, e.x, e.y, e.eventTime)
