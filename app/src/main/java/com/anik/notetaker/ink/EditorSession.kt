@@ -195,12 +195,18 @@ class EditorSession(
     }
 
     /** Saves every dirty page. Safe to call often; used on pause and when leaving the editor. */
-    suspend fun saveNow() {
-        val toSave = dirty.toList()
-        dirty.clear()
-        for (id in toSave) {
-            val items = contents[id]?.snapshot() ?: continue
-            withContext(NonCancellable) { repo.saveContent(notebookId, id, items) }
+    suspend fun saveNow() = withContext(NonCancellable) {
+        // Never cancelled half-way, and a page leaves the dirty set only once it's actually written.
+        for (id in dirty.toList()) {
+            val items = contents[id]?.snapshot() ?: run { dirty.remove(id); null } ?: continue
+            dirty.remove(id)
+            try {
+                repo.saveContent(notebookId, id, items)
+            } catch (e: Exception) {
+                dirty += id // retry on the next save
+                android.util.Log.e("NoteTaker", "save failed for page $id", e)
+                continue
+            }
             scheduleRecognition(id, items)
         }
     }

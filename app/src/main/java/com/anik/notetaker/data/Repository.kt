@@ -11,6 +11,7 @@ import com.anik.notetaker.ink.PageItem
 import com.anik.notetaker.ink.TextItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -19,6 +20,13 @@ class Repository(private val context: Context, val db: NoteDatabase) {
     val dao = db.dao()
 
     val root: File = File(context.filesDir, "notebooks").apply { mkdirs() }
+
+    /**
+     * One lock per notebook: a load waits for any save still in flight (e.g. leaving a notebook
+     * and reopening it immediately), so it can never read an older version of a page.
+     */
+    private val locks = HashMap<Long, kotlinx.coroutines.sync.Mutex>()
+    private fun lock(notebookId: Long) = synchronized(locks) { locks.getOrPut(notebookId) { kotlinx.coroutines.sync.Mutex() } }
 
     fun notebookDir(id: Long) = File(root, id.toString())
     fun pageFile(notebookId: Long, pageId: Long) = File(notebookDir(notebookId), "pages/$pageId.ink")
@@ -173,11 +181,14 @@ class Repository(private val context: Context, val db: NoteDatabase) {
 
     // ------------------------------------------------------------------ content
 
-    suspend fun loadContent(notebookId: Long, pageId: Long): PageContent = withContext(Dispatchers.IO) {
-        val content = runCatching { PageContent.read(pageFile(notebookId, pageId)) }.getOrElse { PageContent() }
+    suspend fun loadContent(notebookId: Long, pageId: Long): PageContent = lock(notebookId).withLock { withContext(Dispatchers.IO) {
+        val content = runCatching { PageContent.read(pageFile(notebookId, pageId)) }.getOrElse {
+            android.util.Log.e("NoteTaker", "could not read page $pageId", it)
+            PageContent()
+        }
         content.items.filterIsInstance<ImageItem>().forEach { loadImageBitmap(notebookId, it) }
         content
-    }
+    } }
 
     fun loadImageBitmap(notebookId: Long, item: ImageItem) {
         if (item.bitmap != null) return
@@ -190,13 +201,13 @@ class Repository(private val context: Context, val db: NoteDatabase) {
         item.bitmap = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
-    suspend fun saveContent(notebookId: Long, pageId: Long, items: List<PageItem>) = withContext(Dispatchers.IO) {
+    suspend fun saveContent(notebookId: Long, pageId: Long, items: List<PageItem>) = lock(notebookId).withLock { withContext(Dispatchers.IO) {
         PageContent.write(pageFile(notebookId, pageId), items)
         val typed = items.filterIsInstance<TextItem>().joinToString(" ") { it.text }
         val old = dao.text(pageId)
         dao.putText(PageText(pageId, notebookId, old?.ink ?: "", old?.pdf ?: "", typed))
         dao.touchNotebook(notebookId)
-    }
+    } }
 
     suspend fun saveInkText(notebookId: Long, pageId: Long, ink: String) {
         val old = dao.text(pageId)

@@ -93,7 +93,8 @@ fun PagesPanel(
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(Unit) { listState.scrollToItem(currentIndex.coerceAtLeast(0)) }
-    Surface(Modifier.width(250.dp).fillMaxHeight(), tonalElevation = 4.dp, shadowElevation = 8.dp) {
+    Surface(Modifier.padding(12.dp).width(264.dp).fillMaxHeight(), shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surface, shadowElevation = 14.dp) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Pages (${pages.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -317,7 +318,8 @@ fun AiPanel(
         pending = null
     }
 
-    Surface(Modifier.width(380.dp).fillMaxHeight(), tonalElevation = 4.dp, shadowElevation = 8.dp) {
+    Surface(Modifier.padding(12.dp).width(400.dp).fillMaxHeight(), shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surface, shadowElevation = 14.dp) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("AI study assistant", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))

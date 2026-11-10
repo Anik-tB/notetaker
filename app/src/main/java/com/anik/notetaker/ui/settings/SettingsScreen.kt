@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -97,7 +98,8 @@ fun SettingsScreen(onBack: () -> Unit, onThemeChanged: (Int) -> Unit) {
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> confirmRestore = uri }
 
     Column(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(Modifier.widthIn(max = 760.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -107,9 +109,12 @@ fun SettingsScreen(onBack: () -> Unit, onThemeChanged: (Int) -> Unit) {
             }
             busy?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
 
-            Section("Pen & touch (Xiaomi Focus Pen)") {
+            Section("Pen & touch") {
                 Toggle("Draw with finger", "Off = palm rejection: fingers only scroll and zoom, the pen writes.", tools.fingerDrawing) {
                     setTools { t -> t.copy(fingerDrawing = it) }
+                }
+                Toggle("Erase with finger", "Rub with one finger to erase while the pen writes. Two fingers scroll and zoom.", tools.fingerErase) {
+                    setTools { t -> t.copy(fingerErase = it) }
                 }
                 Toggle("Hold to make shapes", "Pause at the end of a stroke to snap it into a clean line, circle, rectangle…", tools.holdToShape) {
                     setTools { t -> t.copy(holdToShape = it) }
@@ -117,7 +122,7 @@ fun SettingsScreen(onBack: () -> Unit, onThemeChanged: (Int) -> Unit) {
                 Toggle("Two-finger tap = undo, three-finger tap = redo", null, tools.tapGestures) {
                     setTools { t -> t.copy(tapGestures = it) }
                 }
-                Text("Focus Pen button: click = switch to this tool and back · hold while writing = use it temporarily",
+                Text("Pen side button: click = switch to this tool and back · hold while writing = use it temporarily",
                     style = MaterialTheme.typography.titleSmall)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     PenButtonAction.entries.forEachIndexed { i, a ->
@@ -125,10 +130,10 @@ fun SettingsScreen(onBack: () -> Unit, onThemeChanged: (Int) -> Unit) {
                             SegmentedButtonDefaults.itemShape(i, PenButtonAction.entries.size)) { Text(a.label) }
                     }
                 }
-                Text("HyperOS opens Mi Canvas with this button by default, which blocks apps from receiving it. " +
-                    "In the system Settings app, search “Focus Pen”, open the button / shortcut options and set the button to None (off). " +
-                    "Then the button works in NoteTaker.", style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Note: HyperOS keeps the Xiaomi Focus Pen's buttons for its own Mi Canvas, Screenshot and Spotlight " +
+                    "shortcuts, so apps can't receive them. This setting applies to pens whose side button Android reports " +
+                    "to apps. With the Focus Pen, turn on “Erase with finger” above for instant erasing.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
 
             Section("Handwriting recognition (search & convert to text)") {
@@ -228,9 +233,11 @@ private typealias ToolStateUpdate = (com.anik.notetaker.ink.ToolState) -> com.an
 
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+    Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 18.dp, top = 6.dp))
+    androidx.compose.material3.Surface(Modifier.fillMaxWidth(), shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             content()
         }
     }

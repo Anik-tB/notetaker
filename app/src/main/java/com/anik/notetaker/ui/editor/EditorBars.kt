@@ -122,38 +122,57 @@ fun EditorTopBar(
     onAi: () -> Unit,
     more: @Composable () -> Unit,
 ) {
-    Surface(tonalElevation = 2.dp, shadowElevation = 1.dp) {
-        Row(Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-            Column(Modifier.width(150.dp).clickable(onClick = onRename).padding(horizontal = 4.dp)) {
+    // HyperOS style: no bar background; floating white capsules over the desk.
+    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Capsule {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.width(160.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onRename).padding(horizontal = 6.dp, vertical = 2.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.weight(1f))
 
-            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Capsule {
+                Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     toolDefs.forEach { d -> ToolButton(d, tools, customColors, canPaste, onTools, onPenKind, onCustomColor, onPaste) }
-                    IconButton(onClick = onImage) { Icon(Icons.Default.Image, "Insert image") }
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                presets.forEachIndexed { i, p ->
-                    PresetDot(p, active = p.matches(tools), onClick = { onPreset(i) }, onLongClick = { onSavePreset(i) })
+                    IconButton(onClick = onImage) { Icon(Icons.Default.Image, "Insert image", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    VerticalDivider(Modifier.height(24.dp).padding(horizontal = 6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = 6.dp)) {
+                        presets.forEachIndexed { i, p ->
+                            PresetDot(p, active = p.matches(tools), onClick = { onPreset(i) }, onLongClick = { onSavePreset(i) })
+                        }
+                    }
                 }
             }
             Spacer(Modifier.weight(1f))
 
-            IconButton(onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
-            IconButton(onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
-            VerticalDivider(Modifier.height(26.dp).padding(horizontal = 2.dp))
-            IconButton(onClick = onPages) { Icon(Icons.Default.ViewAgenda, "Pages") }
-            IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search in notebook") }
-            IconButton(onClick = onAi) { Icon(Icons.Default.AutoAwesome, "AI assistant") }
-            more()
+            Capsule {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
+                    IconButton(onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Capsule {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onPages) { Icon(Icons.Default.ViewAgenda, "Pages") }
+                    IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search in notebook") }
+                    IconButton(onClick = onAi) { Icon(Icons.Default.AutoAwesome, "AI assistant", tint = MaterialTheme.colorScheme.primary) }
+                    more()
+                }
+            }
         }
     }
+}
+
+/** White floating pill used for every toolbar group. */
+@Composable
+fun Capsule(content: @Composable () -> Unit) {
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp, tonalElevation = 0.dp) { content() }
 }
 
 @Composable
@@ -176,18 +195,18 @@ private fun ToolButton(
     }
     Box {
         Box(
-            Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
-                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            Modifier.size(44.dp).clip(CircleShape)
+                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f) else Color.Transparent)
                 .clickable { if (active) open = true else onTools(tools.copy(tool = d.tool)) },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(d.icon, d.label, tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(d.icon, d.label, tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             if (active && accent != null) {
                 Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp).size(width = 16.dp, height = 3.dp).clip(CircleShape).background(Color(accent)))
             }
         }
-        DropdownMenu(open, { open = false }) {
-            Column(Modifier.width(330.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        DropdownMenu(open, { open = false }, shape = RoundedCornerShape(24.dp)) {
+            Column(Modifier.width(340.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ToolOptions(d.tool, tools, customColors, canPaste, onTools, onPenKind, { open = false; onCustomColor() }, { open = false; onPaste() })
             }
         }
@@ -313,8 +332,8 @@ fun SelectionBar(
     onClose: () -> Unit,
 ) {
     var colors by remember { mutableStateOf(false) }
-    Surface(shape = RoundedCornerShape(14.dp), tonalElevation = 6.dp, shadowElevation = 6.dp) {
-        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 8.dp) {
+        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Delete") }
             IconButton(onClick = onCut) { Icon(Icons.Default.ContentCut, "Cut") }
             IconButton(onClick = onCopy) { Icon(Icons.Default.ContentCopy, "Copy") }

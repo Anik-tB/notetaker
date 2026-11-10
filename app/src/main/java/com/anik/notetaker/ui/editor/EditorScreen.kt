@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -215,6 +216,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         }
     }
     LaunchedEffect(tools) { view.tools = tools }
+    val desk = MaterialTheme.colorScheme.background.toArgb()
+    LaunchedEffect(desk) { view.deskColor = desk }
     LaunchedEffect(readOnly) { view.readOnly = readOnly }
 
     BackHandler {

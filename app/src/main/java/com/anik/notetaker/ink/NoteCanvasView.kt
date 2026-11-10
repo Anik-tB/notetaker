@@ -346,12 +346,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     // ------------------------------------------------------------------ drawing
 
-    private val deskColor = 0xFFE6E4DF.toInt()
     private val paperPaint = Paint()
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFFFFF.toInt()
-        setShadowLayer(10f, 0f, 3f, 0x33000000)
-    }
+    // Blurred shadow layers cost the GPU ~5 ms/frame on a page-sized rect; two flat offset
+    // rects look almost the same and are free.
+    private val shadowPaint = Paint().apply { color = 0x10000000 }
+    private val shadowPaint2 = Paint().apply { color = 0x0A000000 }
+    private val paperPaint2 = Paint()
+
+    /** Background around the pages (set from the app theme). */
+    var deskColor: Int = 0xFFE9EAED.toInt()
+        set(value) { field = value; surface.invalidate() }
     private val bgPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0xFF2F6BFF.toInt()
@@ -400,8 +404,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 pageToScreen(slot, m1)
                 canvas.save()
                 canvas.concat(m1)
-                shadowPaint.color = page.paperColor
-                canvas.drawRect(0f, 0f, page.width, page.height, shadowPaint)
+                val sh = 1.5f / zoom * density
+                canvas.drawRect(-sh, 0f, page.width + sh, page.height + sh * 2.5f, shadowPaint)
+                canvas.drawRect(-sh * 0.5f, 0f, page.width + sh * 0.5f, page.height + sh * 1.2f, shadowPaint2)
+                paperPaint2.color = page.paperColor
+                canvas.drawRect(0f, 0f, page.width, page.height, paperPaint2)
                 val hasBg = drawBackground(canvas, s, page, n)
                 canvas.restore()
 
@@ -412,7 +419,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 for (i in first..last) {
                     val t = n.tiles.getOrPut(i) { Tile() }
                     // Re-render a band if it changed, or (once zooming stops) if its resolution is off.
-                    val stale = !t.valid || (!gesturing && abs(t.scale / zoom - 1f) > 0.02f)
+                    // hasDisplayList(): the renderer frees a band's drawing when it leaves the screen.
+                    val stale = !t.valid || !t.node.hasDisplayList() || (!gesturing && abs(t.scale / zoom - 1f) > 0.02f)
                     if (stale && (content != null || hasBg)) recordTile(t, i, page, content, hasBg)
                     if (t.scale <= 0f) continue
                     t.lastFrame = frame
@@ -425,7 +433,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 }
 
                 if (sel != null && sel.pageId == page.id) {
-                    if (!selValid) recordSelection(page)
+                    if (!selValid || !selNode.hasDisplayList()) recordSelection(page)
                     canvas.save()
                     canvas.concat(m1)
                     canvas.concat(selMatrix)
@@ -621,6 +629,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     beginPen(e, idx, finger = false)
                 } else if (stylusRecent(e.eventTime)) {
                     mode = Mode.IGNORE // palm resting while the pen is near the screen
+                } else if (tools.fingerErase && !readOnly) {
+                    beginPen(e, idx, finger = true, force = Tool.ERASER)
                 } else if (tools.fingerDrawing && !readOnly && isDrawingTool(tools.tool)) {
                     beginPen(e, idx, finger = true)
                 } else {
@@ -634,11 +644,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                         lastStylusTime = e.eventTime
                         beginPen(e, idx, finger = false)
                     }
-                    fingerInk && mode == Mode.INK && e.eventTime - penDownTime < 300 -> {
-                        // second finger right after a finger stroke started: it's a pinch, not ink
-                        inProgress.cancelStroke(strokeId ?: return true, e)
-                        strokeMeta.remove(strokeId)
-                        strokeId = null
+                    fingerInk && (mode == Mode.INK || mode == Mode.ERASE) && e.eventTime - penDownTime < 300 -> {
+                        // second finger right after a finger stroke started: it's a pinch/scroll
+                        if (mode == Mode.INK) {
+                            strokeId?.let { inProgress.cancelStroke(it, e); strokeMeta.remove(it) }
+                            strokeId = null
+                        } else eraseUp()
                         beginGesture(e)
                     }
                     mode == Mode.GESTURE -> gesture(e)
@@ -702,7 +713,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun isDrawingTool(t: Tool) = t != Tool.HAND
 
-    private fun beginPen(e: MotionEvent, idx: Int, finger: Boolean) {
+    private fun beginPen(e: MotionEvent, idx: Int, finger: Boolean, force: Tool? = null) {
         activePointer = e.getPointerId(idx)
         fingerInk = finger
         penDownTime = e.eventTime
@@ -721,7 +732,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
 
         if (readOnly) { mode = Mode.PEN_PAN; panLastX = downX; panLastY = downY; return }
-        when (effectiveTool(e, idx)) {
+        when (force ?: effectiveTool(e, idx)) {
             Tool.PEN, Tool.HIGHLIGHTER, Tool.SHAPE -> startInk(e, idx, effectiveTool(e, idx))
             Tool.ERASER -> startErase(e, idx)
             Tool.LASSO -> startLasso(e, idx)

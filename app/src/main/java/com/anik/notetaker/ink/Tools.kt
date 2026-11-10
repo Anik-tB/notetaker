@@ -27,6 +27,8 @@ data class ToolState(
     val buttonAction: PenButtonAction = PenButtonAction.ERASER,
     /** Two-finger tap = undo, three-finger tap = redo. */
     val tapGestures: Boolean = true,
+    /** One finger erases while the pen writes; two fingers scroll/zoom. */
+    val fingerErase: Boolean = false,
 )
 
 val DEFAULT_PALETTE = listOf(
