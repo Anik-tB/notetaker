@@ -836,7 +836,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         postDelayed(longPress, if (pen) 480L else 520L)
     }
 
-    private fun cancelLongPress() = removeCallbacks(longPress)
+    private fun cancelHoldPress() = removeCallbacks(longPress)
 
     /** Topmost item under a page point (strokes by their real shape, with a finger-sized margin). */
     private fun hitTest(content: PageContent, p: PointF): PageItem? {
@@ -858,7 +858,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val idx = e.findPointerIndex(activePointer)
         if (idx < 0) return
         cursorX = e.getX(idx); cursorY = e.getY(idx)
-        if (hypot(e.getX(idx) - longX, e.getY(idx) - longY) > touchSlop) cancelLongPress()
+        if (hypot(e.getX(idx) - longX, e.getY(idx) - longY) > touchSlop) cancelHoldPress()
         when (mode) {
             Mode.INK -> inkMove(e, idx)
             Mode.ERASE -> eraseMove(e, idx)
@@ -879,7 +879,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun penUp(e: MotionEvent, cancelled: Boolean) {
-        cancelLongPress()
+        cancelHoldPress()
         val idx = e.findPointerIndex(activePointer).coerceAtLeast(0)
         when (mode) {
             Mode.INK -> inkUp(e, cancelled)
@@ -1452,7 +1452,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun beginGesture(e: MotionEvent) {
         mode = Mode.GESTURE
-        if (e.pointerCount == 1 && !readOnly) armLongPress(e.x, e.y, pen = false) else cancelLongPress()
+        if (e.pointerCount == 1 && !readOnly) armLongPress(e.x, e.y, pen = false) else cancelHoldPress()
         velocity?.recycle()
         velocity = VelocityTracker.obtain().also { it.addMovement(e) }
         gStart = e.eventTime
@@ -1477,7 +1477,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         velocity?.addMovement(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_POINTER_DOWN -> {
-                cancelLongPress()
+                cancelHoldPress()
                 gMaxPointers = max(gMaxPointers, e.pointerCount)
                 resetGestureRef(e, -1)
             }
@@ -1491,7 +1491,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 for (i in 0 until e.pointerCount) span += hypot(e.getX(i) - fx, e.getY(i) - fy)
                 span /= e.pointerCount
                 if (!gMoved && hypot(fx - gStartX, fy - gStartY) + abs(span - gLastSpan) > touchSlop) {
-                    cancelLongPress()
+                    cancelHoldPress()
                     gMoved = true
                     gesturing = true
                 }
@@ -1512,7 +1512,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun endGesture(e: MotionEvent, cancelled: Boolean) {
-        cancelLongPress()
+        cancelHoldPress()
         val vt = velocity
         if (!cancelled && !gMoved && e.eventTime - gStart < 300) {
             tap(gMaxPointers, e.x, e.y, e.eventTime)
