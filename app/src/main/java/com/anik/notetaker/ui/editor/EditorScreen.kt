@@ -1,0 +1,606 @@
+package com.anik.notetaker.ui.editor
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.doOnLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.anik.notetaker.KeyBus
+import com.anik.notetaker.NoteApp
+import com.anik.notetaker.PenPreset
+import com.anik.notetaker.ink.PenButtonAction
+import com.anik.notetaker.ai.StudyAssistant
+import com.anik.notetaker.data.Exporter
+import com.anik.notetaker.data.Page
+import com.anik.notetaker.data.Template
+import com.anik.notetaker.ink.EditorSession
+import com.anik.notetaker.ink.InkItem
+import com.anik.notetaker.ink.NoteCanvasView
+import com.anik.notetaker.ink.Tool
+import com.anik.notetaker.ink.TextItem
+import com.anik.notetaker.recognition.HandwritingRecognizer
+import com.anik.notetaker.ui.ColorPickerDialog
+import com.anik.notetaker.ui.ConfirmDialog
+import com.anik.notetaker.ui.TextPromptDialog
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+@Composable
+fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSettings: () -> Unit) {
+    val app = NoteApp.instance
+    val repo = app.repo
+    val prefs = app.prefs
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    val notebook by repo.dao.notebookFlow(notebookId).collectAsState(initial = null)
+    val pages by repo.pagesFlow(notebookId).collectAsState(initial = null)
+
+    var tools by remember { mutableStateOf(prefs.loadTools()) }
+    var presets by remember { mutableStateOf(prefs.presets) }
+    var toolBeforeButton by remember { mutableStateOf(Tool.PEN) }
+    var zoomMenu by remember { mutableStateOf(false) }
+    var goToPage by remember { mutableStateOf(false) }
+    var customColors by remember { mutableStateOf(prefs.customColors) }
+    var canUndo by remember { mutableStateOf(false) }
+    var canRedo by remember { mutableStateOf(false) }
+    var pageIndex by remember { mutableIntStateOf(0) }
+    var zoom by remember { mutableIntStateOf(100) }
+    var selection by remember { mutableStateOf<NoteCanvasView.SelectionInfo?>(null) }
+    var textReq by remember { mutableStateOf<TextRequest?>(null) }
+    var lastTextColor by remember { mutableIntStateOf(0xFF111111.toInt()) }
+    var showPages by remember { mutableStateOf(false) }
+    var showAi by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var styleFor by remember { mutableStateOf<Page?>(null) }
+    var deleteFor by remember { mutableStateOf<Page?>(null) }
+    var renaming by remember { mutableStateOf(false) }
+    var pickColor by remember { mutableStateOf(false) }
+    var convertText by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var readOnly by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
+    var pendingScrollTo by remember { mutableStateOf(startPageId) }
+    var firstLayout by remember { mutableStateOf(true) }
+    val versions = remember { mutableStateMapOf<Long, Int>() }
+
+    val session = remember { EditorSession(repo, notebookId, app.appScope) }
+    val view = remember { NoteCanvasView(context) }
+
+    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+
+    DisposableEffect(Unit) {
+        session.recognitionLanguage = prefs.recognitionLang
+        session.recognitionEnabled = prefs.recognitionEnabled
+        session.onPageChanged = { id, dirty ->
+            view.onPageContentChanged(id, dirty)
+            if (showPages) versions[id] = (versions[id] ?: 0) + 1
+        }
+        session.onUndoState = { u, r -> canUndo = u; canRedo = r }
+        session.onPagesChanged = { view.relayout() }
+        view.session = session
+        view.tools = tools
+        view.keepScreenOn = prefs.keepScreenOn
+        view.listener = object : NoteCanvasView.Listener {
+            override fun onCurrentPage(index: Int) { pageIndex = index }
+            override fun onSelection(info: NoteCanvasView.SelectionInfo?) { selection = info }
+            override fun onTextRequest(page: Page, x: Float, y: Float, existing: TextItem?) { textReq = TextRequest(page, x, y, existing) }
+            override fun onZoom(percent: Int) { zoom = percent }
+            override fun onUndoGesture() { session.undo() }
+            override fun onRedoGesture() { session.redo() }
+            override fun onPenButtonClick() {
+                // Focus Pen button click: switch to the button's tool, click again to switch back.
+                val target = when (tools.buttonAction) {
+                    PenButtonAction.ERASER -> Tool.ERASER
+                    PenButtonAction.LASSO -> Tool.LASSO
+                    PenButtonAction.HIGHLIGHTER -> Tool.HIGHLIGHTER
+                    PenButtonAction.NONE -> return
+                }
+                tools = if (tools.tool == target) tools.copy(tool = toolBeforeButton)
+                else { toolBeforeButton = tools.tool; tools.copy(tool = target) }
+            }
+        }
+        KeyBus.handler = { e -> handleKey(e, view, session, { tools }, { tools = it }, { showAi }) }
+        onDispose {
+            prefs.saveTools(view.tools)
+            session.onPageChanged = { _, _ -> }
+            session.onPagesChanged = {}
+            KeyBus.handler = null
+            val idx = view.currentPageIndex
+            view.release()
+            // Finish saving after the screen is gone, then refresh the library thumbnail.
+            app.appScope.launch {
+                session.saveNow()
+                repo.dao.setLastPage(notebookId, idx)
+                val first = session.pages.firstOrNull()
+                if (first != null && (session.everChanged || !repo.thumbFile(notebookId).exists())) {
+                    runCatching {
+                        val bmp = session.thumbnail(first, 360)
+                        withContext(Dispatchers.IO) {
+                            repo.thumbFile(notebookId).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+                        }
+                        repo.dao.touchNotebook(notebookId)
+                    }
+                }
+            }
+        }
+    }
+
+    // Save whenever the app goes to the background.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) app.appScope.launch { session.saveNow() } }
+        lifecycle.addObserver(obs)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+
+    LaunchedEffect(pages) {
+        val list = pages ?: return@LaunchedEffect
+        session.setPages(list)
+        val target = pendingScrollTo
+        if (firstLayout) {
+            firstLayout = false
+            val idx = target?.let { id -> list.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
+                ?: (notebook?.lastPage ?: repo.dao.notebook(notebookId)?.lastPage ?: 0).coerceIn(0, (list.size - 1).coerceAtLeast(0))
+            pendingScrollTo = null
+            view.doOnLayout { view.scrollToPage(idx) }
+        } else if (target != null) {
+            val idx = list.indexOfFirst { it.id == target }
+            if (idx >= 0) { pendingScrollTo = null; view.post { view.scrollToPage(idx, smooth = true) } }
+        }
+    }
+    LaunchedEffect(tools) { view.tools = tools }
+    LaunchedEffect(readOnly) { view.readOnly = readOnly }
+
+    BackHandler {
+        when {
+            showAi -> showAi = false
+            showPages -> showPages = false
+            selection != null -> view.clearSelection()
+            else -> onClose()
+        }
+    }
+
+    // ----------------------------------------------------------------------- pickers
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            val r = repo.importImageFile(notebookId, uri) ?: return@launch toast("Couldn't read that image")
+            val bmp = withContext(Dispatchers.IO) { EditorSession.decodeSampled(repo.imageFile(notebookId, r.first), 2600) }
+                ?: return@launch toast("Couldn't read that image")
+            view.insertImage(r.first, bmp)
+            tools = tools.copy(tool = Tool.LASSO)
+        }
+    }
+    val pdfInsert = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        busy = "Inserting PDF…"
+        scope.launch {
+            runCatching { repo.importPdf(uri, null, intoNotebook = notebookId, atPosition = pageIndex + 1) { busy = it } }
+                .onFailure { toast("Couldn't insert PDF: ${it.message}") }
+            busy = null
+        }
+    }
+    val imagesAsPages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100)) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        busy = "Adding pages…"
+        scope.launch {
+            repo.importImagesAsPages(uris, null, intoNotebook = notebookId, atPosition = pageIndex + 1)
+            busy = null
+        }
+    }
+    val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        val uris = GmsDocumentScanningResult.fromActivityResultIntent(res.data)?.pages?.map { it.imageUri }.orEmpty()
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        busy = "Adding scanned pages…"
+        scope.launch {
+            repo.importImagesAsPages(uris, null, intoNotebook = notebookId, atPosition = pageIndex + 1)
+            busy = null
+        }
+    }
+    val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        val nb = notebook
+        if (uri == null || nb == null) return@rememberLauncherForActivityResult
+        busy = "Exporting PDF…"
+        scope.launch {
+            session.saveNow()
+            runCatching {
+                val f = Exporter.notebookToPdf(context, repo, nb) { i, n -> busy = "Exporting page $i of $n…" }
+                Exporter.copyTo(context, f, uri)
+            }.onSuccess { toast("PDF saved") }.onFailure { toast("Export failed: ${it.message}") }
+            busy = null
+        }
+    }
+
+    fun startScan() {
+        val act = activity ?: return
+        val options = GmsDocumentScannerOptions.Builder().setGalleryImportAllowed(true).setPageLimit(100)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL).build()
+        GmsDocumentScanning.getClient(options).getStartScanIntent(act)
+            .addOnSuccessListener { scanLauncher.launch(IntentSenderRequest.Builder(it).build()) }
+            .addOnFailureListener { toast("Scanner unavailable: ${it.message}") }
+    }
+
+    fun copyToClipboard(text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("notes", text))
+    }
+
+    fun sharePdf() {
+        val nb = notebook ?: return
+        busy = "Exporting PDF…"
+        scope.launch {
+            session.saveNow()
+            runCatching { Exporter.notebookToPdf(context, repo, nb) { i, n -> busy = "Exporting page $i of $n…" } }
+                .onSuccess { Exporter.share(context, it, "application/pdf") }
+                .onFailure { toast("Export failed: ${it.message}") }
+            busy = null
+        }
+    }
+
+    fun sharePagePng() {
+        val nb = notebook ?: return
+        val page = session.pages.getOrNull(pageIndex) ?: return
+        busy = "Rendering page…"
+        scope.launch {
+            session.saveNow()
+            runCatching { Exporter.pageToPng(context, repo, nb, page, pageIndex) }
+                .onSuccess { Exporter.share(context, it, "image/png") }
+                .onFailure { toast("Export failed: ${it.message}") }
+            busy = null
+        }
+    }
+
+    fun addPageAfter(page: Page?) {
+        scope.launch {
+            val p = repo.addPage(notebookId, (page?.position ?: pageIndex) + 1, page ?: session.pages.getOrNull(pageIndex))
+            pendingScrollTo = p.id
+        }
+    }
+
+    suspend fun pageText(page: Page, fresh: Boolean): String {
+        val content = session.content(page.id) ?: repo.loadContent(notebookId, page.id)
+        val stored = repo.dao.text(page.id)
+        val ink = if (fresh) {
+            val strokes = content.items.filterIsInstance<InkItem>().filter { !it.kind.isHighlighter }
+            if (strokes.isEmpty()) "" else HandwritingRecognizer.recognizePage(strokes, prefs.recognitionLang) ?: stored?.ink.orEmpty()
+        } else stored?.ink.orEmpty()
+        val typed = content.items.filterIsInstance<TextItem>().joinToString("\n") { it.text }
+        return listOf(ink, stored?.pdf.orEmpty(), typed).filter { it.isNotBlank() }.joinToString("\n")
+    }
+
+    // ----------------------------------------------------------------------- layout
+
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        val pageCount = pages?.size ?: 0
+        EditorTopBar(
+            title = notebook?.title ?: "",
+            pageLabel = if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else "",
+            tools = tools, presets = presets, customColors = customColors,
+            canUndo = canUndo, canRedo = canRedo, canPaste = view.canPaste,
+            onBack = onClose,
+            onRename = { renaming = true },
+            onTools = { t -> tools = t; if (readOnly) readOnly = false },
+            onPenKind = { k -> tools = tools.copy(penKind = k, penSize = prefs.penSize(k)) },
+            onCustomColor = { pickColor = true },
+            onPreset = { i -> tools = presets[i].applyTo(tools); readOnly = false },
+            onSavePreset = { i ->
+                presets = presets.toMutableList().also { it[i] = PenPreset.from(tools) }
+                prefs.presets = presets
+                toast("Saved current pen to preset ${i + 1}")
+            },
+            onPaste = { view.paste() },
+            onUndo = { session.undo() },
+            onRedo = { session.redo() },
+            onImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onPages = { showPages = !showPages; if (showPages) showAi = false },
+            onSearch = { showSearch = true },
+            onAi = { showAi = !showAi; if (showAi) showPages = false },
+            more = {
+                Box {
+                    IconButton(onClick = { moreMenu = true }) { MoreIcon() }
+                    DropdownMenu(moreMenu, { moreMenu = false }) {
+                        MoreMenuItem("Add page after this", Icons.Default.Add) { moreMenu = false; addPageAfter(null) }
+                        MoreMenuItem("Page template & paper…", Icons.Default.Wallpaper) { moreMenu = false; styleFor = session.pages.getOrNull(pageIndex) }
+                        MoreMenuItem("Insert PDF pages…", Icons.Default.PictureAsPdf) { moreMenu = false; pdfInsert.launch(arrayOf("application/pdf")) }
+                        MoreMenuItem("Insert images as pages…", Icons.Default.Image) {
+                            moreMenu = false; imagesAsPages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                        MoreMenuItem("Scan pages with camera…", Icons.Default.DocumentScanner) { moreMenu = false; startScan() }
+                        HorizontalDivider()
+                        MoreMenuItem("Share as PDF", Icons.Default.Share) { moreMenu = false; sharePdf() }
+                        MoreMenuItem("Save PDF to device…", Icons.Default.Download) {
+                            moreMenu = false; savePdf.launch((notebook?.title ?: "notes") + ".pdf")
+                        }
+                        MoreMenuItem("Share this page as image", Icons.Default.Image) { moreMenu = false; sharePagePng() }
+                        HorizontalDivider()
+                        MoreMenuItem(if (tools.tool == Tool.LASER) "Laser pointer: on" else "Laser pointer (presenting)", Icons.Default.FlashOn) {
+                            moreMenu = false
+                            tools = tools.copy(tool = if (tools.tool == Tool.LASER) Tool.PEN else Tool.LASER)
+                        }
+                        MoreMenuItem(if (readOnly) "Turn off read-only" else "Read-only mode", if (readOnly) Icons.Default.LockOpen else Icons.Default.Lock) {
+                            moreMenu = false; readOnly = !readOnly
+                        }
+                        MoreMenuItem("Clear this page", Icons.Default.Clear) {
+                            moreMenu = false; session.pages.getOrNull(pageIndex)?.let { session.clearPage(it.id) }
+                        }
+                        MoreMenuItem("Settings", Icons.Default.Settings) { moreMenu = false; onSettings() }
+                    }
+                }
+            },
+        )
+        Box(Modifier.weight(1f)) {
+            AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+            busy?.let {
+                Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                    Column {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            selection?.let { sel ->
+                val barH = with(density) { 56.dp.toPx() }
+                val margin = with(density) { 8.dp.toPx() }
+                val y = (sel.screenRect.top - barH - margin).let { if (it < margin) sel.screenRect.bottom + margin else it }
+                val x = (sel.screenRect.left).coerceAtLeast(margin)
+                Box(Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }) {
+                    SelectionBar(
+                        inkCount = sel.inkCount,
+                        onDelete = { view.deleteSelection() },
+                        onCut = { view.cutSelection() },
+                        onCopy = { view.copySelection(); toast("Copied — use Paste in the lasso tool") },
+                        onDuplicate = { view.duplicateSelection() },
+                        onColor = { view.recolorSelection(it) },
+                        onToText = {
+                            val ink = view.selectedInk()
+                            busy = "Recognising handwriting…"
+                            scope.launch {
+                                val text = HandwritingRecognizer.recognizeSelection(ink, prefs.recognitionLang)
+                                busy = null
+                                if (text == null) toast("Recognition unavailable. Check the handwriting language in Settings (needs a one-time download).")
+                                else convertText = text
+                            }
+                        },
+                        onClose = { view.clearSelection() },
+                    )
+                }
+            }
+
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
+                Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 3.dp, shadowElevation = 2.dp, onClick = { zoomMenu = true }) {
+                    Text("${pageIndex + 1} / ${pages?.size ?: 0}   ·   $zoom%", Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.labelMedium)
+                }
+                DropdownMenu(zoomMenu, { zoomMenu = false }) {
+                    MoreMenuItem("Go to page…") { zoomMenu = false; goToPage = true }
+                    MoreMenuItem("Add page after this", Icons.Default.Add) { zoomMenu = false; addPageAfter(null) }
+                    HorizontalDivider()
+                    listOf(100 to "Fit width", 150 to "150%", 200 to "200%", 300 to "300%", 60 to "Overview").forEach { (p, label) ->
+                        MoreMenuItem(label) { zoomMenu = false; view.setZoomPercent(p) }
+                    }
+                }
+            }
+
+            if (showPages) {
+                Box(Modifier.align(Alignment.CenterEnd)) {
+                    PagesPanel(
+                        session = session, pages = pages.orEmpty(), currentIndex = pageIndex, versions = versions,
+                        onGo = { view.scrollToPage(it, smooth = true) },
+                        onAddAfter = { addPageAfter(it) },
+                        onDuplicate = { p -> scope.launch { session.saveNow(); pendingScrollTo = repo.duplicatePage(p).id } },
+                        onMove = { from, to -> scope.launch { repo.movePage(notebookId, from, to) } },
+                        onStyle = { styleFor = it },
+                        onClear = { session.clearPage(it.id) },
+                        onDelete = { deleteFor = it },
+                        onClose = { showPages = false },
+                    )
+                }
+            }
+            if (showAi) {
+                Box(Modifier.align(Alignment.CenterEnd)) {
+                    AiPanel(
+                        hasKey = prefs.aiApiKey.isNotBlank(),
+                        run = { action, whole, question ->
+                            val current = session.pages.getOrNull(pageIndex)
+                            val text = if (whole) {
+                                session.pages.mapIndexed { i, p -> "--- Page ${i + 1} ---\n" + pageText(p, fresh = p.id == current?.id) }.joinToString("\n")
+                            } else current?.let { pageText(it, fresh = true) }.orEmpty()
+                            StudyAssistant.run(prefs.aiApiKey, prefs.aiModel, action, text, question)
+                        },
+                        onInsert = { view.insertText(it, 24f); tools = tools.copy(tool = Tool.LASSO) },
+                        onCopy = { copyToClipboard(it); toast("Copied") },
+                        onSettings = onSettings,
+                        onClose = { showAi = false },
+                    )
+                }
+            }
+        }
+    }
+
+    // ----------------------------------------------------------------------- dialogs
+
+    textReq?.let { req ->
+        TextEditDialog(req, lastTextColor, onDismiss = { textReq = null }) { text, size, color, bold ->
+            lastTextColor = color
+            view.putText(req.page, req.x, req.y, req.existing, text, size, color, bold)
+            textReq = null
+        }
+    }
+    convertText?.let { initial ->
+        ConvertTextDialog(initial, onDismiss = { convertText = null },
+            onCopy = { copyToClipboard(it); toast("Copied"); convertText = null },
+            onReplace = { view.replaceSelectionWithText(it); convertText = null })
+    }
+    styleFor?.let { page ->
+        PageStyleDialog(page, onDismiss = { styleFor = null }) { template: Template, paper: Int, all: Boolean, infinite: Boolean ->
+            styleFor = null
+            scope.launch {
+                if (all) repo.applyStyleToAll(notebookId, template, paper, infinite)
+                else repo.updatePageStyle(page, template, paper, infinite)
+            }
+        }
+    }
+    deleteFor?.let { page ->
+        ConfirmDialog("Delete page ${page.position + 1}?", "Everything on this page will be deleted.", onDismiss = { deleteFor = null }) {
+            session.forgetPage(page.id)
+            scope.launch { repo.deletePage(page) }
+        }
+    }
+    if (renaming) notebook?.let { nb ->
+        TextPromptDialog("Rename notebook", nb.title, label = "Title", onDismiss = { renaming = false }) {
+            renaming = false
+            scope.launch { repo.renameNotebook(nb, it) }
+        }
+    }
+    if (goToPage) {
+        TextPromptDialog("Go to page", "${pageIndex + 1}", label = "Page (1–${pages?.size ?: 1})", onDismiss = { goToPage = false }) {
+            goToPage = false
+            it.toIntOrNull()?.let { n -> view.scrollToPage((n - 1).coerceIn(0, (pages?.size ?: 1) - 1), smooth = true) }
+        }
+    }
+    if (pickColor) {
+        val initial = if (tools.tool == Tool.HIGHLIGHTER) tools.highlighterColor else tools.penColor
+        ColorPickerDialog(initial, onDismiss = { pickColor = false }) { c ->
+            pickColor = false
+            customColors = (customColors - c + c).takeLast(6)
+            prefs.customColors = customColors
+            tools = if (tools.tool == Tool.HIGHLIGHTER) tools.copy(highlighterColor = c) else tools.copy(penColor = c)
+        }
+    }
+    if (showSearch) {
+        NotebookSearchDialog(
+            search = { q ->
+                session.saveNow()
+                val ids = session.pages.map { it.id }
+                repo.search(q).filter { it.notebookId == notebookId }
+                    .mapNotNull { h -> ids.indexOf(h.pageId).takeIf { it >= 0 }?.let { NotebookHit(it, h.snippet) } }
+                    .sortedBy { it.index }
+            },
+            onDismiss = { showSearch = false },
+            onGo = { showSearch = false; view.scrollToPage(it, smooth = true) },
+        )
+    }
+
+    // Remember the pen size per pen type.
+    LaunchedEffect(tools.penSize, tools.penKind) { prefs.setPenSize(tools.penKind, tools.penSize) }
+}
+
+/**
+ * Hardware keys. The Xiaomi Focus Pen's button arrives as NUMPAD_ADD from a Bluetooth device
+ * named "Xiaomi Focus Pen"; hold = temporary eraser (or chosen tool), click = toggle.
+ * Keyboard: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, Ctrl+C/X/V for selections, Delete, Esc, PgUp/PgDn.
+ */
+private fun handleKey(
+    e: android.view.KeyEvent,
+    view: NoteCanvasView,
+    session: EditorSession,
+    getTools: () -> com.anik.notetaker.ink.ToolState,
+    setTools: (com.anik.notetaker.ink.ToolState) -> Unit,
+    aiOpen: () -> Boolean,
+): Boolean {
+    val down = e.action == android.view.KeyEvent.ACTION_DOWN
+    val fromPen = e.device?.name?.contains("Focus Pen", ignoreCase = true) == true
+    if (fromPen || e.keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ADD) {
+        android.util.Log.d("NoteTaker", "pen key ${e.keyCode} action=${e.action} repeat=${e.repeatCount} dev=${e.device?.name}")
+    }
+    if (e.keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ADD && (fromPen || e.device == null || e.device?.isExternal == true)) {
+        if (e.repeatCount == 0 || !down) view.onPenKey(down, e.eventTime)
+        return true
+    }
+    if (!down) return false
+    if (fromPen) {
+        when (e.keyCode) {
+            android.view.KeyEvent.KEYCODE_PAGE_UP, android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                view.scrollToPage((view.currentPageIndex - 1).coerceAtLeast(0), smooth = true); return true
+            }
+            android.view.KeyEvent.KEYCODE_PAGE_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN, android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                view.scrollToPage(view.currentPageIndex + 1, smooth = true); return true
+            }
+        }
+    }
+    if (aiOpen()) return false // let the AI text field have the keyboard
+    val ctrl = e.isCtrlPressed
+    return when {
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_Z && e.isShiftPressed -> { session.redo(); true }
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_Z -> { session.undo(); true }
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_Y -> { session.redo(); true }
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_C && view.hasSelection -> { view.copySelection(); true }
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_X && view.hasSelection -> { view.cutSelection(); true }
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_V && view.canPaste -> { view.paste(); true }
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_D && view.hasSelection -> { view.duplicateSelection(); true }
+        (e.keyCode == android.view.KeyEvent.KEYCODE_DEL || e.keyCode == android.view.KeyEvent.KEYCODE_FORWARD_DEL) && view.hasSelection -> { view.deleteSelection(); true }
+        e.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && view.hasSelection -> { view.clearSelection(); true }
+        e.keyCode == android.view.KeyEvent.KEYCODE_PAGE_UP -> { view.scrollToPage((view.currentPageIndex - 1).coerceAtLeast(0), smooth = true); true }
+        e.keyCode == android.view.KeyEvent.KEYCODE_PAGE_DOWN -> { view.scrollToPage(view.currentPageIndex + 1, smooth = true); true }
+        else -> false
+    }
+}

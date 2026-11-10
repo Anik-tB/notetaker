@@ -1,0 +1,359 @@
+package com.anik.notetaker.ui.editor
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FilterNone
+import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.HighlightAlt
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Title
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.anik.notetaker.PenPreset
+import com.anik.notetaker.ink.DEFAULT_PALETTE
+import com.anik.notetaker.ink.EraserMode
+import com.anik.notetaker.ink.HIGHLIGHTER_PALETTE
+import com.anik.notetaker.ink.PenKind
+import com.anik.notetaker.ink.Tool
+import com.anik.notetaker.ink.ToolState
+import com.anik.notetaker.ui.ColorDot
+
+private data class ToolDef(val tool: Tool, val icon: ImageVector, val label: String)
+
+private val toolDefs: List<ToolDef>
+    get() = listOf(
+        ToolDef(Tool.PEN, Icons.Default.Edit, "Pen"),
+        ToolDef(Tool.HIGHLIGHTER, Icons.Default.Highlight, "Highlighter"),
+        ToolDef(Tool.ERASER, EraserIcon, "Eraser"),
+        ToolDef(Tool.LASSO, Icons.Default.HighlightAlt, "Lasso select"),
+        ToolDef(Tool.SHAPE, Icons.Default.Category, "Shapes"),
+        ToolDef(Tool.TEXT, Icons.Default.TextFields, "Text"),
+    )
+
+/**
+ * One clean top bar. Tap a tool to pick it; tap it again for its options (pen type, colour,
+ * size…). Pen presets switch pen + colour + size in one tap (long-press saves the current pen).
+ */
+@Composable
+fun EditorTopBar(
+    title: String,
+    pageLabel: String,
+    tools: ToolState,
+    presets: List<PenPreset>,
+    customColors: List<Int>,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    canPaste: Boolean,
+    onBack: () -> Unit,
+    onRename: () -> Unit,
+    onTools: (ToolState) -> Unit,
+    onPenKind: (PenKind) -> Unit,
+    onCustomColor: () -> Unit,
+    onPreset: (Int) -> Unit,
+    onSavePreset: (Int) -> Unit,
+    onPaste: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onImage: () -> Unit,
+    onPages: () -> Unit,
+    onSearch: () -> Unit,
+    onAi: () -> Unit,
+    more: @Composable () -> Unit,
+) {
+    Surface(tonalElevation = 2.dp, shadowElevation = 1.dp) {
+        Row(Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Column(Modifier.width(150.dp).clickable(onClick = onRename).padding(horizontal = 4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.weight(1f))
+
+            Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Row(Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    toolDefs.forEach { d -> ToolButton(d, tools, customColors, canPaste, onTools, onPenKind, onCustomColor, onPaste) }
+                    IconButton(onClick = onImage) { Icon(Icons.Default.Image, "Insert image") }
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                presets.forEachIndexed { i, p ->
+                    PresetDot(p, active = p.matches(tools), onClick = { onPreset(i) }, onLongClick = { onSavePreset(i) })
+                }
+            }
+            Spacer(Modifier.weight(1f))
+
+            IconButton(onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
+            IconButton(onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
+            VerticalDivider(Modifier.height(26.dp).padding(horizontal = 2.dp))
+            IconButton(onClick = onPages) { Icon(Icons.Default.ViewAgenda, "Pages") }
+            IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search in notebook") }
+            IconButton(onClick = onAi) { Icon(Icons.Default.AutoAwesome, "AI assistant") }
+            more()
+        }
+    }
+}
+
+@Composable
+private fun ToolButton(
+    d: ToolDef,
+    tools: ToolState,
+    customColors: List<Int>,
+    canPaste: Boolean,
+    onTools: (ToolState) -> Unit,
+    onPenKind: (PenKind) -> Unit,
+    onCustomColor: () -> Unit,
+    onPaste: () -> Unit,
+) {
+    val active = tools.tool == d.tool
+    var open by remember { mutableStateOf(false) }
+    val accent = when (d.tool) {
+        Tool.PEN, Tool.SHAPE -> tools.penColor
+        Tool.HIGHLIGHTER -> tools.highlighterColor
+        else -> null
+    }
+    Box {
+        Box(
+            Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                .background(if (active) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                .clickable { if (active) open = true else onTools(tools.copy(tool = d.tool)) },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(d.icon, d.label, tint = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (active && accent != null) {
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp).size(width = 16.dp, height = 3.dp).clip(CircleShape).background(Color(accent)))
+            }
+        }
+        DropdownMenu(open, { open = false }) {
+            Column(Modifier.width(330.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ToolOptions(d.tool, tools, customColors, canPaste, onTools, onPenKind, { open = false; onCustomColor() }, { open = false; onPaste() })
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ToolOptions(
+    tool: Tool,
+    tools: ToolState,
+    customColors: List<Int>,
+    canPaste: Boolean,
+    onTools: (ToolState) -> Unit,
+    onPenKind: (PenKind) -> Unit,
+    onCustomColor: () -> Unit,
+    onPaste: () -> Unit,
+) {
+    when (tool) {
+        Tool.PEN, Tool.SHAPE -> {
+            Label("Pen")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PenKind.entries.filter { !it.isHighlighter }.forEach { k ->
+                    FilterChip(k == tools.penKind, { onPenKind(k) }, label = { Text(k.label) })
+                }
+            }
+            Label("Colour")
+            Palette(DEFAULT_PALETTE + customColors, tools.penColor, onCustomColor) { onTools(tools.copy(penColor = it)) }
+            SizeSlider(tools.penKind, tools.penSize, tools.penColor) { onTools(tools.copy(penSize = it)) }
+            if (tool == Tool.SHAPE) {
+                Hint("Draw roughly: it becomes a clean line, arrow, circle, rectangle or triangle.")
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(tools.holdToShape, { onTools(tools.copy(holdToShape = it)) })
+                    Text("Hold at the end of a stroke to make a shape", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        Tool.HIGHLIGHTER -> {
+            Label("Colour")
+            Palette(HIGHLIGHTER_PALETTE + customColors, tools.highlighterColor, onCustomColor) { onTools(tools.copy(highlighterColor = it)) }
+            SizeSlider(PenKind.HIGHLIGHTER, tools.highlighterSize, tools.highlighterColor) { onTools(tools.copy(highlighterSize = it)) }
+        }
+        Tool.ERASER -> {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                EraserMode.entries.forEachIndexed { i, m ->
+                    SegmentedButton(tools.eraserMode == m, { onTools(tools.copy(eraserMode = m)) },
+                        SegmentedButtonDefaults.itemShape(i, EraserMode.entries.size)) { Text(m.label) }
+                }
+            }
+            Label("Size  ${tools.eraserSize.toInt()}")
+            Slider(tools.eraserSize, { onTools(tools.copy(eraserSize = it)) }, valueRange = 8f..90f)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(tools.eraseHighlighterOnly, { onTools(tools.copy(eraseHighlighterOnly = it)) })
+                Text("Erase highlighter only")
+            }
+        }
+        Tool.LASSO -> {
+            Hint("Circle items to select. Drag inside to move, drag the corner dot to resize. A tap selects one item.")
+            if (canPaste) TextButton(onClick = onPaste) { Icon(Icons.Default.ContentPaste, null); Spacer(Modifier.width(6.dp)); Text("Paste") }
+        }
+        Tool.TEXT -> Hint("Tap a page to type. Tap existing text to edit it.")
+        else -> Unit
+    }
+}
+
+@Composable
+private fun Label(text: String) = Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@Composable
+private fun Hint(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Palette(colors: List<Int>, selected: Int, onCustom: () -> Unit, onPick: (Int) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        colors.distinct().forEach { c -> ColorDot(c, c == selected, 30.dp) { onPick(c) } }
+        Box(
+            Modifier.size(30.dp).clip(CircleShape).border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape).clickable(onClick = onCustom),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Default.Palette, "Custom colour", Modifier.size(18.dp)) }
+    }
+}
+
+@Composable
+private fun SizeSlider(kind: PenKind, size: Float, color: Int, onChange: (Float) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Label("Size")
+        Spacer(Modifier.weight(1f))
+        Box(Modifier.width(60.dp).height(28.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.width(52.dp).height((size / 2.2f).coerceIn(1f, 26f).dp).clip(CircleShape).background(Color(kind.paintColor(color))))
+        }
+        Text(String.format("%.1f", size), style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(36.dp))
+    }
+    Slider(size, onChange, valueRange = kind.minSize..kind.maxSize)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PresetDot(p: PenPreset, active: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val kind = PenKind.of(p.kind)
+    Box(
+        Modifier.size(34.dp).clip(CircleShape)
+            .border(if (active) 2.5.dp else 1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, CircleShape)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        val d = (6f + (p.size - kind.minSize) / (kind.maxSize - kind.minSize) * 16f).coerceIn(6f, 24f).dp
+        Box(Modifier.size(d).clip(if (kind.isHighlighter) RoundedCornerShape(3.dp) else CircleShape).background(Color(kind.paintColor(p.color))))
+    }
+}
+
+/** Floating actions for the lasso selection. */
+@Composable
+fun SelectionBar(
+    inkCount: Int,
+    onDelete: () -> Unit,
+    onCut: () -> Unit,
+    onCopy: () -> Unit,
+    onDuplicate: () -> Unit,
+    onColor: (Int) -> Unit,
+    onToText: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var colors by remember { mutableStateOf(false) }
+    Surface(shape = RoundedCornerShape(14.dp), tonalElevation = 6.dp, shadowElevation = 6.dp) {
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "Delete") }
+            IconButton(onClick = onCut) { Icon(Icons.Default.ContentCut, "Cut") }
+            IconButton(onClick = onCopy) { Icon(Icons.Default.ContentCopy, "Copy") }
+            IconButton(onClick = onDuplicate) { Icon(Icons.Default.FilterNone, "Duplicate") }
+            Box {
+                IconButton(onClick = { colors = true }) { Icon(Icons.Default.Palette, "Colour") }
+                DropdownMenu(colors, { colors = false }) {
+                    Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DEFAULT_PALETTE.forEach { c -> ColorDot(c, false, 26.dp) { colors = false; onColor(c) } }
+                    }
+                }
+            }
+            if (inkCount > 0) {
+                TextButton(onClick = onToText) { Icon(Icons.Default.Title, null); Spacer(Modifier.width(4.dp)); Text("To text") }
+            }
+            IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Deselect") }
+        }
+    }
+}
+
+@Composable
+fun MoreMenuItem(text: String, icon: ImageVector? = null, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(text) }, leadingIcon = icon?.let { { Icon(it, null) } }, onClick = onClick)
+}
+
+@Composable
+fun AddIcon() = Icon(Icons.Default.Add, null)
+
+@Composable
+fun MoreIcon() = Icon(Icons.Default.MoreVert, "More")
+
+/** Eraser glyph (Material "ink_eraser" shape), since the icon pack doesn't include one. */
+val EraserIcon: ImageVector by lazy {
+    ImageVector.Builder("Eraser", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString(
+            "M15.14,3c-0.51,0 -1.02,0.2 -1.41,0.59L2.59,14.73c-0.78,0.78 -0.78,2.05 0,2.83L5.03,20h7.66" +
+                "l8.72,-8.73c0.79,-0.77 0.79,-2.04 0,-2.83l-4.85,-4.85C16.17,3.2 15.65,3 15.14,3z" +
+                "M6.25,18L4,15.75l3.47,-3.47l4.25,4.25L10.25,18H6.25z M17,18h4v2h-6z"
+        ).toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}

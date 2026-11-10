@@ -1,0 +1,1446 @@
+package com.anik.notetaker.ink
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PointF
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Region
+import android.graphics.RenderNode
+import android.view.HapticFeedbackConstants
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.widget.FrameLayout
+import android.widget.OverScroller
+import androidx.ink.authoring.InProgressStrokeId
+import androidx.ink.authoring.InProgressStrokesFinishedListener
+import androidx.ink.authoring.InProgressStrokesView
+import androidx.ink.geometry.AffineTransform
+import androidx.ink.geometry.ImmutableParallelogram
+import androidx.ink.geometry.ImmutableSegment
+import androidx.ink.geometry.ImmutableVec
+import androidx.ink.geometry.Intersection.intersects
+import androidx.ink.strokes.MutableStrokeInputBatch
+import androidx.ink.strokes.Stroke
+import androidx.ink.strokes.StrokeInput
+import androidx.input.motionprediction.MotionEventPredictor
+import com.anik.notetaker.data.Page
+import com.anik.notetaker.data.PageSizes
+import com.anik.notetaker.data.PaperColors
+import com.anik.notetaker.data.PdfSource
+import com.anik.notetaker.data.Template
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * The writing surface: a vertically scrolling stack of pages.
+ *
+ * - Wet ink is drawn by [InProgressStrokesView] (front-buffered, motion-predicted: lowest
+ *   latency Android offers). Finished strokes are handed to per-page [RenderNode]s which the GPU
+ *   re-rasterises at any zoom, so scrolling and zooming stay smooth even with lots of ink.
+ * - Stylus = tool, fingers = scroll/zoom (palm rejection), side button = configurable tool.
+ */
+@SuppressLint("ViewConstructor")
+class NoteCanvasView(context: Context) : FrameLayout(context) {
+
+    interface Listener {
+        fun onCurrentPage(index: Int) {}
+        fun onSelection(info: SelectionInfo?) {}
+        fun onTextRequest(page: Page, x: Float, y: Float, existing: TextItem?) {}
+        fun onZoom(percent: Int) {}
+        fun onUndoGesture() {}
+        fun onRedoGesture() {}
+        /** Focus Pen button clicked (pressed and released without writing). */
+        fun onPenButtonClick() {}
+    }
+
+    data class SelectionInfo(val screenRect: RectF, val count: Int, val inkCount: Int)
+
+    var listener: Listener? = null
+    var session: EditorSession? = null
+        set(value) {
+            field = value
+            relayout()
+        }
+
+    var tools = ToolState()
+        set(value) {
+            val old = field
+            field = value
+            if (old.tool != value.tool && value.tool != Tool.LASSO) clearSelection()
+            surface.invalidate()
+        }
+
+    /** Read-only mode: the pen scrolls instead of writing. */
+    var readOnly = false
+
+    private val density = resources.displayMetrics.density
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val renderer = ItemRenderer()
+
+    private val surface = Surface(context)
+    private val inProgress = InProgressStrokesView(context)
+    private val predictor = MotionEventPredictor.newInstance(this)
+
+    // ------------------------------------------------------------------ layout & camera
+
+    private class Slot(val page: Page, val left: Float, val top: Float) {
+        val right get() = left + page.width
+        val bottom get() = top + page.height
+    }
+
+    /**
+     * A horizontal band of a page, [TILE] page units tall. Its RenderNode is cached by the GPU as
+     * a texture (compositing layer), so scrolling only moves textures and a new stroke only
+     * re-renders the band(s) it touches.
+     */
+    private class Tile {
+        val node = RenderNode("tile")
+        var valid = false
+        var scale = 0f
+        var lastFrame = 0L
+    }
+
+    private class Nodes {
+        val tiles = HashMap<Int, Tile>()
+        var templateKey = ""
+        var height = 0f
+        var bg: Bitmap? = null
+
+        fun invalidateAll() = tiles.values.forEach { it.valid = false }
+
+        fun invalidate(top: Float, bottom: Float) {
+            for ((i, t) in tiles) if ((i + 1) * TILE >= top && i * TILE <= bottom) t.valid = false
+        }
+
+        fun discard() {
+            tiles.values.forEach { it.node.discardDisplayList() }
+            tiles.clear()
+        }
+    }
+
+    private var slots: List<Slot> = emptyList()
+    private val nodes = HashMap<Long, Nodes>()
+    private var docWidth = PageSizes.A4_W
+    private var docHeight = 0f
+    private val gap = 36f
+
+    private var zoom = 1f
+    private var fitZoom = 1f
+    private var zoomFactor = 1f
+    private var camX = 0f
+    private var camY = 0f
+    private var lastReportedPage = -1
+    private var lastReportedZoom = -1
+    private var gesturing = false
+    private val scroller = OverScroller(context)
+
+    private val m1 = Matrix()
+    private val m2 = Matrix()
+    private val pt = FloatArray(2)
+
+    init {
+        addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(inProgress, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        inProgress.isClickable = false
+        inProgress.isFocusable = false
+        inProgress.addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
+            override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) = onStrokesDone(strokes)
+        })
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        inProgress.eagerInit()
+    }
+
+    /** Call when the editor closes. */
+    fun release() {
+        scope.cancel()
+        nodes.values.forEach { it.discard() }
+        nodes.clear()
+        selNode.discardDisplayList()
+    }
+
+    fun relayout() {
+        val pages = session?.pages ?: emptyList()
+        val anchorDocY = (camY + height / 3f) / zoom
+        docWidth = pages.maxOfOrNull { it.width } ?: PageSizes.A4_W
+        var y = gap
+        slots = pages.map { p -> Slot(p, (docWidth - p.width) / 2f, y).also { y += p.height + gap } }
+        docHeight = y
+        val ids = pages.mapTo(HashSet()) { it.id }
+        for (p in pages) {
+            val n = nodes[p.id] ?: continue
+            val key = "${p.template}|${p.paperColor}|${p.width}|${p.pdfFile}|${p.imageFile}"
+            if (n.templateKey != key) { n.templateKey = key; n.invalidateAll() }
+            // An infinite page grew: only the bands around the old bottom edge change.
+            if (n.height != p.height) { n.invalidate(min(n.height, p.height) - TILE, max(n.height, p.height)); n.height = p.height }
+        }
+        nodes.keys.filter { it !in ids }.forEach { id -> nodes.remove(id)?.discard() }
+        if (selection?.pageId?.let { it !in ids } == true) clearSelection()
+        if (width > 0) {
+            updateFit()
+            camY = anchorDocY * zoom - height / 3f
+            clamp()
+        }
+        surface.invalidate()
+        reportPage()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val anchorDocY = if (oldh > 0) (camY + oldh / 3f) / zoom else 0f
+        updateFit()
+        camY = if (oldh > 0) anchorDocY * zoom - h / 3f else 0f
+        clamp()
+        surface.invalidate()
+    }
+
+    private fun updateFit() {
+        val margin = 14f * density
+        fitZoom = ((width - 2 * margin) / docWidth).coerceAtLeast(0.05f)
+        zoom = fitZoom * zoomFactor
+    }
+
+    private fun clamp() {
+        val cw = docWidth * zoom
+        camX = if (cw <= width) -(width - cw) / 2f else camX.coerceIn(0f, cw - width)
+        val ch = docHeight * zoom
+        val maxY = max(0f, ch - height * 0.6f)
+        camY = camY.coerceIn(0f, maxY)
+    }
+
+    private fun pageToScreen(s: Slot, out: Matrix): Matrix {
+        out.setScale(zoom, zoom)
+        out.postTranslate(s.left * zoom - camX, s.top * zoom - camY)
+        return out
+    }
+
+    private fun toPage(s: Slot, x: Float, y: Float, out: PointF = PointF()): PointF {
+        out.set((x + camX) / zoom - s.left, (y + camY) / zoom - s.top)
+        return out
+    }
+
+    private fun slotAt(x: Float, y: Float): Slot? {
+        val dy = (y + camY) / zoom
+        val dx = (x + camX) / zoom
+        return slots.firstOrNull { dy >= it.top - gap / 2 && dy <= it.bottom + gap / 2 && dx >= it.left - 40f && dx <= it.right + 40f }
+    }
+
+    private fun slotById(id: Long) = slots.firstOrNull { it.page.id == id }
+
+    private fun visibleSlots(): List<Slot> {
+        val top = camY / zoom
+        val bottom = (camY + height) / zoom
+        return slots.filter { it.bottom >= top && it.top <= bottom }
+    }
+
+    private fun currentSlot(): Slot? {
+        val mid = (camY + height / 2f) / zoom
+        return slots.minByOrNull {
+            when {
+                mid < it.top -> it.top - mid
+                mid > it.bottom -> mid - it.bottom
+                else -> 0f
+            }
+        }
+    }
+
+    val currentPageIndex: Int get() = currentSlot()?.let { s -> slots.indexOf(s) } ?: 0
+    val currentPage: Page? get() = currentSlot()?.page
+
+    /** Zoom % is only reported when a gesture ends, so the toolbar doesn't recompose every frame. */
+    private fun reportPage(includeZoom: Boolean = false) {
+        val idx = currentPageIndex
+        if (idx != lastReportedPage) {
+            lastReportedPage = idx
+            listener?.onCurrentPage(idx)
+        }
+        if (!includeZoom) return
+        val z = (zoom / fitZoom * 100).toInt()
+        if (z != lastReportedZoom) {
+            lastReportedZoom = z
+            listener?.onZoom(z)
+        }
+    }
+
+    fun scrollToPage(index: Int, smooth: Boolean = false) {
+        val s = slots.getOrNull(index) ?: return
+        scroller.forceFinished(true)
+        val target = s.top * zoom - 12f * density
+        if (smooth) {
+            scroller.startScroll(camX.toInt(), camY.toInt(), 0, (target - camY).toInt(), 350)
+        } else {
+            camY = target
+            clamp()
+        }
+        surface.invalidate()
+        reportPage()
+    }
+
+    fun setZoomPercent(percent: Int) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val target = fitZoom * percent / 100f
+        zoomAround(cx, cy, target / zoom)
+        clamp()
+        gestureSettled()
+    }
+
+    private fun zoomAround(fx: Float, fy: Float, factor: Float) {
+        val nz = (zoom * factor).coerceIn(fitZoom * 0.4f, fitZoom * 8f)
+        val f = nz / zoom
+        camX = (camX + fx) * f - fx
+        camY = (camY + fy) * f - fy
+        zoom = nz
+        zoomFactor = zoom / fitZoom
+    }
+
+    private fun gestureSettled() {
+        gesturing = false
+        surface.invalidate()
+        reportPage(includeZoom = true)
+        val visible = visibleSlots().map { slots.indexOf(it) }
+        session?.trim(slots.filterIndexed { i, _ -> visible.any { abs(it - i) <= 4 } }.mapTo(HashSet()) { it.page.id })
+    }
+
+    /** Called by the host when a page's items changed or finished loading. */
+    fun onPageContentChanged(pageId: Long, dirty: RectF? = null) {
+        val n = nodes[pageId]
+        if (dirty == null) n?.invalidateAll() else n?.invalidate(dirty.top - 8f, dirty.bottom + 8f)
+        if (selection?.pageId == pageId) {
+            // Keep the selection in sync with undo/redo: drop items that no longer exist.
+            val c = session?.content(pageId)
+            val sel = selection
+            if (c != null && sel != null) {
+                val ids = c.items.associateBy { it.id }
+                val still = sel.items.mapNotNull { ids[it.id] }
+                if (still.isEmpty()) clearSelection() else { sel.items = still; selValid = false; notifySelection() }
+            }
+        }
+        surface.invalidate()
+    }
+
+    // ------------------------------------------------------------------ drawing
+
+    private val deskColor = 0xFFE6E4DF.toInt()
+    private val paperPaint = Paint()
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFFFFF.toInt()
+        setShadowLayer(10f, 0f, 3f, 0x33000000)
+    }
+    private val bgPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0xFF2F6BFF.toInt()
+        pathEffect = DashPathEffect(floatArrayOf(8f * density, 5f * density), 0f)
+    }
+    private val selFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x142F6BFF }
+    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F6BFF.toInt() }
+    private val handleInner = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1.8f * density; color = 0xFF2F6BFF.toInt()
+        pathEffect = DashPathEffect(floatArrayOf(6f * density, 6f * density), 0f)
+    }
+    private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0x99000000.toInt()
+    }
+    private val eraserFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22000000 }
+    private val laserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    private val pdfInFlight = HashSet<String>()
+    private val selNode = RenderNode("selection")
+    private var selValid = false
+
+    private var frame = 0L
+
+    private inner class Surface(context: Context) : View(context) {
+        override fun onDraw(canvas: Canvas) {
+            if (scroller.computeScrollOffset()) {
+                camX = scroller.currX.toFloat()
+                camY = scroller.currY.toFloat()
+                clamp()
+                postInvalidateOnAnimation()
+                if (scroller.isFinished) post { gestureSettled() } else reportPage()
+            }
+            frame++
+            canvas.drawColor(deskColor)
+            val s = session ?: return
+            val sel = selection
+            val viewTop = camY / zoom
+            val viewBottom = (camY + height) / zoom
+            for (slot in visibleSlots()) {
+                val page = slot.page
+                val n = nodes.getOrPut(page.id) {
+                    Nodes().also { it.height = page.height; it.templateKey = "${page.template}|${page.paperColor}|${page.width}|${page.pdfFile}|${page.imageFile}" }
+                }
+                pageToScreen(slot, m1)
+                canvas.save()
+                canvas.concat(m1)
+                shadowPaint.color = page.paperColor
+                canvas.drawRect(0f, 0f, page.width, page.height, shadowPaint)
+                val hasBg = drawBackground(canvas, s, page, n)
+                canvas.restore()
+
+                val content = s.ensureLoaded(page.id)
+                // Bands of this page that are on screen.
+                val first = (((viewTop - slot.top) / TILE).toInt()).coerceAtLeast(0)
+                val last = (((viewBottom - slot.top) / TILE).toInt()).coerceAtMost(((page.height - 1) / TILE).toInt())
+                for (i in first..last) {
+                    val t = n.tiles.getOrPut(i) { Tile() }
+                    // Re-render a band if it changed, or (once zooming stops) if its resolution is off.
+                    val stale = !t.valid || (!gesturing && abs(t.scale / zoom - 1f) > 0.02f)
+                    if (stale && (content != null || hasBg)) recordTile(t, i, page, content, hasBg)
+                    if (t.scale <= 0f) continue
+                    t.lastFrame = frame
+                    canvas.save()
+                    canvas.translate(slot.left * zoom - camX, (slot.top + i * TILE) * zoom - camY)
+                    val k = zoom / t.scale
+                    canvas.scale(k, k)
+                    canvas.drawRenderNode(t.node)
+                    canvas.restore()
+                }
+
+                if (sel != null && sel.pageId == page.id) {
+                    if (!selValid) recordSelection(page)
+                    canvas.save()
+                    canvas.concat(m1)
+                    canvas.concat(selMatrix)
+                    canvas.drawRenderNode(selNode)
+                    canvas.restore()
+                }
+            }
+            drawOverlays(canvas)
+            if (frame % 60 == 0L) releaseOffscreenTiles()
+        }
+    }
+
+    /** Frees GPU layers of bands not drawn for a while (keeps memory flat on long notebooks). */
+    private fun releaseOffscreenTiles() {
+        for (n in nodes.values) {
+            val it = n.tiles.entries.iterator()
+            while (it.hasNext()) {
+                val e = it.next()
+                if (frame - e.value.lastFrame > 120) { e.value.node.discardDisplayList(); it.remove() }
+            }
+        }
+    }
+
+    /** Draws a PDF/image background; returns true if the page has one (then no template). */
+    private fun drawBackground(canvas: Canvas, s: EditorSession, page: Page, n: Nodes): Boolean {
+        val pdf = s.pdfFile(page)
+        if (pdf == null && page.imageFile == null) return false
+        val bmp: Bitmap? = if (pdf != null) pdfBitmap(pdf, page, n) else s.imageBackground(page) { surface.invalidate() }
+        if (bmp != null) canvas.drawBitmap(bmp, null, RectF(0f, 0f, page.width, page.height), bgPaint)
+        return true
+    }
+
+    private fun pdfBitmap(file: File, page: Page, n: Nodes): Bitmap? {
+        val needed = page.width * zoom
+        val buckets = intArrayOf(700, 1200, 1800, 2600, 3600)
+        val want = buckets.firstOrNull { it >= needed * 0.9f } ?: buckets.last()
+        val exact = PdfSource.cached(file, page.pdfPage, want)
+        if (exact != null) { n.bg = exact; return exact }
+        if (!gesturing) {
+            val key = "${file.path}#${page.pdfPage}@$want"
+            if (pdfInFlight.add(key)) {
+                scope.launch {
+                    PdfSource.render(file, page.pdfPage, want)
+                    pdfInFlight.remove(key)
+                    surface.invalidate()
+                }
+            }
+        }
+        return n.bg ?: PdfSource.anyCached(file, page.pdfPage)?.also { n.bg = it }
+    }
+
+    /** Records one band: template (if no background) + the items crossing it, at the current zoom. */
+    private fun recordTile(t: Tile, index: Int, page: Page, content: PageContent?, hasBg: Boolean) {
+        val top = index * TILE
+        val bottom = min(top + TILE, page.height)
+        val scale = zoom
+        val bleed = 2f / scale // 2 px overlap so neighbouring bands never show a hairline gap
+        val wPx = ceil(page.width * scale).toInt().coerceAtLeast(1)
+        val hPx = ceil((bottom - top + bleed) * scale).toInt().coerceAtLeast(1)
+        t.node.setPosition(0, 0, wPx, hPx)
+        // GPU-cache the band as a texture unless it would be huge (deep zoom: draw vectors instead).
+        t.node.setUseCompositingLayer(wPx <= MAX_LAYER_PX && hPx <= MAX_LAYER_PX, null)
+        val c = t.node.beginRecording(wPx, hPx)
+        c.scale(scale, scale)
+        c.translate(0f, -top)
+        c.clipRect(0f, top, page.width, bottom + bleed)
+        if (!hasBg) Templates.draw(c, Template.of(page.template), page.paperColor, page.width, page.height, top, bottom + bleed)
+        if (content != null) {
+            val sel = selection
+            val selIds = if (sel != null && sel.pageId == page.id) sel.items.mapTo(HashSet()) { it.id } else null
+            val items = content.items.filter { item ->
+                (selIds == null || item.id !in selIds) && item.bounds.let { it.bottom >= top - 4f && it.top <= bottom + 4f }
+            }
+            m2.setScale(scale, scale)
+            renderer.drawItems(c, items, m2, PaperColors.isDark(page.paperColor))
+        }
+        t.node.endRecording()
+        t.valid = true
+        t.scale = scale
+    }
+
+    private fun recordSelection(page: Page) {
+        val sel = selection ?: return
+        selNode.setPosition(-200000, -200000, 200000, 200000)
+        val c = selNode.beginRecording()
+        c.translate(200000f, 200000f)
+        m2.setScale(zoom, zoom)
+        renderer.drawItems(c, sel.items, m2, PaperColors.isDark(page.paperColor))
+        selNode.endRecording()
+        selValid = true
+    }
+
+    private fun drawOverlays(canvas: Canvas) {
+        // lasso path
+        val ls = lassoSlot
+        if (mode == Mode.LASSO && ls != null) {
+            canvas.save()
+            canvas.concat(pageToScreen(ls, m1))
+            lassoPaint.strokeWidth = 1.8f * density / zoom
+            lassoPaint.pathEffect = DashPathEffect(floatArrayOf(6f * density / zoom, 6f * density / zoom), 0f)
+            canvas.drawPath(lassoPath, lassoPaint)
+            canvas.restore()
+        }
+        // selection frame
+        selectionScreenRect()?.let { r ->
+            canvas.drawRect(r, selFill)
+            canvas.drawRect(r, selPaint)
+            val hr = 9f * density
+            canvas.drawCircle(r.right, r.bottom, hr, handlePaint)
+            canvas.drawCircle(r.right, r.bottom, hr * 0.55f, handleInner)
+        }
+        // eraser cursor
+        val showEraser = (mode == Mode.ERASE) || (hovering && effectiveHoverTool() == Tool.ERASER)
+        if (showEraser && cursorX >= 0) {
+            val r = tools.eraserSize * density / 2f
+            canvas.drawCircle(cursorX, cursorY, r, eraserFill)
+            canvas.drawCircle(cursorX, cursorY, r, eraserPaint)
+        }
+        drawLaser(canvas)
+    }
+
+    // ------------------------------------------------------------------ input
+
+    private enum class Mode { NONE, INK, ERASE, LASSO, SEL_MOVE, SEL_SCALE, TAP, LASER, PEN_PAN, GESTURE, IGNORE, DONE }
+
+    private var mode = Mode.NONE
+    private var activePointer = -1
+    private var fingerInk = false
+    private var penDownTime = 0L
+    private var downX = 0f
+    private var downY = 0f
+    private var lastStylusTime = 0L
+    private var hovering = false
+    private var hoverButtons = 0
+    private var cursorX = -1f
+    private var cursorY = -1f
+    private var showingEraserCursor = false
+
+    override fun onInterceptTouchEvent(ev: MotionEvent) = true
+
+    private fun isPen(e: MotionEvent, idx: Int): Boolean {
+        val t = e.getToolType(idx)
+        return t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER
+    }
+
+    private fun stylusRecent(time: Long) = hovering || time - lastStylusTime < 600
+
+    // ---- Xiaomi Focus Pen button: arrives as a key (NUMPAD_ADD) from a separate Bluetooth device.
+    private var penKeyHeld = false
+    private var penKeyDownTime = 0L
+    private var penKeyUsed = false
+
+    /** Hold the button while writing = temporary tool; a quick click = [Listener.onPenButtonClick]. */
+    fun onPenKey(down: Boolean, time: Long) {
+        if (down) {
+            if (!penKeyHeld) { penKeyHeld = true; penKeyDownTime = time; penKeyUsed = false }
+        } else {
+            penKeyHeld = false
+            if (!penKeyUsed && time - penKeyDownTime < 450) listener?.onPenButtonClick()
+        }
+        surface.invalidate()
+    }
+
+    private fun effectiveTool(e: MotionEvent, idx: Int): Tool {
+        if (e.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER) return Tool.ERASER
+        if (penKeyHeld) buttonTool()?.let { penKeyUsed = true; return it }
+        val pressed = e.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY) != 0
+        if (pressed && isPen(e, idx)) buttonTool()?.let { return it }
+        return tools.tool
+    }
+
+    private fun buttonTool(): Tool? = when (tools.buttonAction) {
+        PenButtonAction.ERASER -> Tool.ERASER
+        PenButtonAction.LASSO -> Tool.LASSO
+        PenButtonAction.HIGHLIGHTER -> Tool.HIGHLIGHTER
+        PenButtonAction.NONE -> null
+    }
+
+    private fun effectiveHoverTool(): Tool {
+        val pressed = penKeyHeld || hoverButtons and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY) != 0
+        return if (pressed) buttonTool() ?: tools.tool else tools.tool
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (session == null) return false
+        val idx = e.actionIndex
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                scroller.forceFinished(true)
+                if (isPen(e, idx)) {
+                    lastStylusTime = e.eventTime
+                    beginPen(e, idx, finger = false)
+                } else if (stylusRecent(e.eventTime)) {
+                    mode = Mode.IGNORE // palm resting while the pen is near the screen
+                } else if (tools.fingerDrawing && !readOnly && isDrawingTool(tools.tool)) {
+                    beginPen(e, idx, finger = true)
+                } else {
+                    beginGesture(e)
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                when {
+                    isPen(e, idx) && mode in setOf(Mode.IGNORE, Mode.GESTURE, Mode.NONE) -> {
+                        if (mode == Mode.GESTURE) endGesture(e, cancelled = true)
+                        lastStylusTime = e.eventTime
+                        beginPen(e, idx, finger = false)
+                    }
+                    fingerInk && mode == Mode.INK && e.eventTime - penDownTime < 300 -> {
+                        // second finger right after a finger stroke started: it's a pinch, not ink
+                        inProgress.cancelStroke(strokeId ?: return true, e)
+                        strokeMeta.remove(strokeId)
+                        strokeId = null
+                        beginGesture(e)
+                    }
+                    mode == Mode.GESTURE -> gesture(e)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (mode == Mode.GESTURE) gesture(e) else penMove(e)
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (mode == Mode.GESTURE) gesture(e)
+                else if (e.getPointerId(idx) == activePointer) {
+                    penUp(e, cancelled = e.flags and MotionEvent.FLAG_CANCELED != 0)
+                    mode = Mode.IGNORE // remaining pointers are palm/fingers
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (mode == Mode.GESTURE) endGesture(e, cancelled = false)
+                else if (e.getPointerId(idx) == activePointer) penUp(e, cancelled = e.flags and MotionEvent.FLAG_CANCELED != 0)
+                if (isPen(e, idx)) lastStylusTime = e.eventTime
+                mode = Mode.NONE
+                activePointer = -1
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (mode == Mode.GESTURE) endGesture(e, cancelled = true) else penUp(e, cancelled = true)
+                mode = Mode.NONE
+                activePointer = -1
+            }
+        }
+        return true
+    }
+
+    override fun onHoverEvent(e: MotionEvent): Boolean {
+        if (!isPen(e, 0)) return super.onHoverEvent(e)
+        lastStylusTime = e.eventTime
+        hoverButtons = e.buttonState
+        when (e.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                hovering = true
+                cursorX = e.x; cursorY = e.y
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                hovering = false
+                cursorX = -1f
+            }
+        }
+        if (effectiveHoverTool() == Tool.ERASER || showingEraserCursor) surface.invalidate()
+        showingEraserCursor = hovering && effectiveHoverTool() == Tool.ERASER
+        return true
+    }
+
+    override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+        if (e.isFromSource(InputDevice.SOURCE_CLASS_POINTER) && e.actionMasked == MotionEvent.ACTION_SCROLL) {
+            val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            if (e.metaState and android.view.KeyEvent.META_CTRL_ON != 0) zoomAround(e.x, e.y, if (v > 0) 1.1f else 0.9f)
+            else camY -= v * 80f * density
+            clamp(); surface.invalidate(); reportPage()
+            return true
+        }
+        return super.onGenericMotionEvent(e)
+    }
+
+    private fun isDrawingTool(t: Tool) = t != Tool.HAND
+
+    private fun beginPen(e: MotionEvent, idx: Int, finger: Boolean) {
+        activePointer = e.getPointerId(idx)
+        fingerInk = finger
+        penDownTime = e.eventTime
+        downX = e.getX(idx); downY = e.getY(idx)
+        cursorX = downX; cursorY = downY
+        predictor.record(e)
+
+        // Grab handles of an existing selection with any tool.
+        selectionScreenRect()?.let { r ->
+            val hr = 26f * density
+            // The floating bar hides while dragging and comes back at the new position.
+            if (hypot(downX - r.right, downY - r.bottom) < hr) { listener?.onSelection(null); startSelScale(r); return }
+            val inside = RectF(r).apply { inset(-12f * density, -12f * density) }
+            if (inside.contains(downX, downY)) { listener?.onSelection(null); mode = Mode.SEL_MOVE; return }
+            clearSelection()
+        }
+
+        if (readOnly) { mode = Mode.PEN_PAN; panLastX = downX; panLastY = downY; return }
+        when (effectiveTool(e, idx)) {
+            Tool.PEN, Tool.HIGHLIGHTER, Tool.SHAPE -> startInk(e, idx, effectiveTool(e, idx))
+            Tool.ERASER -> startErase(e, idx)
+            Tool.LASSO -> startLasso(e, idx)
+            Tool.TEXT -> mode = Mode.TAP
+            Tool.LASER -> startLaser(e, idx)
+            Tool.HAND -> { mode = Mode.PEN_PAN; panLastX = downX; panLastY = downY }
+        }
+    }
+
+    private fun penMove(e: MotionEvent) {
+        val idx = e.findPointerIndex(activePointer)
+        if (idx < 0) return
+        cursorX = e.getX(idx); cursorY = e.getY(idx)
+        when (mode) {
+            Mode.INK -> inkMove(e, idx)
+            Mode.ERASE -> eraseMove(e, idx)
+            Mode.LASSO -> lassoMove(e, idx)
+            Mode.SEL_MOVE -> {
+                selMatrix.setTranslate((e.getX(idx) - downX) / zoom, (e.getY(idx) - downY) / zoom)
+                surface.invalidate()
+            }
+            Mode.SEL_SCALE -> selScaleMove(e.getX(idx), e.getY(idx))
+            Mode.LASER -> laserMove(e, idx)
+            Mode.PEN_PAN -> {
+                camX -= e.getX(idx) - panLastX; camY -= e.getY(idx) - panLastY
+                panLastX = e.getX(idx); panLastY = e.getY(idx)
+                clamp(); surface.invalidate(); reportPage()
+            }
+            else -> Unit
+        }
+    }
+
+    private fun penUp(e: MotionEvent, cancelled: Boolean) {
+        val idx = e.findPointerIndex(activePointer).coerceAtLeast(0)
+        when (mode) {
+            Mode.INK -> inkUp(e, cancelled)
+            Mode.ERASE -> eraseUp()
+            Mode.LASSO -> if (cancelled) { lassoSlot = null; surface.invalidate() } else lassoUp()
+            Mode.SEL_MOVE, Mode.SEL_SCALE -> { commitSelectionTransform(); notifySelection() }
+            Mode.TAP -> if (!cancelled && hypot(e.getX(idx) - downX, e.getY(idx) - downY) < touchSlop * 1.5f) textTap(downX, downY)
+            Mode.LASER -> laserUp()
+            else -> Unit
+        }
+        removeCallbacks(holdCheck)
+        if (!hovering) cursorX = -1f
+        surface.invalidate()
+    }
+
+    // ------------------------------------------------------------------ ink
+
+    private class StrokeMeta(val pageId: Long, val kind: PenKind, val color: Int, val size: Float, val shape: Boolean)
+
+    private val strokeMeta = HashMap<InProgressStrokeId, StrokeMeta>()
+    private var strokeId: InProgressStrokeId? = null
+    private var inkSlot: Slot? = null
+    private val holdPoints = ArrayList<PointF>()
+    private var holdX = 0f
+    private var holdY = 0f
+    private var holdTime = 0L
+
+    private fun startInk(e: MotionEvent, idx: Int, tool: Tool) {
+        val slot = slotAt(e.getX(idx), e.getY(idx))
+        if (slot == null || session?.content(slot.page.id) == null) { mode = Mode.IGNORE; return }
+        val kind = if (tool == Tool.HIGHLIGHTER) PenKind.HIGHLIGHTER else tools.penKind
+        val color = if (kind.isHighlighter) tools.highlighterColor else tools.penColor
+        val size = if (kind.isHighlighter) tools.highlighterSize else tools.penSize
+        pageToScreen(slot, m1)
+        val motionToPage = Matrix().also { m1.invert(it) }
+        val id = inProgress.startStroke(e, activePointer, kind.brush(color, size), motionToPage)
+        strokeMeta[id] = StrokeMeta(slot.page.id, kind, color, size, shape = tool == Tool.SHAPE)
+        strokeId = id
+        inkSlot = slot
+        requestUnbufferedDispatch(e)
+        mode = Mode.INK
+        holdPoints.clear()
+        holdPoints += toPage(slot, e.getX(idx), e.getY(idx))
+        holdX = e.getX(idx); holdY = e.getY(idx); holdTime = e.eventTime
+        if (tools.holdToShape && tool != Tool.SHAPE) postDelayed(holdCheck, HOLD_MS)
+    }
+
+    private fun inkMove(e: MotionEvent, idx: Int) {
+        val id = strokeId ?: return
+        predictor.record(e)
+        val prediction = predictor.predict()
+        try {
+            inProgress.addToStroke(e, activePointer, id, prediction)
+        } catch (_: IllegalArgumentException) {
+            // A malformed batch (e.g. out-of-order timestamps); ignore this event.
+        } finally {
+            prediction?.recycle()
+        }
+        val slot = inkSlot ?: return
+        for (h in 0 until e.historySize) holdPoints += toPage(slot, e.getHistoricalX(idx, h), e.getHistoricalY(idx, h))
+        holdPoints += toPage(slot, e.getX(idx), e.getY(idx))
+        if (hypot(e.getX(idx) - holdX, e.getY(idx) - holdY) > 6f * density) {
+            holdX = e.getX(idx); holdY = e.getY(idx); holdTime = e.eventTime
+            if (tools.holdToShape && strokeMeta[id]?.shape == false) {
+                removeCallbacks(holdCheck)
+                postDelayed(holdCheck, HOLD_MS)
+            }
+        }
+    }
+
+    private val holdCheck = Runnable {
+        if (mode != Mode.INK) return@Runnable
+        val id = strokeId ?: return@Runnable
+        val meta = strokeMeta[id] ?: return@Runnable
+        if (meta.kind.isHighlighter && holdPoints.size < 4) return@Runnable
+        val shapes = ShapeRecognizer.recognize(holdPoints) ?: return@Runnable
+        inProgress.cancelStroke(id, null)
+        strokeMeta.remove(id)
+        strokeId = null
+        val items = shapes.map { InkItem.create(meta.kind, meta.color, meta.size, ShapeRecognizer.toInputs(it)) }
+        session?.apply(EditAction(meta.pageId, emptyList(), items))
+        performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        mode = Mode.DONE
+    }
+
+    private fun inkUp(e: MotionEvent, cancelled: Boolean) {
+        val id = strokeId ?: return
+        if (cancelled) {
+            inProgress.cancelStroke(id, e)
+            strokeMeta.remove(id)
+        } else {
+            try {
+                inProgress.finishStroke(e, activePointer, id)
+            } catch (_: IllegalArgumentException) {
+                inProgress.cancelStroke(id, e)
+            }
+        }
+        strokeId = null
+    }
+
+    private fun onStrokesDone(strokes: Map<InProgressStrokeId, Stroke>) {
+        val byPage = LinkedHashMap<Long, MutableList<PageItem>>()
+        for ((id, stroke) in strokes) {
+            val meta = strokeMeta.remove(id) ?: continue
+            if (stroke.inputs.size == 0) continue
+            val list = byPage.getOrPut(meta.pageId) { ArrayList() }
+            if (meta.shape) {
+                val pts = ArrayList<PointF>(stroke.inputs.size)
+                val input = StrokeInput()
+                for (i in 0 until stroke.inputs.size) { stroke.inputs.populate(i, input); pts += PointF(input.x, input.y) }
+                val shapes = ShapeRecognizer.recognize(pts)
+                if (shapes != null) {
+                    shapes.forEach { list += InkItem.create(meta.kind, meta.color, meta.size, ShapeRecognizer.toInputs(it)) }
+                    continue
+                }
+            }
+            list += InkItem(newItemId(), meta.kind, meta.color, stroke)
+        }
+        for ((pid, items) in byPage) if (items.isNotEmpty()) session?.apply(EditAction(pid, emptyList(), items))
+        // Same UI-thread frame as the invalidate above, so there's no flicker on hand-off.
+        inProgress.removeFinishedStrokes(strokes.keys)
+    }
+
+    // ------------------------------------------------------------------ eraser
+
+    private var eraseSlot: Slot? = null
+    private var eraseLast = PointF()
+    private val erasedRemoved = ArrayList<PageItem>()
+    private val erasedAdded = ArrayList<PageItem>()
+
+    private fun startErase(e: MotionEvent, idx: Int) {
+        mode = Mode.ERASE
+        eraseSlot = null
+        erasedRemoved.clear(); erasedAdded.clear()
+        eraseAt(e.getX(idx), e.getY(idx))
+    }
+
+    private fun eraseMove(e: MotionEvent, idx: Int) {
+        for (h in 0 until e.historySize) eraseAt(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h))
+        eraseAt(e.getX(idx), e.getY(idx))
+        surface.invalidate()
+    }
+
+    private fun eraseAt(x: Float, y: Float) {
+        val slot = slotAt(x, y) ?: return
+        if (slot !== eraseSlot) {
+            commitErase()
+            eraseSlot = slot
+            eraseLast = toPage(slot, x, y)
+        }
+        val p = toPage(slot, x, y)
+        eraseSegment(slot, eraseLast, p)
+        eraseLast = p
+    }
+
+    private fun eraseSegment(slot: Slot, a: PointF, b: PointF) {
+        val content = session?.content(slot.page.id) ?: return
+        val r = tools.eraserSize * density / 2f / zoom
+        val box = RectF(min(a.x, b.x) - r, min(a.y, b.y) - r, max(a.x, b.x) + r, max(a.y, b.y) + r)
+        val segment = ImmutableSegment(ImmutableVec(a.x, a.y), ImmutableVec(b.x, b.y))
+        val area = ImmutableParallelogram.fromSegmentAndPadding(segment, r)
+        val hits = content.items.filter {
+            it is InkItem && RectF.intersects(it.bounds, box) &&
+                (!tools.eraseHighlighterOnly || it.kind.isHighlighter) &&
+                area.intersects(it.stroke.shape, AffineTransform.IDENTITY)
+        }
+        if (hits.isEmpty()) return
+        for (hit in hits) {
+            hit as InkItem
+            content.remove(hit)
+            if (!erasedAdded.remove(hit)) erasedRemoved += hit
+            if (tools.eraserMode == EraserMode.PARTIAL) {
+                val pieces = splitStroke(hit, a, b, r)
+                content.addAll(pieces)
+                erasedAdded += pieces
+            }
+        }
+        val dirty = RectF(hits.first().bounds).apply { hits.forEach { union(it.bounds) } }
+        nodes[slot.page.id]?.invalidate(dirty.top - 8f, dirty.bottom + 8f)
+    }
+
+    /** Removes the parts of [item] within [r] of segment a→b; returns the remaining pieces. */
+    private fun splitStroke(item: InkItem, a: PointF, b: PointF, r: Float): List<InkItem> {
+        val input = StrokeInput()
+        val batch = item.stroke.inputs
+        val reach = r + item.size * 0.4f
+        val pieces = ArrayList<InkItem>()
+        var run: MutableStrokeInputBatch? = null
+        for (i in 0 until batch.size) {
+            batch.populate(i, input)
+            val keep = segDist(input.x, input.y, a, b) > reach
+            if (keep) {
+                val rb = run ?: MutableStrokeInputBatch().also { run = it }
+                runCatching {
+                    rb.add(input.toolType, input.x, input.y, input.elapsedTimeMillis, input.strokeUnitLengthCm,
+                        input.pressure, input.tiltRadians, input.orientationRadians)
+                }
+            } else {
+                run?.let { if (it.size > 1) pieces += InkItem.create(item.kind, item.color, item.size, it) }
+                run = null
+            }
+        }
+        run?.let { if (it.size > 1) pieces += InkItem.create(item.kind, item.color, item.size, it) }
+        return pieces
+    }
+
+    private fun segDist(px: Float, py: Float, a: PointF, b: PointF): Float {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val len2 = dx * dx + dy * dy
+        if (len2 < 1e-6f) return hypot(px - a.x, py - a.y)
+        val t = (((px - a.x) * dx + (py - a.y) * dy) / len2).coerceIn(0f, 1f)
+        return hypot(px - (a.x + t * dx), py - (a.y + t * dy))
+    }
+
+    private fun commitErase() {
+        val slot = eraseSlot ?: return
+        if (erasedRemoved.isNotEmpty() || erasedAdded.isNotEmpty()) {
+            session?.recordApplied(EditAction(slot.page.id, ArrayList(erasedRemoved), ArrayList(erasedAdded)))
+        }
+        erasedRemoved.clear(); erasedAdded.clear()
+    }
+
+    private fun eraseUp() {
+        commitErase()
+        eraseSlot = null
+    }
+
+    // ------------------------------------------------------------------ lasso & selection
+
+    private class Selection(val pageId: Long, var items: List<PageItem>) {
+        fun bounds(): RectF {
+            val r = RectF(items.first().bounds)
+            items.forEach { r.union(it.bounds) }
+            return r
+        }
+    }
+
+    private var selection: Selection? = null
+    private val selMatrix = Matrix()
+    private var lassoSlot: Slot? = null
+    private val lassoPath = Path()
+    private val lassoPoints = ArrayList<PointF>()
+    private var scaleAnchorX = 0f
+    private var scaleAnchorY = 0f
+    private var scaleStartDist = 1f
+    private var panLastX = 0f
+    private var panLastY = 0f
+
+    private fun startLasso(e: MotionEvent, idx: Int) {
+        val slot = slotAt(e.getX(idx), e.getY(idx)) ?: run { mode = Mode.IGNORE; return }
+        lassoSlot = slot
+        val p = toPage(slot, e.getX(idx), e.getY(idx))
+        lassoPath.reset(); lassoPath.moveTo(p.x, p.y)
+        lassoPoints.clear(); lassoPoints += p
+        mode = Mode.LASSO
+    }
+
+    private fun lassoMove(e: MotionEvent, idx: Int) {
+        val slot = lassoSlot ?: return
+        for (h in 0 until e.historySize) addLasso(toPage(slot, e.getHistoricalX(idx, h), e.getHistoricalY(idx, h)))
+        addLasso(toPage(slot, e.getX(idx), e.getY(idx)))
+        surface.invalidate()
+    }
+
+    private fun addLasso(p: PointF) {
+        lassoPath.lineTo(p.x, p.y)
+        lassoPoints += p
+    }
+
+    private fun lassoUp() {
+        val slot = lassoSlot ?: return
+        lassoSlot = null
+        val content = session?.content(slot.page.id) ?: return
+        if (lassoPoints.size < 3) {
+            // A tap with the lasso: select the topmost item under the pen.
+            val p = lassoPoints.firstOrNull() ?: return
+            val hit = content.items.lastOrNull { RectF(it.bounds).apply { inset(-8f, -8f) }.contains(p.x, p.y) }
+            if (hit != null) select(slot.page.id, listOf(hit))
+            return
+        }
+        lassoPath.close()
+        val bounds = RectF()
+        lassoPath.computeBounds(bounds, true)
+        val region = Region()
+        region.setPath(lassoPath, Region(bounds.left.toInt() - 2, bounds.top.toInt() - 2, bounds.right.toInt() + 2, bounds.bottom.toInt() + 2))
+        val picked = content.items.filter { item ->
+            if (!RectF.intersects(item.bounds, bounds)) return@filter false
+            when (item) {
+                is InkItem -> {
+                    val inputs = item.stroke.inputs
+                    val step = max(1, inputs.size / 40)
+                    val input = StrokeInput()
+                    var inside = 0
+                    var total = 0
+                    var i = 0
+                    while (i < inputs.size) {
+                        inputs.populate(i, input)
+                        total++
+                        if (region.contains(input.x.toInt(), input.y.toInt())) inside++
+                        i += step
+                    }
+                    inside >= total * 0.6f
+                }
+                else -> item.bounds.let { region.contains(it.centerX().toInt(), it.centerY().toInt()) }
+            }
+        }
+        if (picked.isNotEmpty()) select(slot.page.id, picked)
+        surface.invalidate()
+    }
+
+    private fun select(pageId: Long, items: List<PageItem>) {
+        selection?.let { old -> if (old.pageId != pageId) clearSelection() }
+        selection = Selection(pageId, items)
+        selMatrix.reset()
+        selValid = false
+        invalidateBands(pageId, selection!!.bounds())
+        surface.invalidate()
+        notifySelection()
+    }
+
+    fun clearSelection() {
+        val sel = selection ?: return
+        selection = null
+        selMatrix.reset()
+        selNode.discardDisplayList()
+        invalidateBands(sel.pageId, sel.bounds())
+        surface.invalidate()
+        listener?.onSelection(null)
+    }
+
+    private fun invalidateBands(pageId: Long, r: RectF) {
+        nodes[pageId]?.invalidate(r.top - 8f, r.bottom + 8f)
+    }
+
+    private fun selectionScreenRect(): RectF? {
+        val sel = selection ?: return null
+        val slot = slotById(sel.pageId) ?: return null
+        val r = sel.bounds()
+        selMatrix.mapRect(r)
+        pageToScreen(slot, m1).mapRect(r)
+        r.inset(-6f * density, -6f * density)
+        return r
+    }
+
+    private fun notifySelection() {
+        val sel = selection ?: return
+        val r = selectionScreenRect() ?: return
+        listener?.onSelection(SelectionInfo(r, sel.items.size, sel.items.count { it is InkItem }))
+    }
+
+    private fun startSelScale(r: RectF) {
+        mode = Mode.SEL_SCALE
+        val sel = selection ?: return
+        val slot = slotById(sel.pageId) ?: return
+        val b = sel.bounds()
+        scaleAnchorX = b.left; scaleAnchorY = b.top
+        pageToScreen(slot, m1)
+        pt[0] = b.left; pt[1] = b.top
+        m1.mapPoints(pt)
+        scaleStartDist = hypot(r.right - pt[0], r.bottom - pt[1]).coerceAtLeast(1f)
+        downX = pt[0]; downY = pt[1]
+    }
+
+    private fun selScaleMove(x: Float, y: Float) {
+        val d = hypot(x - downX, y - downY)
+        val s = (d / scaleStartDist).coerceIn(0.1f, 12f)
+        selMatrix.setScale(s, s, scaleAnchorX, scaleAnchorY)
+        surface.invalidate()
+    }
+
+    private fun commitSelectionTransform() {
+        val sel = selection ?: return
+        if (selMatrix.isIdentity) return
+        val moved = sel.items.map { it.transformed(selMatrix, keepId = true) }
+        selMatrix.reset()
+        val old = sel.items
+        sel.items = moved
+        selValid = false
+        session?.apply(EditAction(sel.pageId, old, moved))
+        notifySelection()
+    }
+
+    val hasSelection get() = selection != null
+
+    fun selectedInk(): List<InkItem> = selection?.items?.filterIsInstance<InkItem>() ?: emptyList()
+
+    fun deleteSelection() {
+        val sel = selection ?: return
+        selection = null
+        session?.apply(EditAction(sel.pageId, sel.items, emptyList()))
+        selNode.discardDisplayList()
+        listener?.onSelection(null)
+    }
+
+    fun duplicateSelection() {
+        val sel = selection ?: return
+        val copies = sel.items.map { it.transformed(Matrix().apply { setTranslate(30f, 30f) }) }
+        session?.apply(EditAction(sel.pageId, emptyList(), copies))
+        select(sel.pageId, copies)
+    }
+
+    fun recolorSelection(color: Int) {
+        val sel = selection ?: return
+        val recolored = sel.items.map {
+            when (it) {
+                is InkItem -> InkItem(it.id, it.kind, color, it.stroke.copy(it.kind.brush(color, it.size)))
+                is TextItem -> TextItem(it.id, it.x, it.y, it.width, it.text, it.fontSize, color, it.bold)
+                else -> it
+            }
+        }
+        session?.apply(EditAction(sel.pageId, sel.items, recolored))
+        sel.items = recolored
+        selValid = false
+        surface.invalidate()
+    }
+
+    fun copySelection() {
+        clipboard = selection?.items?.toList()
+    }
+
+    fun cutSelection() {
+        copySelection()
+        deleteSelection()
+    }
+
+    val canPaste get() = clipboard?.isNotEmpty() == true
+
+    fun paste() {
+        val items = clipboard ?: return
+        val slot = currentSlot() ?: return
+        val src = RectF(items.first().bounds).apply { items.forEach { union(it.bounds) } }
+        // Centre of the visible part of the page.
+        val c = toPage(slot, width / 2f, height / 2f)
+        val m = Matrix().apply { setTranslate(c.x.coerceIn(0f, slot.page.width) - src.centerX(), c.y.coerceIn(0f, slot.page.height) - src.centerY()) }
+        val copies = items.map { it.transformed(m) }
+        session?.apply(EditAction(slot.page.id, emptyList(), copies))
+        select(slot.page.id, copies)
+    }
+
+    /** Replaces the selected ink with a typed text box (Convert handwriting to text). */
+    fun replaceSelectionWithText(text: String) {
+        val sel = selection ?: return
+        val ink = sel.items.filterIsInstance<InkItem>()
+        if (ink.isEmpty()) return
+        val b = RectF(ink.first().bounds).apply { ink.forEach { union(it.bounds) } }
+        val lines = text.lines().size.coerceAtLeast(1)
+        val font = (b.height() / lines * 0.62f).coerceIn(18f, 90f)
+        val color = ink.first().color
+        val item = TextItem(newItemId(), b.left, b.top, max(b.width() * 1.1f, 160f), text, font, color)
+        session?.apply(EditAction(sel.pageId, ink, listOf(item)))
+        select(sel.pageId, sel.items.filter { it !is InkItem } + item)
+    }
+
+    // ------------------------------------------------------------------ text & images
+
+    private fun textTap(x: Float, y: Float) {
+        val slot = slotAt(x, y) ?: return
+        val p = toPage(slot, x, y)
+        val content = session?.content(slot.page.id) ?: return
+        val hit = content.items.lastOrNull { it is TextItem && it.bounds.contains(p.x, p.y) } as? TextItem
+        listener?.onTextRequest(slot.page, p.x.coerceIn(0f, slot.page.width - 40f), p.y.coerceIn(0f, slot.page.height - 20f), hit)
+    }
+
+    fun putText(page: Page, x: Float, y: Float, existing: TextItem?, text: String, size: Float, color: Int, bold: Boolean) {
+        val s = session ?: return
+        if (existing != null) {
+            if (text.isBlank()) { s.apply(EditAction(page.id, listOf(existing), emptyList())); return }
+            val updated = TextItem(existing.id, existing.x, existing.y, existing.width, text, size, color, bold)
+            s.apply(EditAction(page.id, listOf(existing), listOf(updated)))
+        } else if (text.isNotBlank()) {
+            val w = (page.width - x - 40f).coerceAtLeast(200f)
+            s.apply(EditAction(page.id, emptyList(), listOf(TextItem(newItemId(), x, y, w, text, size, color, bold))))
+        }
+    }
+
+    /** Adds a text box near the top-left of what's visible on the current page, selected. */
+    fun insertText(text: String, size: Float = 26f, color: Int = 0xFF111111.toInt()) {
+        val slot = currentSlot() ?: return
+        val p = toPage(slot, 48f * density, 48f * density)
+        val x = p.x.coerceIn(40f, slot.page.width * 0.5f)
+        val y = p.y.coerceIn(40f, slot.page.height - 100f)
+        val item = TextItem(newItemId(), x, y, (slot.page.width - x - 60f).coerceAtLeast(300f), text, size, color)
+        session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
+        select(slot.page.id, listOf(item))
+    }
+
+    /** Places an image on the current page, centred, and selects it so it can be moved/resized. */
+    fun insertImage(fileName: String, bitmap: Bitmap) {
+        val slot = currentSlot() ?: return
+        val page = slot.page
+        val maxW = page.width * 0.6f
+        val maxH = page.height * 0.5f
+        val s = min(maxW / bitmap.width, maxH / bitmap.height)
+        val w = bitmap.width * s
+        val h = bitmap.height * s
+        val c = toPage(slot, width / 2f, height / 2f)
+        val cx = c.x.coerceIn(w / 2, page.width - w / 2)
+        val cy = c.y.coerceIn(h / 2, page.height - h / 2)
+        val item = ImageItem(newItemId(), fileName, RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2))
+        item.bitmap = bitmap
+        session?.apply(EditAction(page.id, emptyList(), listOf(item)))
+        select(page.id, listOf(item))
+    }
+
+    // ------------------------------------------------------------------ laser pointer
+
+    private class LaserPoint(val x: Float, val y: Float, val t: Long, val breakBefore: Boolean)
+
+    private val laser = ArrayList<LaserPoint>()
+
+    private fun startLaser(e: MotionEvent, idx: Int) {
+        mode = Mode.LASER
+        laser += LaserPoint((e.getX(idx) + camX) / zoom, (e.getY(idx) + camY) / zoom, e.eventTime, true)
+        surface.invalidate()
+    }
+
+    private fun laserMove(e: MotionEvent, idx: Int) {
+        for (h in 0 until e.historySize) {
+            laser += LaserPoint((e.getHistoricalX(idx, h) + camX) / zoom, (e.getHistoricalY(idx, h) + camY) / zoom, e.getHistoricalEventTime(h), false)
+        }
+        laser += LaserPoint((e.getX(idx) + camX) / zoom, (e.getY(idx) + camY) / zoom, e.eventTime, false)
+        surface.invalidate()
+    }
+
+    private fun laserUp() = surface.invalidate()
+
+    private fun drawLaser(canvas: Canvas) {
+        if (laser.isEmpty()) return
+        val now = android.os.SystemClock.uptimeMillis()
+        val life = 900L
+        // While the pen is down nothing fades; after lift the trail fades out.
+        val drawing = mode == Mode.LASER
+        if (!drawing) laser.removeAll { now - it.t > life + 400 }
+        for (pass in 0..1) {
+            laserPaint.strokeWidth = if (pass == 0) 14f * density else 5f * density
+            for (i in 1 until laser.size) {
+                val a = laser[i - 1]
+                val b = laser[i]
+                if (b.breakBefore) continue
+                val age = if (drawing) 0L else now - b.t
+                val alpha = (1f - (age - 400).coerceAtLeast(0) / life.toFloat()).coerceIn(0f, 1f)
+                if (alpha <= 0f) continue
+                laserPaint.color = if (pass == 0) Color.argb((alpha * 70).toInt(), 255, 40, 40) else Color.argb((alpha * 255).toInt(), 255, 70, 60)
+                canvas.drawLine(a.x * zoom - camX, a.y * zoom - camY, b.x * zoom - camX, b.y * zoom - camY, laserPaint)
+            }
+        }
+        if (laser.isNotEmpty()) surface.postInvalidateOnAnimation()
+    }
+
+    // ------------------------------------------------------------------ finger gestures
+
+    private var velocity: VelocityTracker? = null
+    private var gLastX = 0f
+    private var gLastY = 0f
+    private var gLastSpan = 0f
+    private var gStartX = 0f
+    private var gStartY = 0f
+    private var gStart = 0L
+    private var gMoved = false
+    private var gMaxPointers = 1
+    private var gScaled = false
+    private var lastTapTime = 0L
+    private var lastTapX = 0f
+    private var lastTapY = 0f
+
+    private fun beginGesture(e: MotionEvent) {
+        mode = Mode.GESTURE
+        velocity?.recycle()
+        velocity = VelocityTracker.obtain().also { it.addMovement(e) }
+        gStart = e.eventTime
+        gMoved = false
+        gScaled = false
+        gMaxPointers = e.pointerCount
+        resetGestureRef(e, -1)
+        gStartX = gLastX; gStartY = gLastY
+    }
+
+    private fun resetGestureRef(e: MotionEvent, skipIndex: Int) {
+        var sx = 0f; var sy = 0f; var n = 0
+        for (i in 0 until e.pointerCount) if (i != skipIndex) { sx += e.getX(i); sy += e.getY(i); n++ }
+        if (n == 0) return
+        gLastX = sx / n; gLastY = sy / n
+        var span = 0f
+        for (i in 0 until e.pointerCount) if (i != skipIndex) span += hypot(e.getX(i) - gLastX, e.getY(i) - gLastY)
+        gLastSpan = if (n > 1) span / n else 0f
+    }
+
+    private fun gesture(e: MotionEvent) {
+        velocity?.addMovement(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                gMaxPointers = max(gMaxPointers, e.pointerCount)
+                resetGestureRef(e, -1)
+            }
+            MotionEvent.ACTION_POINTER_UP -> resetGestureRef(e, e.actionIndex)
+            MotionEvent.ACTION_MOVE -> {
+                var sx = 0f; var sy = 0f
+                for (i in 0 until e.pointerCount) { sx += e.getX(i); sy += e.getY(i) }
+                val fx = sx / e.pointerCount
+                val fy = sy / e.pointerCount
+                var span = 0f
+                for (i in 0 until e.pointerCount) span += hypot(e.getX(i) - fx, e.getY(i) - fy)
+                span /= e.pointerCount
+                if (!gMoved && hypot(fx - gStartX, fy - gStartY) + abs(span - gLastSpan) > touchSlop) {
+                    gMoved = true
+                    gesturing = true
+                }
+                if (gMoved) {
+                    camX -= fx - gLastX
+                    camY -= fy - gLastY
+                    if (e.pointerCount >= 2 && gLastSpan > 10f && span > 10f) {
+                        zoomAround(fx, fy, span / gLastSpan)
+                        gScaled = true
+                    }
+                    clamp()
+                    surface.invalidate()
+                    reportPage()
+                }
+                gLastX = fx; gLastY = fy; gLastSpan = span
+            }
+        }
+    }
+
+    private fun endGesture(e: MotionEvent, cancelled: Boolean) {
+        val vt = velocity
+        if (!cancelled && !gMoved && e.eventTime - gStart < 300) {
+            tap(gMaxPointers, e.x, e.y, e.eventTime)
+        } else if (!cancelled && gMoved && !gScaled && vt != null) {
+            vt.computeCurrentVelocity(1000)
+            val vx = vt.xVelocity
+            val vy = vt.yVelocity
+            if (hypot(vx, vy) > ViewConfiguration.get(context).scaledMinimumFlingVelocity) {
+                val cw = docWidth * zoom
+                val maxX = max(0f, cw - width).toInt()
+                val maxY = max(0f, docHeight * zoom - height * 0.6f).toInt()
+                scroller.fling(camX.toInt(), camY.toInt(), -vx.toInt(), -vy.toInt(),
+                    if (cw <= width) camX.toInt() else 0, if (cw <= width) camX.toInt() else maxX, 0, maxY)
+                surface.postInvalidateOnAnimation()
+            }
+        }
+        vt?.recycle()
+        velocity = null
+        mode = Mode.NONE
+        if (gMoved && scroller.isFinished) gestureSettled() else gesturing = false
+    }
+
+    private fun tap(pointers: Int, x: Float, y: Float, time: Long) {
+        when (pointers) {
+            1 -> {
+                if (time - lastTapTime < 300 && hypot(x - lastTapX, y - lastTapY) < 40f * density) {
+                    // Double tap: toggle between fit-width and 2x.
+                    val target = if (zoom / fitZoom > 1.3f) 1f else 2f
+                    zoomAround(x, y, fitZoom * target / zoom)
+                    clamp()
+                    gestureSettled()
+                    lastTapTime = 0
+                    return
+                }
+                lastTapTime = time; lastTapX = x; lastTapY = y
+                if (selection != null) clearSelection()
+                else if (tools.tool == Tool.TEXT && !readOnly) textTap(x, y)
+            }
+            2 -> if (tools.tapGestures) listener?.onUndoGesture()
+            3 -> if (tools.tapGestures) listener?.onRedoGesture()
+        }
+    }
+
+    // ------------------------------------------------------------------ helpers for the host
+
+    /** Screen rectangle of a page, for the page-number overlay and search highlights. */
+    fun pageScreenRect(index: Int): Rect? {
+        val s = slots.getOrNull(index) ?: return null
+        val r = RectF(0f, 0f, s.page.width, s.page.height)
+        pageToScreen(s, m1).mapRect(r)
+        return Rect(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt())
+    }
+
+    companion object {
+        private const val HOLD_MS = 650L
+        /** Band height in page units (~0.3 of an A4 page). */
+        const val TILE = 512f
+        /** Largest band texture; beyond this (deep zoom) bands are drawn as vectors. */
+        private const val MAX_LAYER_PX = 4096
+
+        /** Shared between notebooks so you can copy from one and paste into another. */
+        private var clipboard: List<PageItem>? = null
+    }
+}

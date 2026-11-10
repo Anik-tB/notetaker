@@ -1,0 +1,270 @@
+package com.anik.notetaker.ink
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.RectF
+import android.util.LruCache
+import com.anik.notetaker.data.Page
+import com.anik.notetaker.data.PdfSource
+import com.anik.notetaker.data.Repository
+import com.anik.notetaker.recognition.HandwritingRecognizer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** One undoable change on one page: [removed] items were taken out, [added] were put in. */
+class EditAction(val pageId: Long, val removed: List<PageItem>, val added: List<PageItem>)
+
+/**
+ * Owns the open notebook's page list, loaded page contents, undo/redo and autosave.
+ * All public functions are main-thread only.
+ */
+class EditorSession(
+    val repo: Repository,
+    val notebookId: Long,
+    private val scope: CoroutineScope,
+) {
+    var pages: List<Page> = emptyList()
+        private set
+
+    private val contents = HashMap<Long, PageContent>()
+    private val loading = HashSet<Long>()
+    private val undoStack = ArrayDeque<EditAction>()
+    private val redoStack = ArrayDeque<EditAction>()
+    private val dirty = HashSet<Long>()
+    private var saveJob: Job? = null
+    private val recognizeJobs = HashMap<Long, Job>()
+
+    /** Called (main thread) when a page's content changed or finished loading. */
+    /** [dirty] = page area that changed (null = whole page). */
+    var onPageChanged: (pageId: Long, dirty: RectF?) -> Unit = { _, _ -> }
+    var onUndoState: (canUndo: Boolean, canRedo: Boolean) -> Unit = { _, _ -> }
+    var onPagesChanged: () -> Unit = {}
+    var recognitionLanguage: String = "en-US"
+    var recognitionEnabled: Boolean = true
+
+    private val imageBgCache = object : LruCache<String, Bitmap>(96 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+    private val imageBgLoading = HashSet<String>()
+
+    fun setPages(list: List<Page>) {
+        pages = list
+        val ids = list.mapTo(HashSet()) { it.id }
+        contents.keys.retainAll(ids + dirty)
+        onPagesChanged()
+    }
+
+    fun page(id: Long) = pages.firstOrNull { it.id == id }
+    fun indexOf(id: Long) = pages.indexOfFirst { it.id == id }
+
+    fun content(pageId: Long): PageContent? = contents[pageId]
+
+    /** Returns loaded content or starts loading it (then [onPageChanged] fires). */
+    fun ensureLoaded(pageId: Long): PageContent? {
+        contents[pageId]?.let { return it }
+        if (loading.add(pageId)) {
+            scope.launch {
+                val c = repo.loadContent(notebookId, pageId)
+                loading.remove(pageId)
+                if (!contents.containsKey(pageId)) contents[pageId] = c
+                onPageChanged(pageId, null)
+            }
+        }
+        return null
+    }
+
+    /** Frees memory for pages far from the viewport (never unsaved ones). */
+    fun trim(keep: Set<Long>) {
+        if (contents.size < 24) return
+        contents.keys.filter { it !in keep && it !in dirty }.forEach { contents.remove(it) }
+    }
+
+    // ------------------------------------------------------------------ edits
+
+    fun apply(action: EditAction, record: Boolean = true) {
+        val c = contents[action.pageId] ?: return
+        c.removeAll(action.removed)
+        c.addAll(action.added)
+        if (record) {
+            undoStack.addLast(action)
+            if (undoStack.size > 300) undoStack.removeFirst()
+            redoStack.clear()
+        }
+        changed(action.pageId, dirtyOf(action))
+    }
+
+    /** Records an action whose effect was already applied to the content (e.g. live erasing). */
+    fun recordApplied(action: EditAction) {
+        if (action.removed.isEmpty() && action.added.isEmpty()) return
+        undoStack.addLast(action)
+        if (undoStack.size > 300) undoStack.removeFirst()
+        redoStack.clear()
+        changed(action.pageId, dirtyOf(action))
+    }
+
+    fun undo(): Long? {
+        val a = undoStack.removeLastOrNull() ?: return null
+        val c = contents[a.pageId] ?: return null
+        c.removeAll(a.added)
+        c.addAll(a.removed)
+        redoStack.addLast(a)
+        changed(a.pageId, dirtyOf(a))
+        return a.pageId
+    }
+
+    fun redo(): Long? {
+        val a = redoStack.removeLastOrNull() ?: return null
+        val c = contents[a.pageId] ?: return null
+        c.removeAll(a.removed)
+        c.addAll(a.added)
+        undoStack.addLast(a)
+        changed(a.pageId, dirtyOf(a))
+        return a.pageId
+    }
+
+    fun clearPage(pageId: Long) {
+        val c = contents[pageId] ?: return
+        if (c.isEmpty) return
+        apply(EditAction(pageId, c.snapshot(), emptyList()))
+    }
+
+    /** Drop undo history for a page (e.g. when the page is deleted). */
+    fun forgetPage(pageId: Long) {
+        undoStack.removeAll { it.pageId == pageId }
+        redoStack.removeAll { it.pageId == pageId }
+        contents.remove(pageId)
+        dirty.remove(pageId)
+        notifyUndo()
+    }
+
+    /** True once anything was edited in this session (to refresh the library thumbnail). */
+    var everChanged = false
+        private set
+
+    /** Area touched by an edit; text boxes reflow, so they repaint the whole page. */
+    private fun dirtyOf(a: EditAction): RectF? {
+        val all = a.removed + a.added
+        if (all.isEmpty() || all.any { it is TextItem }) return null
+        return RectF(all.first().bounds).apply { all.forEach { union(it.bounds) } }
+    }
+
+    private fun changed(pageId: Long, area: RectF?) {
+        everChanged = true
+        maybeGrow(pageId)
+        dirty += pageId
+        notifyUndo()
+        onPageChanged(pageId, area)
+        scheduleSave()
+    }
+
+    /**
+     * Infinite pages: keep [GROW_MARGIN] units of empty paper below the lowest item, growing in
+     * steps so the layout doesn't shift on every stroke. Pages never shrink by themselves.
+     */
+    private fun maybeGrow(pageId: Long) {
+        val page = page(pageId) ?: return
+        if (!page.infinite) return
+        val c = contents[pageId] ?: return
+        var bottom = 0f
+        for (item in c.items) bottom = maxOf(bottom, item.bounds.bottom)
+        val needed = bottom + GROW_MARGIN
+        if (needed <= page.height) return
+        val newHeight = kotlin.math.ceil(needed / GROW_STEP) * GROW_STEP
+        pages = pages.map { if (it.id == pageId) it.copy(height = newHeight) else it }
+        onPagesChanged()
+        scope.launch { repo.setPageHeight(pageId, newHeight) }
+    }
+
+    private fun notifyUndo() = onUndoState(undoStack.isNotEmpty(), redoStack.isNotEmpty())
+
+    // ------------------------------------------------------------------ saving
+
+    private fun scheduleSave() {
+        saveJob?.cancel()
+        saveJob = scope.launch {
+            delay(1200)
+            saveNow()
+        }
+    }
+
+    /** Saves every dirty page. Safe to call often; used on pause and when leaving the editor. */
+    suspend fun saveNow() {
+        val toSave = dirty.toList()
+        dirty.clear()
+        for (id in toSave) {
+            val items = contents[id]?.snapshot() ?: continue
+            withContext(NonCancellable) { repo.saveContent(notebookId, id, items) }
+            scheduleRecognition(id, items)
+        }
+    }
+
+    private fun scheduleRecognition(pageId: Long, items: List<PageItem>) {
+        if (!recognitionEnabled) return
+        recognizeJobs[pageId]?.cancel()
+        recognizeJobs[pageId] = scope.launch {
+            delay(2500)
+            val ink = items.filterIsInstance<InkItem>().filter { !it.kind.isHighlighter }
+            val text = if (ink.isEmpty()) "" else HandwritingRecognizer.recognizePage(ink, recognitionLanguage) ?: return@launch
+            repo.saveInkText(notebookId, pageId, text)
+        }
+    }
+
+    // ------------------------------------------------------------------ backgrounds
+
+    fun pdfFile(page: Page): File? = page.pdfFile?.let { repo.pdfFile(notebookId, it) }
+
+    fun imageBackground(page: Page, onReady: () -> Unit): Bitmap? {
+        val name = page.imageFile ?: return null
+        imageBgCache.get(name)?.let { return it }
+        if (imageBgLoading.add(name)) {
+            scope.launch {
+                val bmp = withContext(Dispatchers.IO) { decodeSampled(repo.imageFile(notebookId, name), 2800) }
+                imageBgLoading.remove(name)
+                if (bmp != null) { imageBgCache.put(name, bmp); onReady() }
+            }
+        }
+        return null
+    }
+
+    /** Full-quality background for export (PDF page or image), rendered off the main thread. */
+    suspend fun backgroundForExport(page: Page, widthPx: Int): Bitmap? {
+        pdfFile(page)?.let { return PdfSource.render(it, page.pdfPage, widthPx) }
+        page.imageFile?.let { return withContext(Dispatchers.IO) { decodeSampled(repo.imageFile(notebookId, it), widthPx) } }
+        return null
+    }
+
+    /** Renders a small preview of a page (for the pages panel). */
+    suspend fun thumbnail(page: Page, widthPx: Int): Bitmap = withContext(Dispatchers.Default) {
+        val items = withContext(Dispatchers.Main) { contents[page.id]?.snapshot() }
+            ?: repo.loadContent(notebookId, page.id).snapshot()
+        val bg = backgroundForExport(page, widthPx)
+        val scale = widthPx / page.width
+        // Tall (infinite) pages: preview just the top part.
+        val h = minOf(page.height, page.width * THUMB_MAX_RATIO)
+        val bmp = Bitmap.createBitmap(widthPx, (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        ItemRenderer.renderPage(Canvas(bmp), page, items, bg, scale)
+        bmp
+    }
+
+    companion object {
+        const val GROW_MARGIN = 900f
+        const val GROW_STEP = 600f
+        const val THUMB_MAX_RATIO = 1.5f
+
+        fun decodeSampled(file: File, maxDim: Int): Bitmap? {
+            if (!file.exists()) return null
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, o)
+            var s = 1
+            while (o.outWidth / s > maxDim * 1.5 || o.outHeight / s > maxDim * 2) s *= 2
+            return BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = s })
+        }
+    }
+}

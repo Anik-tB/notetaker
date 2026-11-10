@@ -1,0 +1,248 @@
+package com.anik.notetaker.ui.settings
+
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.anik.notetaker.BuildConfig
+import com.anik.notetaker.MainActivity
+import com.anik.notetaker.NoteApp
+import com.anik.notetaker.data.Exporter
+import com.anik.notetaker.ink.PenButtonAction
+import com.anik.notetaker.recognition.HandwritingRecognizer
+import com.anik.notetaker.ui.ConfirmDialog
+import kotlinx.coroutines.launch
+
+@Composable
+fun SettingsScreen(onBack: () -> Unit, onThemeChanged: (Int) -> Unit) {
+    val app = NoteApp.instance
+    val prefs = app.prefs
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    BackHandler(onBack = onBack)
+
+    var tools by remember { mutableStateOf(prefs.loadTools()) }
+    fun setTools(t: ToolStateUpdate) { tools = t(prefs.loadTools()); prefs.saveTools(tools) }
+
+    var lang by remember { mutableStateOf(prefs.recognitionLang) }
+    var recEnabled by remember { mutableStateOf(prefs.recognitionEnabled) }
+    var modelStatus by remember { mutableStateOf("Checking…") }
+    var keepOn by remember { mutableStateOf(prefs.keepScreenOn) }
+    var theme by remember { mutableStateOf(prefs.darkUi) }
+    var apiKey by remember { mutableStateOf(prefs.aiApiKey) }
+    var model by remember { mutableStateOf(prefs.aiModel) }
+    var busy by remember { mutableStateOf<String?>(null) }
+    var confirmRestore by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    LaunchedEffect(lang) {
+        modelStatus = if (HandwritingRecognizer.isModelReady(lang)) "Downloaded — works offline" else "Not downloaded yet"
+    }
+
+    val backup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        busy = "Backing up…"
+        scope.launch {
+            runCatching { Exporter.backup(context, app.repo, uri) }
+                .onSuccess { Toast.makeText(context, "Backup saved", Toast.LENGTH_SHORT).show() }
+                .onFailure { Toast.makeText(context, "Backup failed: ${it.message}", Toast.LENGTH_LONG).show() }
+            busy = null
+        }
+    }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> confirmRestore = uri }
+
+    Column(
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Column(Modifier.widthIn(max = 760.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                Text("Settings", style = MaterialTheme.typography.headlineSmall)
+            }
+            busy?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+
+            Section("Pen & touch (Xiaomi Focus Pen)") {
+                Toggle("Draw with finger", "Off = palm rejection: fingers only scroll and zoom, the pen writes.", tools.fingerDrawing) {
+                    setTools { t -> t.copy(fingerDrawing = it) }
+                }
+                Toggle("Hold to make shapes", "Pause at the end of a stroke to snap it into a clean line, circle, rectangle…", tools.holdToShape) {
+                    setTools { t -> t.copy(holdToShape = it) }
+                }
+                Toggle("Two-finger tap = undo, three-finger tap = redo", null, tools.tapGestures) {
+                    setTools { t -> t.copy(tapGestures = it) }
+                }
+                Text("Focus Pen button: click = switch to this tool and back · hold while writing = use it temporarily",
+                    style = MaterialTheme.typography.titleSmall)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    PenButtonAction.entries.forEachIndexed { i, a ->
+                        SegmentedButton(tools.buttonAction == a, { setTools { t -> t.copy(buttonAction = a) } },
+                            SegmentedButtonDefaults.itemShape(i, PenButtonAction.entries.size)) { Text(a.label) }
+                    }
+                }
+                Text("HyperOS opens Mi Canvas with this button by default, which blocks apps from receiving it. " +
+                    "In the system Settings app, search “Focus Pen”, open the button / shortcut options and set the button to None (off). " +
+                    "Then the button works in NoteTaker.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            Section("Handwriting recognition (search & convert to text)") {
+                Toggle("Index handwriting for search", "Runs on-device a few seconds after you write.", recEnabled) {
+                    recEnabled = it; prefs.recognitionEnabled = it
+                }
+                var langMenu by remember { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Language: ", style = MaterialTheme.typography.bodyLarge)
+                    TextButton(onClick = { langMenu = true }) {
+                        Text(HandwritingRecognizer.languages.firstOrNull { it.first == lang }?.second ?: lang)
+                    }
+                    DropdownMenu(langMenu, { langMenu = false }) {
+                        HandwritingRecognizer.languages.forEach { (tag, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = { langMenu = false; lang = tag; prefs.recognitionLang = tag })
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(modelStatus, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = {
+                        modelStatus = "Downloading (~20 MB)…"
+                        scope.launch {
+                            modelStatus = if (runCatching { HandwritingRecognizer.ensureModel(lang) }.getOrDefault(false))
+                                "Downloaded — works offline" else "Download failed (check internet)"
+                        }
+                    }) { Text("Download model") }
+                }
+            }
+
+            Section("Display") {
+                Toggle("Keep screen on while writing", null, keepOn) { keepOn = it; prefs.keepScreenOn = it }
+                Text("App theme", style = MaterialTheme.typography.titleSmall)
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    listOf("System", "Light", "Dark").forEachIndexed { i, label ->
+                        SegmentedButton(theme == i, { theme = i; prefs.darkUi = i; onThemeChanged(i) },
+                            SegmentedButtonDefaults.itemShape(i, 3)) { Text(label) }
+                    }
+                }
+            }
+
+            Section("AI study assistant") {
+                Text("Uses Claude through your own Anthropic API key (console.anthropic.com). Page text is sent only when you tap an AI action.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(apiKey, { apiKey = it; prefs.aiApiKey = it }, label = { Text("Anthropic API key") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(model, { model = it; prefs.aiModel = it }, label = { Text("Model") },
+                    supportingText = { Text("Default claude-opus-5-5. claude-haiku-5-5 is much cheaper for quick summaries.") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+
+            Section("Backup & restore") {
+                Text("Saves every notebook, PDF, image and setting into one .zip. Choose Google Drive in the save dialog for an off-device copy.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = {
+                        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                        backup.launch("NoteTaker-backup-$date.zip")
+                    }) { Text("Back up now") }
+                    OutlinedButton(onClick = { restore.launch(arrayOf("application/zip", "application/octet-stream")) }) { Text("Restore from backup…") }
+                }
+            }
+
+            Text("NoteTaker ${BuildConfig.VERSION_NAME} · made for Xiaomi Pad 7 + Focus Pen",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    confirmRestore?.let { uri ->
+        ConfirmDialog(
+            "Restore backup?",
+            "This replaces ALL current notebooks with the backup. A safety copy of the current library is kept inside the app.",
+            confirm = "Restore",
+            onDismiss = { confirmRestore = null },
+        ) {
+            busy = "Restoring…"
+            scope.launch {
+                runCatching { Exporter.restore(context, app.repo, uri) }
+                    .onSuccess {
+                        // Restart so the database reopens with the restored data.
+                        val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        context.startActivity(intent)
+                        android.os.Process.killProcess(android.os.Process.myPid())
+                    }
+                    .onFailure {
+                        busy = null
+                        Toast.makeText(context, "Restore failed: ${it.message}", Toast.LENGTH_LONG).show()
+                    }
+            }
+        }
+    }
+}
+
+private typealias ToolStateUpdate = (com.anik.notetaker.ink.ToolState) -> com.anik.notetaker.ink.ToolState
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Toggle(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Switch(checked, onChange)
+    }
+}

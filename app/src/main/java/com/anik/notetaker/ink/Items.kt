@@ -1,0 +1,159 @@
+package com.anik.notetaker.ink
+
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.RectF
+import androidx.ink.brush.Brush
+import androidx.ink.brush.BrushFamily
+import androidx.ink.brush.SelfOverlap
+import androidx.ink.brush.StockBrushes
+import androidx.ink.strokes.MutableStrokeInputBatch
+import androidx.ink.strokes.StrokeInput
+import androidx.ink.strokes.StrokeInputBatch
+import androidx.ink.strokes.Stroke
+import java.util.concurrent.atomic.AtomicLong
+
+/** The pen types offered in the toolbar. The ordinal is persisted, so only append. */
+enum class PenKind(val label: String, val defaultSize: Float, val minSize: Float, val maxSize: Float) {
+    FOUNTAIN("Fountain pen", 5f, 1f, 30f),
+    BALLPOINT("Ballpoint", 4f, 1f, 30f),
+    PENCIL("Pencil", 4f, 1f, 24f),
+    MARKER("Marker", 14f, 4f, 60f),
+    HIGHLIGHTER("Highlighter", 28f, 8f, 80f),
+    DASHED("Dashed", 4f, 1f, 20f);
+
+    val isHighlighter get() = this == HIGHLIGHTER
+
+    fun family(): BrushFamily = when (this) {
+        FOUNTAIN -> StockBrushes.pressurePen()
+        BALLPOINT -> StockBrushes.marker()
+        PENCIL -> StockBrushes.pressurePen()
+        MARKER -> StockBrushes.marker()
+        HIGHLIGHTER -> StockBrushes.highlighter(SelfOverlap.DISCARD)
+        DASHED -> StockBrushes.dashedLine()
+    }
+
+    /** Colour actually painted: highlighter is translucent, pencil a little soft. */
+    fun paintColor(color: Int): Int = when (this) {
+        HIGHLIGHTER -> (color and 0x00FFFFFF) or (0x66 shl 24)
+        PENCIL -> (color and 0x00FFFFFF) or (0xC8 shl 24)
+        else -> color or (0xFF shl 24)
+    }
+
+    fun brush(color: Int, size: Float): Brush =
+        Brush.createWithColorIntArgb(family(), paintColor(color), size, BRUSH_EPSILON)
+
+    companion object {
+        const val BRUSH_EPSILON = 0.08f
+        fun of(ordinal: Int) = entries.getOrElse(ordinal) { FOUNTAIN }
+    }
+}
+
+private val idSource = AtomicLong(System.currentTimeMillis() * 1000)
+
+/** Monotonic ids: list order by id == z-order, so undo can re-insert items where they were. */
+fun newItemId(): Long = idSource.incrementAndGet()
+
+sealed class PageItem {
+    abstract val id: Long
+    abstract val bounds: RectF
+
+    /** Returns a copy moved/scaled by [m] (page coordinates), with a fresh id unless [keepId]. */
+    abstract fun transformed(m: Matrix, keepId: Boolean = false): PageItem
+}
+
+class InkItem(
+    override val id: Long,
+    val kind: PenKind,
+    /** Original (un-translucent) colour, so recolouring keeps highlighter alpha. */
+    val color: Int,
+    val stroke: Stroke,
+) : PageItem() {
+    override val bounds: RectF by lazy {
+        val box = stroke.shape.computeBoundingBox()
+        if (box == null) RectF() else RectF(box.xMin, box.yMin, box.xMax, box.yMax)
+    }
+
+    val size: Float get() = stroke.brush.size
+
+    override fun transformed(m: Matrix, keepId: Boolean): PageItem {
+        val scale = matrixScale(m)
+        val pts = FloatArray(2)
+        val input = StrokeInput()
+        val out = MutableStrokeInputBatch()
+        val batch = stroke.inputs
+        for (i in 0 until batch.size) {
+            batch.populate(i, input)
+            pts[0] = input.x; pts[1] = input.y
+            m.mapPoints(pts)
+            out.add(
+                input.toolType, pts[0], pts[1], input.elapsedTimeMillis,
+                input.strokeUnitLengthCm, input.pressure, input.tiltRadians, input.orientationRadians,
+            )
+        }
+        val brush = kind.brush(color, (size * scale).coerceIn(0.5f, 400f))
+        return InkItem(if (keepId) id else newItemId(), kind, color, Stroke(brush, out))
+    }
+
+    fun recolored(newColor: Int): InkItem =
+        InkItem(newItemId(), kind, newColor, stroke.copy(kind.brush(newColor, size)))
+
+    companion object {
+        fun create(kind: PenKind, color: Int, size: Float, inputs: StrokeInputBatch, id: Long = newItemId()) =
+            InkItem(id, kind, color, Stroke(kind.brush(color, size), inputs))
+    }
+}
+
+class TextItem(
+    override val id: Long,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val text: String,
+    val fontSize: Float,
+    val color: Int,
+    val bold: Boolean = false,
+) : PageItem() {
+    /** Height is measured when laid out; cached here by the renderer. */
+    @Volatile var measuredHeight: Float = fontSize * 1.4f
+
+    override val bounds: RectF get() = RectF(x, y, x + width, y + measuredHeight)
+
+    override fun transformed(m: Matrix, keepId: Boolean): PageItem {
+        val pts = floatArrayOf(x, y)
+        m.mapPoints(pts)
+        val s = matrixScale(m)
+        return TextItem(
+            if (keepId) id else newItemId(), pts[0], pts[1], width * s, text,
+            (fontSize * s).coerceIn(6f, 400f), color, bold,
+        )
+    }
+
+    fun copy(
+        text: String = this.text, fontSize: Float = this.fontSize, color: Int = this.color,
+        bold: Boolean = this.bold, width: Float = this.width,
+    ) = TextItem(newItemId(), x, y, width, text, fontSize, color, bold)
+}
+
+class ImageItem(
+    override val id: Long,
+    /** File name inside the notebook's images folder. */
+    val file: String,
+    val rect: RectF,
+) : PageItem() {
+    @Volatile var bitmap: Bitmap? = null
+
+    override val bounds: RectF get() = RectF(rect)
+
+    override fun transformed(m: Matrix, keepId: Boolean): PageItem {
+        val r = RectF(rect)
+        m.mapRect(r)
+        return ImageItem(if (keepId) id else newItemId(), file, r).also { it.bitmap = bitmap }
+    }
+}
+
+fun matrixScale(m: Matrix): Float {
+    val v = FloatArray(9)
+    m.getValues(v)
+    return kotlin.math.sqrt(v[Matrix.MSCALE_X] * v[Matrix.MSCALE_X] + v[Matrix.MSKEW_Y] * v[Matrix.MSKEW_Y])
+}

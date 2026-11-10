@@ -1,0 +1,365 @@
+package com.anik.notetaker.ui.editor
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.anik.notetaker.ai.StudyAssistant
+import com.anik.notetaker.data.Page
+import com.anik.notetaker.data.Template
+import com.anik.notetaker.ink.DEFAULT_PALETTE
+import com.anik.notetaker.ink.EditorSession
+import com.anik.notetaker.ink.TextItem
+import com.anik.notetaker.ui.ColorDot
+import com.anik.notetaker.ui.TemplatePicker
+
+// ---------------------------------------------------------------------------- pages panel
+
+@Composable
+fun PagesPanel(
+    session: EditorSession,
+    pages: List<Page>,
+    currentIndex: Int,
+    versions: Map<Long, Int>,
+    onGo: (Int) -> Unit,
+    onAddAfter: (Page) -> Unit,
+    onDuplicate: (Page) -> Unit,
+    onMove: (Int, Int) -> Unit,
+    onStyle: (Page) -> Unit,
+    onClear: (Page) -> Unit,
+    onDelete: (Page) -> Unit,
+    onClose: () -> Unit,
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(Unit) { listState.scrollToItem(currentIndex.coerceAtLeast(0)) }
+    Surface(Modifier.width(250.dp).fillMaxHeight(), tonalElevation = 4.dp, shadowElevation = 8.dp) {
+        Column {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Pages (${pages.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close") }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                itemsIndexed(pages, key = { _, p -> p.id }) { i, page ->
+                    PageThumb(session, page, i, i == currentIndex, versions[page.id] ?: 0, pages.size,
+                        onClick = { onGo(i) }, onAddAfter = { onAddAfter(page) }, onDuplicate = { onDuplicate(page) },
+                        onMove = { to -> onMove(i, to) }, onStyle = { onStyle(page) }, onClear = { onClear(page) },
+                        onDelete = { onDelete(page) })
+                }
+            }
+            HorizontalDivider()
+            TextButton(onClick = { pages.lastOrNull()?.let(onAddAfter) }, modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+                AddIcon(); Spacer(Modifier.width(6.dp)); Text("Add page at end")
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageThumb(
+    session: EditorSession, page: Page, index: Int, current: Boolean, version: Int, count: Int,
+    onClick: () -> Unit, onAddAfter: () -> Unit, onDuplicate: () -> Unit, onMove: (Int) -> Unit,
+    onStyle: () -> Unit, onClear: () -> Unit, onDelete: () -> Unit,
+) {
+    val bmp by produceState<Bitmap?>(null, page, version) {
+        if (version > 0) kotlinx.coroutines.delay(400) // let fast edits settle before re-rendering
+        value = runCatching { session.thumbnail(page, 260) }.getOrNull()
+    }
+    var menu by remember { mutableStateOf(false) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(maxOf(page.width / page.height, 1f / EditorSession.THUMB_MAX_RATIO))
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(page.paperColor))
+                .border(if (current) 3.dp else 1.dp, if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                .clickable(onClick = onClick)
+        ) {
+            bmp?.let { Image(it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxSize()) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("${index + 1}", style = MaterialTheme.typography.labelMedium, fontWeight = if (current) FontWeight.Bold else FontWeight.Normal)
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Page options") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("Insert page after") }, onClick = { menu = false; onAddAfter() })
+                    DropdownMenuItem(text = { Text("Duplicate") }, onClick = { menu = false; onDuplicate() })
+                    if (index > 0) DropdownMenuItem(text = { Text("Move up") }, onClick = { menu = false; onMove(index - 1) })
+                    if (index < count - 1) DropdownMenuItem(text = { Text("Move down") }, onClick = { menu = false; onMove(index + 1) })
+                    DropdownMenuItem(text = { Text("Template & paper…") }, onClick = { menu = false; onStyle() })
+                    DropdownMenuItem(text = { Text("Clear page") }, onClick = { menu = false; onClear() })
+                    DropdownMenuItem(text = { Text("Delete page", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; onDelete() })
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------- page style
+
+@Composable
+fun PageStyleDialog(page: Page, onDismiss: () -> Unit, onApply: (Template, Int, Boolean, Boolean) -> Unit) {
+    var template by remember { mutableStateOf(Template.of(page.template)) }
+    var paper by remember { mutableIntStateOf(page.paperColor) }
+    var all by remember { mutableStateOf(false) }
+    var infinite by remember { mutableStateOf(page.infinite) }
+    val isBackground = page.pdfFile != null || page.imageFile != null
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Page template & paper") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (page.pdfFile != null || page.imageFile != null) {
+                    Text("This page shows a PDF/image, so only the paper colour around it changes.",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 8.dp))
+                }
+                TemplatePicker(template, paper, { template = it }, { paper = it })
+                if (!isBackground) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    Checkbox(infinite, { infinite = it })
+                    Text("Infinite page (grows as you write)")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(all, { all = it })
+                    Text("Apply to all pages (and new pages)")
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onApply(template, paper, all, infinite) }) { Text("Apply") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+// ---------------------------------------------------------------------------- text
+
+data class TextRequest(val page: Page, val x: Float, val y: Float, val existing: TextItem?)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TextEditDialog(req: TextRequest, lastColor: Int, onDismiss: () -> Unit, onDone: (String, Float, Int, Boolean) -> Unit) {
+    var text by remember { mutableStateOf(req.existing?.text ?: "") }
+    var size by remember { mutableFloatStateOf(req.existing?.fontSize ?: 28f) }
+    var color by remember { mutableIntStateOf(req.existing?.color ?: lastColor) }
+    var bold by remember { mutableStateOf(req.existing?.bold ?: false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (req.existing != null) "Edit text" else "Add text") },
+        text = {
+            Column {
+                OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp), label = { Text("Text") })
+                Spacer(Modifier.height(10.dp))
+                Text("Size ${size.toInt()}", style = MaterialTheme.typography.labelMedium)
+                Slider(size, { size = it }, valueRange = 12f..120f)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(bold, { bold = it }); Text("Bold")
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DEFAULT_PALETTE.forEach { c -> ColorDot(c, c == color, 26.dp) { color = c } }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onDone(text, size, color, bold) }) { Text("Done") } },
+        dismissButton = {
+            Row {
+                if (req.existing != null) TextButton(onClick = { onDone("", size, color, bold) }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+@Composable
+fun ConvertTextDialog(initial: String, onDismiss: () -> Unit, onCopy: (String) -> Unit, onReplace: (String) -> Unit) {
+    var text by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Handwriting → text") },
+        text = {
+            Column {
+                Text("Fix anything that was misread, then replace the ink or copy the text.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = { onReplace(text) }, enabled = text.isNotBlank()) { Text("Replace ink") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { onCopy(text) }) { Text("Copy") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------- search in notebook
+
+data class NotebookHit(val index: Int, val snippet: String)
+
+@Composable
+fun NotebookSearchDialog(search: suspend (String) -> List<NotebookHit>, onDismiss: () -> Unit, onGo: (Int) -> Unit) {
+    var q by remember { mutableStateOf("") }
+    var hits by remember { mutableStateOf<List<NotebookHit>>(emptyList()) }
+    LaunchedEffect(q) {
+        kotlinx.coroutines.delay(200)
+        hits = if (q.isBlank()) emptyList() else search(q)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Search this notebook") },
+        text = {
+            Column {
+                OutlinedTextField(q, { q = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("Words in handwriting, PDF or text") })
+                Text("Handwriting is indexed a few seconds after writing.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                LazyColumn(Modifier.heightIn(max = 360.dp).padding(top = 8.dp)) {
+                    itemsIndexed(hits) { _, h ->
+                        Column(Modifier.fillMaxWidth().clickable { onGo(h.index) }.padding(vertical = 8.dp)) {
+                            Text("Page ${h.index + 1}", style = MaterialTheme.typography.titleSmall)
+                            Text(h.snippet.replace("‹", "").replace("›", ""), style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        HorizontalDivider()
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
+}
+
+// ---------------------------------------------------------------------------- AI panel
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AiPanel(
+    hasKey: Boolean,
+    run: suspend (StudyAssistant.Action, Boolean, String) -> StudyAssistant.Result,
+    onInsert: (String) -> Unit,
+    onCopy: (String) -> Unit,
+    onSettings: () -> Unit,
+    onClose: () -> Unit,
+) {
+    var wholeNotebook by remember { mutableStateOf(false) }
+    var question by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf<Pair<StudyAssistant.Action, String>?>(null) }
+    var result by remember { mutableStateOf<StudyAssistant.Result?>(null) }
+    var loading by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pending) {
+        val p = pending ?: return@LaunchedEffect
+        loading = true
+        result = run(p.first, wholeNotebook, p.second)
+        loading = false
+        pending = null
+    }
+
+    Surface(Modifier.width(380.dp).fillMaxHeight(), tonalElevation = 4.dp, shadowElevation = 8.dp) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("AI study assistant", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close") }
+            }
+            if (!hasKey) {
+                Text("Add your Anthropic API key in Settings to use the assistant. Your notes are only sent when you tap an action.",
+                    style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = onSettings) { Text("Open settings") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!wholeNotebook, { wholeNotebook = false }, label = { Text("This page") })
+                FilterChip(wholeNotebook, { wholeNotebook = true }, label = { Text("Whole notebook") })
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                StudyAssistant.Action.entries.filter { it != StudyAssistant.Action.ASK }.forEach { a ->
+                    OutlinedButton(onClick = { pending = a to "" }, enabled = !loading) { Text(a.label) }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedTextField(question, { question = it }, modifier = Modifier.weight(1f), placeholder = { Text("Ask about your notes…") }, maxLines = 3)
+                Button(onClick = { pending = StudyAssistant.Action.ASK to question }, enabled = question.isNotBlank() && !loading,
+                    modifier = Modifier.padding(start = 6.dp)) { Text("Ask") }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 10.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                    result is StudyAssistant.Result.Error -> Text((result as StudyAssistant.Result.Error).message, color = MaterialTheme.colorScheme.error)
+                    result is StudyAssistant.Result.Ok -> SelectionContainer(Modifier.verticalScroll(rememberScrollState())) {
+                        Text((result as StudyAssistant.Result.Ok).text, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    else -> Text("Summaries, explanations, quizzes and flashcards from your handwriting and PDFs.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            (result as? StudyAssistant.Result.Ok)?.let { ok ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                    Button(onClick = { onInsert(ok.text) }) { Text("Put on page") }
+                    OutlinedButton(onClick = { onCopy(ok.text) }) { Text("Copy") }
+                }
+            }
+        }
+    }
+}
