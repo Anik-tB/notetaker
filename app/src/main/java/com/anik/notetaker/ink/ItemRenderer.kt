@@ -31,6 +31,7 @@ class ItemRenderer {
      */
     fun drawItems(canvas: Canvas, items: List<PageItem>, pageToScreen: Matrix, darkPaper: Boolean = false) {
         for (it in items) if (it is ImageItem) drawImage(canvas, it)
+        for (it in items) if (it is StickyItem) drawSticky(canvas, it)
         for (it in items) if (it is InkItem && it.kind.isHighlighter) drawInk(canvas, it, pageToScreen)
         for (it in items) if (it is InkItem && !it.kind.isHighlighter) drawInk(canvas, it, pageToScreen)
         for (it in items) if (it is TextItem) drawText(canvas, it, darkPaper)
@@ -39,6 +40,47 @@ class ItemRenderer {
     fun drawInk(canvas: Canvas, item: InkItem, pageToScreen: Matrix) {
         // The renderer needs an affine transform without perspective; ours always is.
         strokes.draw(canvas, item.stroke, pageToScreen)
+    }
+
+    private val stickyFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stickyShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1A000000 }
+    private val stickyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val stickyLayouts = HashMap<Long, Pair<Int, StaticLayout>>()
+
+    fun drawSticky(canvas: Canvas, item: StickyItem) {
+        val r = minOf(item.w, item.h) * 0.03f
+        canvas.drawRoundRect(item.x + 2f, item.y + 5f, item.x + item.w + 2f, item.y + item.h + 5f, r, r, stickyShadow)
+        stickyFill.color = item.color
+        canvas.drawRoundRect(item.x, item.y, item.x + item.w, item.y + item.h, r, r, stickyFill)
+        if (item.text.isEmpty()) return
+        val pad = minOf(item.w, item.h) * 0.09f
+        val layout = stickyLayout(item, pad)
+        canvas.save()
+        canvas.translate(item.x + pad, item.y + (item.h - layout.height) / 2f)
+        layout.draw(canvas)
+        canvas.restore()
+    }
+
+    /** Largest font (≤ fontSize) at which the text fits the note, like the web app's fitSticky. */
+    private fun stickyLayout(item: StickyItem, pad: Float): StaticLayout {
+        val sig = arrayOf<Any>(item.text, item.w, item.h, item.fontSize, item.color).contentHashCode()
+        stickyLayouts[item.id]?.let { (s, l) -> if (s == sig) return l }
+        val width = (item.w - pad * 2).toInt().coerceAtLeast(10)
+        val maxH = item.h - pad * 2
+        stickyPaint.color = if (PaperColors.isDark(item.color)) 0xFFFFFFFF.toInt() else 0xFF1D1F24.toInt()
+        var size = item.fontSize.coerceAtLeast(8f)
+        var layout: StaticLayout
+        while (true) {
+            stickyPaint.textSize = size
+            layout = StaticLayout.Builder.obtain(item.text, 0, item.text.length, stickyPaint, width)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1.1f).build()
+            val widest = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
+            if ((layout.height <= maxH && widest <= width + 0.5f) || size <= 8f) break
+            size = (size * 0.9f).coerceAtLeast(8f)
+        }
+        if (stickyLayouts.size > 400) stickyLayouts.clear()
+        stickyLayouts[item.id] = sig to layout
+        return layout
     }
 
     fun drawImage(canvas: Canvas, item: ImageItem) {

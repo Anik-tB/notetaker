@@ -183,6 +183,12 @@ input:focus, select:focus { border-color: var(--accent); }
 .popover hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; width: auto; }
 
 #selbar { position: fixed; z-index: 6; padding: 4px; }
+#sel-sticky { display: flex; gap: 3px; align-items: center; }
+.swatch.sq { border-radius: 6px; }
+#text-input.sticky {
+  border: 0; border-radius: 6px; background: var(--sticky-bg); text-align: center; resize: none;
+  box-shadow: 0 0 0 2px var(--accent), 0 6px 18px rgba(0,0,0,0.18); overflow: hidden;
+}
 .ctx { top: 0; right: auto; min-width: 210px; }
 .ctx .key { float: right; color: var(--muted); font-size: 12px; margin-left: 18px; }
 

@@ -7,6 +7,7 @@ import com.anik.notetaker.ink.ImageItem
 import com.anik.notetaker.ink.InkItem
 import com.anik.notetaker.ink.PageItem
 import com.anik.notetaker.ink.PenKind
+import com.anik.notetaker.ink.StickyItem
 import com.anik.notetaker.ink.TextItem
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,7 +21,7 @@ import kotlin.math.roundToInt
  */
 object Wire {
 
-    fun syncable(item: PageItem) = item is InkItem || item is TextItem || item is ImageItem
+    fun syncable(item: PageItem) = item is InkItem || item is TextItem || item is ImageItem || item is StickyItem
 
     /** [imageUrl] gives the uploaded URL of an image item (null = not uploaded yet → not encodable). */
     fun encode(item: PageItem, imageUrl: (ImageItem) -> String? = { null }): JSONObject? = when (item) {
@@ -29,6 +30,9 @@ object Wire {
                 .put("x0", r1(item.rect.left)).put("y0", r1(item.rect.top))
                 .put("x1", r1(item.rect.right)).put("y1", r1(item.rect.bottom))
         }
+        is StickyItem -> JSONObject().put("t", "sticky")
+            .put("x", r1(item.x)).put("y", r1(item.y)).put("w", r1(item.w)).put("h", r1(item.h))
+            .put("c", item.color).put("s", r1(item.fontSize)).put("v", item.text)
         is InkItem -> JSONObject().apply {
             put("t", "ink")
             put("k", item.kind.ordinal)
@@ -62,6 +66,11 @@ object Wire {
                 val x1 = data.optDouble("x1").toFloat(); val y1 = data.optDouble("y1").toFloat()
                 ImageItem(id, name, android.graphics.RectF(minOf(x0, x1), minOf(y0, y1), maxOf(x0, x1), maxOf(y0, y1)))
             }
+            "sticky" -> StickyItem(
+                id, data.optDouble("x").toFloat(), data.optDouble("y").toFloat(),
+                data.optDouble("w", 220.0).toFloat().coerceAtLeast(40f), data.optDouble("h", 220.0).toFloat().coerceAtLeast(40f),
+                data.optInt("c", StickyItem.COLORS[0]), data.optDouble("s", 36.0).toFloat().coerceIn(8f, 400f), data.optString("v"),
+            )
             "ink" -> {
                 val p = data.getJSONArray("p")
                 val n = p.length() / 4

@@ -73,6 +73,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         fun onPenButtonClick() {}
         /** Long-press on empty paper with something to paste: show a Paste button at (x, y). */
         fun onPasteMenu(x: Float, y: Float) {}
+        /** Edit a sticky note's text (tapped with the text tool, or just added). */
+        fun onStickyEdit(pageId: Long, item: StickyItem) {}
         /** The user scrolled/zoomed by hand (ends "follow collaborator"). */
         fun onUserNavigate() {}
     }
@@ -1420,6 +1422,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val slot = slotAt(x, y) ?: return
         val p = toPage(slot, x, y)
         val content = session?.content(slot.page.id) ?: return
+        (content.items.lastOrNull { it is StickyItem && it.bounds.contains(p.x, p.y) } as? StickyItem)?.let {
+            listener?.onStickyEdit(slot.page.id, it); return
+        }
         val hit = content.items.lastOrNull { it is TextItem && it.bounds.contains(p.x, p.y) } as? TextItem
         listener?.onTextRequest(slot.page, p.x.coerceIn(0f, slot.page.width - 40f), p.y.coerceIn(0f, slot.page.height - 20f), hit)
     }
@@ -1445,6 +1450,17 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val item = TextItem(newItemId(), x, y, (slot.page.width - x - 60f).coerceAtLeast(300f), text, size, color)
         session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
         select(slot.page.id, listOf(item))
+    }
+
+    /** Adds a sticky note in the middle of the view and asks for its text. */
+    fun insertSticky(color: Int, size: Float = 260f) {
+        val slot = currentSlot() ?: return
+        val c = toPage(slot, width / 2f, height / 2f)
+        val x = (c.x - size / 2).coerceIn(0f, (slot.page.width - size).coerceAtLeast(0f))
+        val y = (c.y - size / 2).coerceIn(0f, (slot.page.height - size).coerceAtLeast(0f))
+        val item = StickyItem(newItemId(), x, y, size, size, color, size / 6f, "")
+        session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
+        listener?.onStickyEdit(slot.page.id, item)
     }
 
     /** Places an image on the current page, centred, and selects it so it can be moved/resized. */

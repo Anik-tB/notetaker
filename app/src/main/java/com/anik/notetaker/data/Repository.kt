@@ -218,7 +218,7 @@ class Repository(private val context: Context, val db: NoteDatabase) {
 
     suspend fun saveContent(notebookId: Long, pageId: Long, items: List<PageItem>) = lock(notebookId).withLock { withContext(Dispatchers.IO) {
         PageContent.write(pageFile(notebookId, pageId), items)
-        val typed = items.filterIsInstance<TextItem>().joinToString(" ") { it.text }
+        val typed = (items.filterIsInstance<TextItem>().map { it.text } + items.filterIsInstance<com.anik.notetaker.ink.StickyItem>().map { it.text }).joinToString(" ")
         val old = dao.text(pageId)
         dao.putText(PageText(pageId, notebookId, old?.ink ?: "", old?.pdf ?: "", typed))
         dao.touchNotebook(notebookId)

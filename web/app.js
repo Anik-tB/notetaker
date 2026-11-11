@@ -18,6 +18,9 @@
   const PEER_COLORS = [0xFF2F6BFF, 0xFFE0504D, 0xFF2BA36B, 0xFFF29D38, 0xFF7B4DE0, 0xFF18A3B5, 0xFFD9578F].map(c => c | 0);
   const PEN_COLORS = ["#111111", "#1F4FD8", "#D93025", "#188038", "#F29900", "#9334E6"];
   const HL_COLORS = ["#FFE135", "#7CFC9A", "#7CD4FF", "#FF9ED8", "#FFB347"];
+  // Sticky notes: pastel fills like Miro's, with dark text.
+  const STICKY_COLORS = [0xFFFFF176, 0xFFFFCC80, 0xFFF8BBD0, 0xFFC5E1A5, 0xFFB3E5FC, 0xFFD1C4E9, 0xFFFFFFFF, 0xFF424242].map(c => c | 0);
+  const STICKY_SIZES = [160, 220, 320];
   const PEN_SIZES = [2, 4, 7, 12], HL_SIZES = [16, 28, 44], TEXT_SIZES = [20, 26, 36, 52];
   const TEMPLATES = [["BLANK", "Blank"], ["LINED", "Lined"], ["NARROW", "Narrow lined"], ["GRID", "Grid"], ["DOTS", "Dotted"],
     ["CORNELL", "Cornell"], ["TODO", "To-do"], ["MUSIC", "Music"], ["ISOMETRIC", "Isometric"], ["PLANNER", "Planner"]];
@@ -424,7 +427,22 @@
       it.b = { x0: d.x, y0: d.y, x1: d.x + d.w, y1: d.y + Math.max(1, it.lines.length) * d.s * 1.35 };
     } else if (d.t === "img") {
       it.b = { x0: Math.min(d.x0, d.x1), y0: Math.min(d.y0, d.y1), x1: Math.max(d.x0, d.x1), y1: Math.max(d.y0, d.y1) };
+    } else if (d.t === "sticky") {
+      it.fit = fitSticky(d);
+      it.b = { x0: d.x, y0: d.y, x1: d.x + d.w, y1: d.y + d.h + 6 }; // + shadow
     } else it.b = { x0: 0, y0: 0, x1: 0, y1: 0 };
+  }
+
+  /** Largest font (≤ d.s) at which the sticky's text fits its box, and the wrapped lines. */
+  function fitSticky(d) {
+    const pad = Math.min(d.w, d.h) * 0.09, w = d.w - pad * 2, h = d.h - pad * 2;
+    let s = d.s || 28, lines = [];
+    for (; s >= 8; s = Math.floor(s * 0.9)) {
+      lines = wrapText({ v: d.v || "", w, s, b: false });
+      const widest = Math.max(0, ...lines.map(l => (measureCtx.font = FONT({ s, b: false }), measureCtx.measureText(l).width)));
+      if (lines.length * s * 1.25 <= h && widest <= w) break;
+    }
+    return { s, lines, pad };
   }
 
   /** Union of a disc per point and a quad per segment, all wound the same way: one fill, no double alpha. */
@@ -465,6 +483,16 @@
       c.fillStyle = darkPaper && (d.c >>> 0) === 0xFF000000 ? "#fff" : css(d.c);
       c.font = FONT(d); c.textBaseline = "alphabetic";
       it.lines.forEach((ln, i) => c.fillText(ln, d.x, d.y + d.s * (1.0 + i * 1.35)));
+    } else if (d.t === "sticky") {
+      const f = it.fit || (it.fit = fitSticky(d)), r = Math.min(d.w, d.h) * 0.03;
+      c.save();
+      c.fillStyle = "rgba(0,0,0,0.10)"; c.beginPath(); c.roundRect(d.x + 2, d.y + 5, d.w, d.h, r); c.fill(); // soft shadow
+      c.fillStyle = css(d.c); c.beginPath(); c.roundRect(d.x, d.y, d.w, d.h, r); c.fill();
+      c.fillStyle = isDark(d.c) ? "#ffffff" : "#1d1f24";
+      c.font = FONT({ s: f.s, b: false }); c.textAlign = "center"; c.textBaseline = "alphabetic";
+      const block = f.lines.length * f.s * 1.25, top = d.y + (d.h - block) / 2;
+      f.lines.forEach((ln, i) => c.fillText(ln, d.x + d.w / 2, top + f.s * (0.95 + i * 1.25)));
+      c.restore();
     } else if (d.t === "img") {
       const img = image(d.u, it.page);
       const b = it.b;
@@ -472,7 +500,8 @@
       else { c.fillStyle = "rgba(127,127,127,0.12)"; c.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0); }
     }
   }
-  const zOrder = it => (it.data.t === "img" ? -1 : it.data.t === "ink" ? (it.data.k === K.HIGHLIGHTER ? 0 : 1) : 2);
+  // images, then sticky notes, then highlighter, ink and typed text (so you can write on a sticky)
+  const zOrder = it => (it.data.t === "img" ? -2 : it.data.t === "sticky" ? -1 : it.data.t === "ink" ? (it.data.k === K.HIGHLIGHTER ? 0 : 1) : 2);
   const sorted = list => list.sort((a, b) => zOrder(a) - zOrder(b) || a.n - b.n);
 
   /** Moves/scales item data: x' = ox + (x - ox) * s + dx. Returns new data (same item id is kept by callers). */
@@ -485,6 +514,7 @@
     }
     if (d.t === "text") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), w: r1(d.w * s), s: clamp(r1(d.s * s), 6, 400) });
     if (d.t === "img") return Object.assign({}, d, { x0: X(d.x0), y0: Y(d.y0), x1: X(d.x1), y1: Y(d.y1) });
+    if (d.t === "sticky") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), w: r1(Math.max(40, d.w * s)), h: r1(Math.max(40, d.h * s)), s: clamp(r1(d.s * s), 8, 400) });
     return d;
   }
 
@@ -826,7 +856,12 @@
       if (peer.sh) for (const st of peer.sh.st || []) drawPolyline(peer.sh.pg, peer.sh.kd, peer.sh.c, peer.sh.sz, st);
       if (peer.tx) {
         const t = peer.tx, page = pageByKey(t.pg);
-        if (page) withPage(t.pg, () => {
+        if (page && t.st) withPage(t.pg, () => { // a sticky being typed on
+          const ghost = { id: "", page: t.pg, data: { t: "sticky", x: t.x, y: t.y, w: t.w, h: t.h, c: t.c, s: t.ss || 28, v: t.v || "" } };
+          measure(ghost); drawItem(ctx, ghost, false);
+          ctx.setLineDash([6 / zoom, 4 / zoom]); ctx.lineWidth = 2 / zoom; ctx.strokeStyle = css(peer.c); ctx.strokeRect(t.x - 3, t.y - 3, t.w + 6, t.h + 6);
+        });
+        else if (page) withPage(t.pg, () => {
           const d = { t: "text", x: t.x, y: t.y, w: t.w, s: t.s, c: t.c, b: t.b, v: t.v || "" };
           const lines = wrapText(d), h = Math.max(1, lines.length) * d.s * 1.35;
           ctx.fillStyle = "rgba(255,255,255,0.75)"; ctx.fillRect(d.x - 4, d.y - 2, d.w + 8, h + 4);
@@ -1179,7 +1214,8 @@
   function myActivity() {
     if (sel && sel.dragging && sel.m) return { k: "mv", pg: sel.key, key: sel.dragKey, m: rm(sel.m) };
     if (shapeDraft && shapeDraft.strokes.length) return { k: "sh", pg: shapeDraft.key, kd: shapeDraft.k, c: shapeDraft.c, sz: shapeDraft.s, st: shapeDraft.strokes.map(a => a.map(r1)) };
-    if (editing) return { k: "tx", pg: editing.key, x: r1(editing.x), y: r1(editing.y), w: r1(editing.w), s: editing.size, c: editing.color, b: editing.bold, v: ta.value.slice(0, 2000), id: editing.existing ? editing.existing.id : null };
+    if (editing) return { k: "tx", pg: editing.key, x: r1(editing.x), y: r1(editing.y), w: r1(editing.w), s: editing.size, c: editing.color, b: editing.bold, v: ta.value.slice(0, 2000), id: editing.existing ? editing.existing.id : null,
+      ...(editing.sticky ? { st: 1, h: r1(editing.h), ss: editing.existing.data.s } : {}) };
     return null;
   }
 
@@ -1187,6 +1223,7 @@
 
   let tool = "pen", penKind = store.get("nt.penKind", K.FOUNTAIN), shapeKind = store.get("nt.shape", "rect");
   let penColor = store.get("nt.penColor", PEN_COLORS[0]), hlColor = store.get("nt.hlColor", HL_COLORS[0]);
+  let stickyColor = store.get("nt.stickyColor", STICKY_COLORS[0]), stickySize = store.get("nt.stickySize", 220);
   let penSize = store.get("nt.penSize", 4), hlSize = store.get("nt.hlSize", 28), textSize = store.get("nt.textSize", 26);
   let customColors = store.get("nt.customColors", []);
   const ERASER_PX = 14;
@@ -1201,10 +1238,27 @@
     tool = t;
     document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("active", b.dataset.tool === t));
     $("pen-kinds").classList.add("hidden"); $("shape-kinds").classList.add("hidden");
-    canvas.style.cursor = { hand: "grab", text: "text", eraser: "none", lasso: "default" }[t] || "crosshair";
+    canvas.style.cursor = { hand: "grab", text: "text", eraser: "none", lasso: "default", sticky: "copy" }[t] || "crosshair";
     buildPalette(); render();
   }
   function buildPalette() {
+    if (tool === "sticky") {
+      const box = $("colors"); box.innerHTML = "";
+      for (const c of STICKY_COLORS) {
+        const b = document.createElement("button"); b.className = "swatch sq" + (c === stickyColor ? " active" : "");
+        b.style.background = css(c); b.title = "Sticky colour";
+        b.onclick = () => { stickyColor = c; store.set("nt.stickyColor", c); buildPalette(); };
+        box.appendChild(b);
+      }
+      const sb = $("sizes"); sb.innerHTML = "";
+      STICKY_SIZES.forEach((v, i) => {
+        const b = document.createElement("button"); b.className = "size" + (v === stickySize ? " active" : "");
+        b.innerHTML = `<b>${"SML"[i]}</b>`; b.title = ["Small", "Medium", "Large"][i] + " sticky";
+        b.onclick = () => { stickySize = v; store.set("nt.stickySize", v); buildPalette(); };
+        sb.appendChild(b);
+      });
+      return;
+    }
     const hl = tool === "highlighter";
     const colors = (hl ? HL_COLORS : PEN_COLORS).concat(hl ? [] : customColors), active = hl ? hlColor : penColor;
     const box = $("colors"); box.innerHTML = "";
@@ -1326,7 +1380,7 @@
     for (const it of pageItems(s.page.key).values()) {
       const b = it.b;
       if (pt.x < b.x0 - r || pt.x > b.x1 + r || pt.y < b.y0 - r || pt.y > b.y1 + r) continue;
-      if (it.data.t !== "ink") { if (it.data.t === "text") hits.push(it); continue; } // images: delete with the lasso
+      if (it.data.t !== "ink") { if (it.data.t === "text" || it.data.t === "sticky") hits.push(it); continue; } // images: delete with the lasso
       const p = it.data.p, rr = r + it.data.s / 2;
       for (let i = 0; i < p.length; i += 4) if (Math.hypot(p[i] - pt.x, p[i + 1] - pt.y) <= rr) { hits.push(it); break; }
     }
@@ -1390,6 +1444,13 @@
     bar.style.top = clamp(y, 60, H - bh - 70) + "px";
   }
   function buildSelColors() {
+    const hasSticky = sel && sel.items.some(it => it.data.t === "sticky");
+    document.querySelectorAll("#selbar .sticky-only").forEach(e => e.classList.toggle("hidden", !hasSticky));
+    const sb = $("sel-sticky"); sb.innerHTML = "";
+    if (hasSticky) for (const c of STICKY_COLORS) {
+      const b = document.createElement("button"); b.className = "swatch sq"; b.style.background = css(c); b.title = "Sticky colour";
+      b.onclick = () => recolorSelection(c, true); sb.appendChild(b);
+    }
     const box = $("sel-colors"); box.innerHTML = "";
     for (const c of PEN_COLORS.concat(customColors)) {
       const b = document.createElement("button"); b.className = "swatch"; b.style.background = c; b.title = "Recolour";
@@ -1441,7 +1502,7 @@
     return { v: 1, items: sel.items.map(it => transformData(it.data, 1, 0, 0, -cx, -cy)) };
   }
   function clipText(payload) {
-    const t = payload.items.filter(d => d.t === "text").map(d => d.v).join("\n\n");
+    const t = payload.items.filter(d => (d.t === "text" || d.t === "sticky") && d.v).map(d => d.v).join("\n\n");
     return t || `${payload.items.length} item${payload.items.length > 1 ? "s" : ""} from NoteTaker`;
   }
   const clipHtml = (payload, text) => `<span ${CLIP_ATTR}="${b64e(JSON.stringify(payload))}">${esc(text)}</span>`;
@@ -1596,11 +1657,13 @@
   }, true);
   canvas.addEventListener("pointermove", e => { if (pressAt && Math.hypot(e.offsetX - pressAt.x, e.offsetY - pressAt.y) > 10) { clearTimeout(pressTimer); pressAt = null; } }, true);
   canvas.addEventListener("pointerup", () => { clearTimeout(pressTimer); pressAt = null; }, true);
-  function recolorSelection(c) {
+  /** Pen colours recolour ink and text; sticky colours ([sticky]) recolour sticky notes. */
+  function recolorSelection(c, sticky) {
     if (!sel) return;
-    const changed = sel.items.filter(it => it.data.t !== "img").map(it => makeItem(it.id, it.page, Object.assign({}, it.data, { c })));
+    const ok = it => sticky ? it.data.t === "sticky" : (it.data.t === "ink" || it.data.t === "text");
+    const changed = sel.items.filter(ok).map(it => makeItem(it.id, it.page, Object.assign({}, it.data, { c })));
     if (!changed.length) return;
-    const old = sel.items.filter(it => it.data.t !== "img");
+    const old = sel.items.filter(ok);
     commit(sel.key, old, changed);
   }
 
@@ -1608,6 +1671,32 @@
 
   let editing = null;
   const ta = $("text-input");
+  /** Edits a sticky note's text in place (textarea styled like the note). */
+  function openSticky(it) {
+    const s = slotOf(it.page); if (!s) return;
+    const d = it.data, f = it.fit || fitSticky(d);
+    editing = { key: it.page, existing: it, sticky: true, x: d.x, y: d.y, w: d.w, h: d.h, size: f.s, color: d.c, bold: false };
+    const sp = toScreen(s, d.x, d.y);
+    ta.classList.add("sticky");
+    ta.style.setProperty("--sticky-bg", css(d.c));
+    Object.assign(ta.style, { left: sp.x + "px", top: sp.y + "px", width: d.w * zoom + "px", height: d.h * zoom + "px",
+      fontSize: Math.max(f.s, 14) * zoom + "px", color: isDark(d.c) ? "#fff" : "#1d1f24", fontWeight: "400",
+      padding: f.pad * zoom + "px" });
+    ta.value = d.v || "";
+    ta.classList.remove("hidden");
+    invalidate(it.page, it.b.y0, it.b.y1); it.hidden = true;
+    setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+  }
+  function addSticky(x, y) {
+    const s = slotAt(x, y); if (!s) return;
+    const pt = toPage(s, x, y), w = stickySize, h = stickySize;
+    const it = makeItem(newId(), s.page.key, { t: "sticky", x: r1(clamp(pt.x - w / 2, 0, Math.max(0, s.page.w - w))), y: r1(clamp(pt.y - h / 2, 0, Math.max(0, s.page.h - h))),
+      w, h, c: stickyColor, s: Math.round(w / 6), v: "" });
+    commit(s.page.key, [], [it]);
+    openSticky(it);
+  }
+  const stickyAt = (s, pt) => [...pageItems(s.page.key).values()].reverse().find(it => it.data.t === "sticky" && pt.x >= it.b.x0 && pt.x <= it.b.x1 && pt.y >= it.b.y0 && pt.y <= it.b.y1);
+
   function openText(x, y, hitItem) {
     const s = slotAt(x, y); if (!s) return;
     const pt = toPage(s, x, y);
@@ -1627,10 +1716,14 @@
   function closeText(save) {
     if (!editing) return;
     const e = editing; editing = null;
-    ta.classList.add("hidden");
-    if (e.existing) e.existing.hidden = false;
+    ta.classList.add("hidden"); ta.classList.remove("sticky"); ta.style.padding = "0";
+    if (e.existing) { e.existing.hidden = false; invalidate(e.key, e.existing.b.y0, e.existing.b.y1); render(); }
     if (!save) { render(); return; }
     const text = ta.value.replace(/\s+$/, "");
+    if (e.sticky) { // an empty sticky stays (delete it with the lasso or eraser)
+      if (text !== (e.existing.data.v || "")) commit(e.key, [e.existing], [makeItem(e.existing.id, e.key, Object.assign({}, e.existing.data, { v: text }))]);
+      return;
+    }
     if (e.existing) {
       if (!text) { commit(e.key, [e.existing], []); return; }
       if (text === e.existing.data.v) return;
@@ -1644,7 +1737,7 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b" && editing) { e.preventDefault(); editing.bold = !editing.bold; ta.style.fontWeight = editing.bold ? "700" : "400"; }
     e.stopPropagation();
   });
-  ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; });
+  ta.addEventListener("input", () => { if (editing && editing.sticky) return; ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; });
   ta.addEventListener("blur", () => closeText(true));
 
   // ---------------------------------------------------------------- images
@@ -1693,7 +1786,12 @@
     if (panTool) { panning = { x: e.offsetX, y: e.offsetY }; canvas.style.cursor = "grabbing"; return; }
     if (e.button !== 0 && e.pointerType === "mouse") return;
     const s = slotAt(e.offsetX, e.offsetY);
-    if (tool === "text") { openText(e.offsetX, e.offsetY); return; }
+    if (tool === "text" || tool === "sticky") {
+      const hit = s && stickyAt(s, toPage(s, e.offsetX, e.offsetY));
+      if (hit) { openSticky(hit); return; }
+      if (tool === "sticky") { addSticky(e.offsetX, e.offsetY); return; }
+      openText(e.offsetX, e.offsetY); return;
+    }
     if (tool === "eraser") { eraseAt(e.offsetX, e.offsetY); return; }
     if (tool === "pen" || tool === "highlighter") { startStroke(e); return; }
     if (tool === "shape" && s) {
@@ -1713,9 +1811,11 @@
   });
 
   canvas.addEventListener("dblclick", e => {
-    if (tool !== "lasso" && tool !== "pen") return;
+    if (tool !== "lasso" && tool !== "pen" && tool !== "hand") return;
     const s = slotAt(e.offsetX, e.offsetY); if (!s) return;
     const pt = toPage(s, e.offsetX, e.offsetY);
+    const st = stickyAt(s, pt);
+    if (st) { clearSelection(); if (local) endStroke(true); openSticky(st); return; }
     const hit = [...pageItems(s.page.key).values()].reverse().find(it => it.data.t === "text" && pt.x >= it.b.x0 && pt.x <= it.b.x1 && pt.y >= it.b.y0 && pt.y <= it.b.y1);
     if (hit) { clearSelection(); openText(e.offsetX, e.offsetY, hit); }
   });
@@ -1814,7 +1914,7 @@
     if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); deleteSelection(); return; }
     if (e.key === "Escape") { clearSelection(); closeContext(); $("menu").classList.add("hidden"); return; }
     if (e.key === " ") { spaceDown = true; canvas.style.cursor = "grab"; e.preventDefault(); return; }
-    const map = { p: "pen", h: "highlighter", e: "eraser", t: "text", l: "lasso", s: "shape" };
+    const map = { p: "pen", h: "highlighter", e: "eraser", t: "text", l: "lasso", s: "shape", n: "sticky" };
     if (map[k]) setTool(map[k]);
     if (e.key === "PageDown") { scrollTo(camY + H * 0.85); stopFollow(); }
     if (e.key === "PageUp") { scrollTo(camY - H * 0.85); stopFollow(); }
@@ -1872,7 +1972,7 @@
       let n = 0;
       slots.forEach((s, i) => {
         for (const it of pageItems(s.page.key).values()) {
-          if (it.data.t !== "text" || !String(it.data.v).toLowerCase().includes(v) || n > 60) continue;
+          if ((it.data.t !== "text" && it.data.t !== "sticky") || !String(it.data.v || "").toLowerCase().includes(v) || n > 60) continue;
           n++;
           const text = String(it.data.v), at = text.toLowerCase().indexOf(v);
           const snippet = (at > 30 ? "…" : "") + text.slice(Math.max(0, at - 30), at + v.length + 50);

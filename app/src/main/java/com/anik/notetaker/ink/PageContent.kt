@@ -49,7 +49,8 @@ class PageContent(items: List<PageItem> = emptyList()) {
 
     companion object {
         private const val MAGIC = 0x4E545047 // "NTPG"
-        private const val VERSION = 1
+        /** 2: sticky notes section after images. */
+        private const val VERSION = 2
 
         fun read(file: File): PageContent {
             if (!file.exists() || file.length() == 0L) return PageContent()
@@ -90,6 +91,14 @@ class PageContent(items: List<PageItem> = emptyList()) {
                     val r = RectF(input.readFloat(), input.readFloat(), input.readFloat(), input.readFloat())
                     items += ImageItem(id, name, r)
                 }
+                if (version >= 2) {
+                    repeat(input.readInt()) {
+                        items += StickyItem(
+                            id = input.readLong(), x = input.readFloat(), y = input.readFloat(), w = input.readFloat(), h = input.readFloat(),
+                            color = input.readInt(), fontSize = input.readFloat(), text = input.readUTF(),
+                        )
+                    }
+                }
                 return PageContent(items)
             }
         }
@@ -101,6 +110,7 @@ class PageContent(items: List<PageItem> = emptyList()) {
             val strokes = items.filterIsInstance<InkItem>()
             val texts = items.filterIsInstance<TextItem>()
             val images = items.filterIsInstance<ImageItem>()
+            val stickies = items.filterIsInstance<StickyItem>()
             val buf = ByteArrayOutputStream(4096)
             FileOutputStream(tmp).use { fos ->
                 DataOutputStream(BufferedOutputStream(fos, 1 shl 16)).let { out ->
@@ -130,6 +140,13 @@ class PageContent(items: List<PageItem> = emptyList()) {
                         out.writeUTF(im.file)
                         out.writeFloat(im.rect.left); out.writeFloat(im.rect.top)
                         out.writeFloat(im.rect.right); out.writeFloat(im.rect.bottom)
+                    }
+                    out.writeInt(stickies.size)
+                    for (st in stickies) {
+                        out.writeLong(st.id)
+                        out.writeFloat(st.x); out.writeFloat(st.y); out.writeFloat(st.w); out.writeFloat(st.h)
+                        out.writeInt(st.color); out.writeFloat(st.fontSize)
+                        out.writeUTF(st.text.take(20000))
                     }
                     out.flush()
                 }

@@ -152,6 +152,38 @@ class ImageItem(
     }
 }
 
+/** A sticky note: a coloured square with centred text that shrinks to fit (same as the web app). */
+class StickyItem(
+    override val id: Long,
+    val x: Float,
+    val y: Float,
+    val w: Float,
+    val h: Float,
+    val color: Int,
+    /** Largest font size; the text shrinks below this when it doesn't fit. */
+    val fontSize: Float,
+    val text: String,
+) : PageItem() {
+    override val bounds: RectF get() = RectF(x, y, x + w, y + h + 6f)
+
+    override fun transformed(m: Matrix, keepId: Boolean): PageItem {
+        val pts = floatArrayOf(x, y)
+        m.mapPoints(pts)
+        val s = matrixScale(m)
+        return StickyItem(if (keepId) id else newItemId(), pts[0], pts[1], (w * s).coerceAtLeast(40f), (h * s).coerceAtLeast(40f),
+            color, (fontSize * s).coerceIn(8f, 400f), text)
+    }
+
+    fun copy(text: String = this.text, color: Int = this.color) = StickyItem(id, x, y, w, h, color, fontSize, text)
+
+    companion object {
+        val COLORS = intArrayOf(
+            0xFFFFF176.toInt(), 0xFFFFCC80.toInt(), 0xFFF8BBD0.toInt(), 0xFFC5E1A5.toInt(),
+            0xFFB3E5FC.toInt(), 0xFFD1C4E9.toInt(), 0xFFFFFFFF.toInt(), 0xFF424242.toInt(),
+        )
+    }
+}
+
 fun matrixScale(m: Matrix): Float {
     val v = FloatArray(9)
     m.getValues(v)

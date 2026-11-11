@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -149,6 +150,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var collab by remember { mutableStateOf<CollabSession?>(null) }
     var showCollab by remember { mutableStateOf(false) }
     var collabStarting by remember { mutableStateOf(false) }
+    var stickyEdit by remember { mutableStateOf<Pair<Long, com.anik.notetaker.ink.StickyItem>?>(null) }
 
     fun startCollab(store: CollabStore) {
         collab?.close()
@@ -180,6 +182,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             override fun onZoom(percent: Int) { zoom = percent }
             override fun onUndoGesture() { session.undo() }
             override fun onRedoGesture() { session.redo() }
+            override fun onStickyEdit(pageId: Long, item: com.anik.notetaker.ink.StickyItem) { stickyEdit = pageId to item }
             override fun onUserNavigate() { collab?.let { if (it.following.value != null) it.follow(null) } }
             override fun onPenButtonClick() {
                 // Focus Pen button click: switch to the button's tool, click again to switch back.
@@ -412,6 +415,9 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                             moreMenu = false
                             cur?.let { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } }
                         }
+                        MoreMenuItem("Add sticky note", Icons.Default.StickyNote2) {
+                            moreMenu = false; view.insertSticky(com.anik.notetaker.ink.StickyItem.COLORS[0])
+                        }
                         MoreMenuItem("Page template & paper…", Icons.Default.Wallpaper) { moreMenu = false; styleFor = session.pages.getOrNull(pageIndex) }
                         MoreMenuItem("Insert PDF pages…", Icons.Default.PictureAsPdf) { moreMenu = false; pdfInsert.launch(arrayOf("application/pdf")) }
                         MoreMenuItem("Insert images as pages…", Icons.Default.Image) {
@@ -591,6 +597,27 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             scope.launch { repo.deletePage(page) }
         }
     }
+    stickyEdit?.let { (pageId, item) ->
+        // Edit the latest version (a collaborator may have changed it meanwhile).
+        val current = session.content(pageId)?.items?.firstOrNull { it.id == item.id } as? com.anik.notetaker.ink.StickyItem ?: item
+        StickyDialog(
+            current,
+            onSave = { text, color ->
+                stickyEdit = null
+                val now = session.content(pageId)?.items?.firstOrNull { it.id == item.id } as? com.anik.notetaker.ink.StickyItem
+                if (now != null && (now.text != text || now.color != color)) {
+                    session.apply(com.anik.notetaker.ink.EditAction(pageId, listOf(now), listOf(now.copy(text = text.trimEnd(), color = color))))
+                }
+            },
+            onDelete = {
+                stickyEdit = null
+                val now = session.content(pageId)?.items?.firstOrNull { it.id == item.id }
+                if (now != null) session.apply(com.anik.notetaker.ink.EditAction(pageId, listOf(now), emptyList()))
+            },
+            onDismiss = { stickyEdit = null },
+        )
+    }
+
     if (showCollab) CollabDialog(
         collab = collab,
         name = prefs.collabName,
