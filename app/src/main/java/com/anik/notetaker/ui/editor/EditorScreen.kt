@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -79,6 +80,8 @@ import com.anik.notetaker.NoteApp
 import com.anik.notetaker.PenPreset
 import com.anik.notetaker.ink.PenButtonAction
 import com.anik.notetaker.ai.StudyAssistant
+import com.anik.notetaker.collab.CollabSession
+import com.anik.notetaker.collab.CollabStore
 import com.anik.notetaker.data.Exporter
 import com.anik.notetaker.data.Page
 import com.anik.notetaker.data.Template
@@ -143,6 +146,15 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     val session = remember { EditorSession(repo, notebookId, app.appScope) }
     val view = remember { NoteCanvasView(context) }
+    var collab by remember { mutableStateOf<CollabSession?>(null) }
+    var showCollab by remember { mutableStateOf(false) }
+    var collabStarting by remember { mutableStateOf(false) }
+
+    fun startCollab(store: CollabStore) {
+        collab?.close()
+        collab = CollabSession(repo, notebookId, session, view, store,
+            CollabSession.Me(prefs.collabId, prefs.collabName, CollabSession.colorFor(prefs.collabId))).also { it.start() }
+    }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
 
@@ -166,6 +178,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             override fun onZoom(percent: Int) { zoom = percent }
             override fun onUndoGesture() { session.undo() }
             override fun onRedoGesture() { session.redo() }
+            override fun onUserNavigate() { collab?.let { if (it.following.value != null) it.follow(null) } }
             override fun onPenButtonClick() {
                 // Focus Pen button click: switch to the button's tool, click again to switch back.
                 val target = when (tools.buttonAction) {
@@ -180,6 +193,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         }
         KeyBus.handler = { e -> handleKey(e, view, session, { tools }, { tools = it }, { showAi }) }
         onDispose {
+            collab?.close()
             prefs.saveTools(view.tools)
             session.onPageChanged = { _, _, _ -> }
             session.onPagesChanged = {}
@@ -212,9 +226,16 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         onDispose { lifecycle.removeObserver(obs) }
     }
 
+    // A notebook shared earlier reconnects by itself when opened.
+    LaunchedEffect(Unit) {
+        val store = withContext(Dispatchers.IO) { CollabStore.load(repo.notebookDir(notebookId)) }
+        if (store != null && collab == null) startCollab(store)
+    }
+
     LaunchedEffect(pages) {
         val list = pages ?: return@LaunchedEffect
         session.setPages(list)
+        collab?.onLocalPages()
         val target = pendingScrollTo
         if (firstLayout) {
             firstLayout = false
@@ -401,6 +422,9 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                             moreMenu = false; savePdf.launch((notebook?.title ?: "notes") + ".pdf")
                         }
                         MoreMenuItem("Share this page as image", Icons.Default.Image) { moreMenu = false; sharePagePng() }
+                        MoreMenuItem(if (collab == null) "Collaborate live…" else "Shared live · invite…", Icons.Default.Groups) {
+                            moreMenu = false; showCollab = true
+                        }
                         HorizontalDivider()
                         MoreMenuItem(if (tools.tool == Tool.LASER) "Laser pointer: on" else "Laser pointer (presenting)", Icons.Default.FlashOn) {
                             moreMenu = false
@@ -419,6 +443,11 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         )
         Box(Modifier.weight(1f)) {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+            collab?.let { c ->
+                Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp)) {
+                    CollabPresence(c, onOpen = { showCollab = true })
+                }
+            }
             busy?.let {
                 Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                     Column {
@@ -560,6 +589,33 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             scope.launch { repo.deletePage(page) }
         }
     }
+    if (showCollab) CollabDialog(
+        collab = collab,
+        name = prefs.collabName,
+        starting = collabStarting,
+        onStart = { name ->
+            prefs.collabName = name
+            collabStarting = true
+            scope.launch {
+                runCatching {
+                    session.saveNow()
+                    CollabSession.share(repo, notebookId, notebook?.title ?: "Shared notebook")
+                }.onSuccess { startCollab(it) }
+                    .onFailure { toast("Couldn't start sharing: ${it.message}") }
+                collabStarting = false
+            }
+        },
+        onRename = { n -> prefs.collabName = n; collab?.displayName = prefs.collabName },
+        onStop = {
+            collab?.close()
+            collab = null
+            showCollab = false
+            scope.launch(Dispatchers.IO) { CollabStore.remove(repo.notebookDir(notebookId)) }
+            toast("Stopped sharing on this device. Others keep their copy.")
+        },
+        onDismiss = { showCollab = false },
+    )
+
     if (renaming) notebook?.let { nb ->
         TextPromptDialog("Rename notebook", nb.title, label = "Title", onDismiss = { renaming = false }) {
             renaming = false

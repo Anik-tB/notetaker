@@ -46,6 +46,8 @@ class EditorSession(
     var onPageChanged: (pageId: Long, dirty: RectF?, added: List<PageItem>?) -> Unit = { _, _, _ -> }
     var onUndoState: (canUndo: Boolean, canRedo: Boolean) -> Unit = { _, _ -> }
     var onPagesChanged: () -> Unit = {}
+    /** Every local change (edits, erasing, undo/redo), for live collaboration. */
+    var onLocalEdit: ((EditAction) -> Unit)? = null
     var recognitionLanguage: String = "en-US"
     var recognitionEnabled: Boolean = true
 
@@ -98,6 +100,7 @@ class EditorSession(
             redoStack.clear()
         }
         changed(action.pageId, dirtyOf(action), pureAdd(action))
+        onLocalEdit?.invoke(action)
     }
 
     /** Only new ink was added (the common case while writing): the view can draw it incrementally. */
@@ -111,6 +114,7 @@ class EditorSession(
         if (undoStack.size > 300) undoStack.removeFirst()
         redoStack.clear()
         changed(action.pageId, dirtyOf(action))
+        onLocalEdit?.invoke(action)
     }
 
     fun undo(): Long? {
@@ -120,6 +124,7 @@ class EditorSession(
         c.addAll(a.removed)
         redoStack.addLast(a)
         changed(a.pageId, dirtyOf(a), null)
+        onLocalEdit?.invoke(EditAction(a.pageId, a.added, a.removed))
         return a.pageId
     }
 
@@ -130,7 +135,26 @@ class EditorSession(
         c.addAll(a.added)
         undoStack.addLast(a)
         changed(a.pageId, dirtyOf(a), pureAdd(a))
+        onLocalEdit?.invoke(a)
         return a.pageId
+    }
+
+    /**
+     * Applies a collaborator's change: items with [removeIds] go, [put] items are added or replace
+     * the item with the same id. Not undoable, not reported back through [onLocalEdit].
+     */
+    suspend fun applyRemote(pageId: Long, removeIds: Set<Long>, put: List<PageItem>) {
+        if (removeIds.isEmpty() && put.isEmpty()) return
+        val c = contents[pageId] ?: repo.loadContent(notebookId, pageId).also { loaded ->
+            if (!contents.containsKey(pageId)) contents[pageId] = loaded
+        }.let { contents[pageId]!! }
+        val putIds = put.mapTo(HashSet()) { it.id }
+        val gone = c.items.filter { it.id in removeIds || it.id in putIds }
+        if (gone.isEmpty() && put.isEmpty()) return
+        c.removeAll(gone)
+        c.addAll(put)
+        val action = EditAction(pageId, gone, put)
+        changed(pageId, dirtyOf(action), pureAdd(action))
     }
 
     fun clearPage(pageId: Long) {

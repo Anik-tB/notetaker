@@ -123,6 +123,33 @@ Keep `~/.android/debug.keystore` backed up: if it's lost, a new APK can't update
 
 ---
 
+## Live collaboration (Supabase, free tier)
+
+Share a notebook and write in it together in real time: ink appears while it's being drawn, with named
+cursors and "follow" (tap someone's avatar). Your friend uses a browser (`web/`) or this app (New → Join shared notebook).
+
+| Part | Where |
+|---|---|
+| Database + access rules | `supabase/schema.sql` (run once in Supabase → SQL Editor) |
+| Android sync | `app/.../collab/` (keys in `CollabConfig.kt`) |
+| Web app | `web/` (keys in `web/config.js`), static files, no build step |
+
+One-time setup:
+
+```bash
+# 1. supabase.com → New project. SQL Editor → paste supabase/schema.sql → Run.
+# 2. Project Settings → API: copy Project URL + anon/publishable key into
+#    collab/CollabConfig.kt and web/config.js (both are public by design).
+# 3. Host the web app (free) and put its URL in CollabConfig.WEB_URL:
+npx wrangler deploy        # uses wrangler.jsonc → https://notetaker-live.ote-aker.workers.dev
+```
+
+Use: in a notebook, ⋮ → **Collaborate live…** → Start sharing → Share… the link.
+Ink and text sync; images and PDF backgrounds stay on the pad. A shared notebook reconnects by itself when opened,
+and edits made offline are sent when the connection comes back.
+Free-tier notes: projects pause after ~7 days unused (Restore in the dashboard); realtime is capped at 2M messages/month,
+and the app sends at most ~16 messages/s per person, and only while their pen or view is moving.
+
 ## Xiaomi Focus Pen button
 
 The button reaches apps as a key from a Bluetooth device called "Xiaomi Focus Pen".

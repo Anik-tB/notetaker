@@ -1,0 +1,678 @@
+package com.anik.notetaker.collab
+
+import android.graphics.Canvas
+import android.graphics.DashPathEffect
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.anik.notetaker.data.Page
+import com.anik.notetaker.data.Repository
+import com.anik.notetaker.ink.EditAction
+import com.anik.notetaker.ink.EditorSession
+import com.anik.notetaker.ink.NoteCanvasView
+import com.anik.notetaker.ink.PageItem
+import com.anik.notetaker.ink.PenKind
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.OffsetDateTime
+import kotlin.math.hypot
+import kotlin.math.max
+
+/**
+ * Live collaboration for the open notebook (while the editor is open).
+ *
+ * - Every local edit is broadcast at once (others see it in ~100 ms) and saved to Supabase
+ *   through an outbox that survives going offline and app restarts.
+ * - The pen is streamed while writing ("wet ink") together with the cursor and the viewport
+ *   (for follow mode), about 16 times a second and only while something changes.
+ * - On connect / reconnect everything changed since the last sync is fetched, so nothing is lost
+ *   if a broadcast was missed.
+ */
+class CollabSession(
+    private val repo: Repository,
+    private val notebookId: Long,
+    private val session: EditorSession,
+    private val view: NoteCanvasView,
+    val store: CollabStore,
+    private val me: Me,
+) {
+    data class Me(val id: String, val name: String, val color: Int)
+    data class PeerInfo(val id: String, val name: String, val color: Int, val pageId: Long?)
+    enum class Status { CONNECTING, LIVE, OFFLINE, MISSING }
+
+    /** Name shown on this user's cursor; can change while connected. */
+    var displayName: String = me.name
+
+    val code get() = store.code
+    val link get() = shareLink(store.code)
+
+    private val _status = MutableStateFlow(Status.CONNECTING)
+    val status: StateFlow<Status> = _status
+    private val _peers = MutableStateFlow<List<PeerInfo>>(emptyList())
+    val peers: StateFlow<List<PeerInfo>> = _peers
+    private val _following = MutableStateFlow<String?>(null)
+    val following: StateFlow<String?> = _following
+    private val _progress = MutableStateFlow<String?>(null)
+    val progress: StateFlow<String?> = _progress
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val main = Handler(Looper.getMainLooper())
+    private val channel = RealtimeChannel("nt-${store.code}", ::onBroadcast, ::onStatus)
+    private val syncLock = Mutex()
+    private val flushLock = Mutex()
+    private var syncQueued = false
+    private var flushQueued = false
+    private var applyingPages = false
+    private var closed = false
+
+    /** Items this device sent recently: skip them when they come back in a sync. */
+    private val pushedIds = object : LinkedHashMap<Long, Boolean>(512, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Boolean>?) = size > 5000
+    }
+    /** Remote changes for pages we don't have yet (the page row arrives later). */
+    private val waiting = HashMap<String, MutableList<JSONObject>>()
+    private val remotePos = HashMap<String, Double>()
+
+    fun start() {
+        session.onLocalEdit = ::onLocalEdit
+        view.liveSink = sink
+        view.peerOverlay = ::drawPeers
+        if (!Supabase.configured) { _status.value = Status.OFFLINE; return }
+        channel.connect()
+        main.post(ticker)
+        requestSync()
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        if (channel.isConnected) channel.send("bye", JSONObject().put("u", me.id))
+        channel.close()
+        main.removeCallbacksAndMessages(null)
+        session.onLocalEdit = null
+        view.liveSink = null
+        view.peerOverlay = null
+        store.save()
+        // Push what's still in the outbox, on the app scope so leaving the editor doesn't cut it off.
+        val pending = store.outbox.isNotEmpty()
+        scope.cancel()
+        if (pending) com.anik.notetaker.NoteApp.instance.appScope.launch { runCatching { flush() } }
+    }
+
+    fun follow(peerId: String?) {
+        _following.value = peerId
+        if (peerId != null) peerMap[peerId]?.let { followTo(it) }
+    }
+
+    // ================================================================ sync
+
+    fun requestSync() {
+        if (syncQueued || closed) return
+        syncQueued = true
+        scope.launch {
+            syncLock.withLock {
+                syncQueued = false
+                try {
+                    sync()
+                } catch (e: Exception) {
+                    Log.w("NoteTaker", "collab sync failed", e)
+                    if (!closed) main.postDelayed({ requestSync() }, 5000)
+                }
+            }
+        }
+    }
+
+    private suspend fun sync() {
+        if (!store.uploaded) uploadEverything()
+        val since = store.since?.let { runCatching { OffsetDateTime.parse(it).minusSeconds(10).toString() }.getOrNull() }
+        val raw = Supabase.rpc("nt_state", JSONObject().put("p_code", store.code).put("p_since", since ?: JSONObject.NULL))
+        if (raw == "null") { _status.value = Status.MISSING; return }
+        val state = JSONObject(raw)
+        applyPages(state.optJSONArray("pages") ?: JSONArray())
+        applyItems(state.optJSONArray("items") ?: JSONArray())
+        store.since = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
+        store.save()
+        flush()
+        pushPages()
+    }
+
+    /** First share from this device: upload all pages and everything on them. */
+    private suspend fun uploadEverything() {
+        pushPages(force = true)
+        val pages = session.pages
+        pages.forEachIndexed { i, p ->
+            _progress.value = "Uploading page ${i + 1} of ${pages.size}…"
+            val key = store.keyOf(p.id) ?: return@forEachIndexed
+            val items = (session.content(p.id)?.snapshot() ?: repo.loadContent(notebookId, p.id).snapshot()).filter(Wire::syncable)
+            for (chunk in items.chunked(120)) {
+                val put = JSONArray()
+                chunk.forEach { item -> Wire.encode(item)?.let { put.put(JSONObject().put("id", item.id.toString()).put("page", key).put("data", it)) } }
+                Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", put).put("p_del", JSONArray()))
+                chunk.forEach { pushedIds[it.id] = true }
+            }
+        }
+        store.uploaded = true
+        store.save()
+        _progress.value = null
+    }
+
+    // ---------------------------------------------------------------- pages
+
+    private fun rowOf(p: Page, pos: Int): JSONObject = JSONObject()
+        .put("key", store.keyOf(p.id)).put("pos", pos).put("w", p.width.toDouble()).put("h", p.height.toDouble())
+        .put("tpl", p.template).put("paper", p.paperColor).put("inf", p.infinite)
+
+    /** Room's page list changed (local edit or our own remote apply). */
+    fun onLocalPages() {
+        if (applyingPages || closed) return
+        scope.launch { runCatching { pushPages() }.onFailure { Log.w("NoteTaker", "push pages", it) } }
+    }
+
+    private suspend fun pushPages(force: Boolean = false) {
+        if (applyingPages) return
+        val pages = repo.pages(notebookId)
+        for (p in pages) if (store.keyOf(p.id) == null) store.pageKeys[p.id] = CollabStore.randomKey(10)
+        val live = pages.mapTo(HashSet()) { it.id }
+        store.pageKeys.keys.retainAll(live)
+        val rows = pages.mapIndexed { i, p -> rowOf(p, i) }
+        val changed = rows.filter { force || store.pageRows[it.getString("key")] != it.toString() }
+        val keys = rows.mapTo(HashSet()) { it.getString("key") }
+        val removed = store.pageRows.keys.filter { it !in keys }
+        if (changed.isEmpty() && removed.isEmpty()) return
+        Supabase.rpc("nt_pages", JSONObject().put("p_code", store.code)
+            .put("p_put", JSONArray(changed)).put("p_del", JSONArray(removed)))
+        changed.forEach { store.pageRows[it.getString("key")] = it.toString() }
+        removed.forEach { store.pageRows.remove(it) }
+        store.save()
+        channel.send("sync", JSONObject().put("u", me.id))
+    }
+
+    private suspend fun applyPages(rows: JSONArray) {
+        if (rows.length() == 0) return
+        applyingPages = true
+        try {
+            val dao = repo.dao
+            var structural = false
+            for (i in 0 until rows.length()) {
+                val r = rows.getJSONObject(i)
+                val key = r.getString("key")
+                val local = store.pageOf(key)
+                if (r.optBoolean("del")) {
+                    if (local != null) {
+                        store.pageKeys.remove(local)
+                        store.pageRows.remove(key)
+                        session.forgetPage(local)
+                        dao.page(local)?.let { repo.deletePage(it) }
+                        structural = true
+                    }
+                    continue
+                }
+                remotePos[key] = r.optDouble("pos", 0.0)
+                val w = r.optDouble("w", 1240.0).toFloat()
+                val h = r.optDouble("h", 1754.0).toFloat()
+                val tpl = r.optString("tpl", "BLANK")
+                val paper = r.optInt("paper", -1)
+                val inf = r.optBoolean("inf")
+                if (local == null) {
+                    val id = dao.insertPage(Page(notebookId = notebookId, position = dao.pageCount(notebookId),
+                        template = tpl, paperColor = paper, width = w, height = h, infinite = inf))
+                    store.pageKeys[id] = key
+                    structural = true
+                } else {
+                    val p = dao.page(local) ?: continue
+                    val nh = max(p.height, h)
+                    if (p.template != tpl || p.paperColor != paper || p.width != w || p.height != nh || p.infinite != inf) {
+                        dao.updatePage(p.copy(template = tpl, paperColor = paper, width = w, height = nh, infinite = inf))
+                    }
+                }
+            }
+            // Same order as the shared notebook.
+            val pages = dao.pages(notebookId)
+            val ordered = pages.sortedBy { p -> store.keyOf(p.id)?.let { remotePos[it] } ?: p.position.toDouble() }
+            if (structural || ordered.map { it.id } != pages.map { it.id }) {
+                dao.updatePages(ordered.mapIndexed { i, p -> p.copy(position = i) })
+            }
+            val fresh = dao.pages(notebookId)
+            fresh.forEachIndexed { i, p -> store.keyOf(p.id)?.let { k -> store.pageRows[k] = rowOf(p, i).toString() } }
+            store.save()
+        } finally {
+            applyingPages = false
+        }
+        // Changes that arrived before their page did.
+        val ready = waiting.keys.filter { store.pageOf(it) != null }
+        for (k in ready) waiting.remove(k)?.let { rows -> applyItems(JSONArray(rows)) }
+        pushPages()
+    }
+
+    // ---------------------------------------------------------------- items
+
+    /** rows: [{id, page, data, del}] */
+    private suspend fun applyItems(rows: JSONArray) {
+        val byPage = LinkedHashMap<String, MutableList<JSONObject>>()
+        for (i in 0 until rows.length()) {
+            val r = rows.getJSONObject(i)
+            byPage.getOrPut(r.getString("page")) { ArrayList() } += r
+        }
+        for ((key, list) in byPage) {
+            val pageId = store.pageOf(key)
+            if (pageId == null) { waiting.getOrPut(key) { ArrayList() } += list; continue }
+            val existing = session.content(pageId)?.items?.mapTo(HashSet()) { it.id }
+            val remove = HashSet<Long>()
+            val put = ArrayList<PageItem>()
+            for (r in list) {
+                val id = r.optString("id").toLongOrNull() ?: continue
+                if (store.outbox.containsKey(id)) continue // our newer change wins
+                if (r.optBoolean("del")) { remove += id; continue }
+                if (pushedIds.containsKey(id) && existing?.contains(id) == true) continue // our own echo
+                val data = r.optJSONObject("data") ?: continue
+                Wire.decode(id, data)?.let { put += it }
+                liveDone(id)
+            }
+            session.applyRemote(pageId, remove, put)
+        }
+    }
+
+    private fun onLocalEdit(action: EditAction) {
+        val key = store.keyOf(action.pageId) ?: CollabStore.randomKey(10).also {
+            store.pageKeys[action.pageId] = it
+            onLocalPages()
+        }
+        val addedIds = action.added.mapTo(HashSet()) { it.id }
+        val put = action.added.filter(Wire::syncable)
+        val del = action.removed.filter { Wire.syncable(it) && it.id !in addedIds }
+        if (put.isEmpty() && del.isEmpty()) return
+        put.forEach { store.outbox[it.id] = key to false }
+        del.forEach { store.outbox[it.id] = key to true }
+
+        // Broadcast right away; the database write follows in the background.
+        val putArr = JSONArray()
+        put.forEach { item -> Wire.encode(item)?.let { putArr.put(JSONObject().put("id", item.id.toString()).put("data", it)) } }
+        val msg = JSONObject().put("u", me.id).put("pg", key).put("put", putArr)
+            .put("del", JSONArray(del.map { it.id.toString() }))
+        val text = msg.toString()
+        val hint = text.length > MAX_BROADCAST
+        if (!hint) channel.send("ops", msg)
+        scheduleFlush(hint)
+    }
+
+    private var hintAfterFlush = false
+
+    private fun scheduleFlush(hint: Boolean = false, delayMs: Long = 250) {
+        if (hint) hintAfterFlush = true
+        if (flushQueued || closed) return
+        flushQueued = true
+        main.postDelayed({
+            flushQueued = false
+            scope.launch {
+                try {
+                    flush()
+                } catch (e: Exception) {
+                    Log.w("NoteTaker", "collab flush failed", e)
+                    store.save()
+                    scheduleFlush(delayMs = 4000)
+                }
+            }
+        }, delayMs)
+    }
+
+    /** Sends the outbox to the database. */
+    private suspend fun flush() = flushLock.withLock {
+        if (store.outbox.isEmpty() || !Supabase.configured) return@withLock
+        val snapshot = LinkedHashMap(store.outbox)
+        val byPage = snapshot.entries.groupBy { it.value.first }
+        for ((key, entries) in byPage) {
+            val pageId = store.pageOf(key)
+            val items: Map<Long, PageItem> = if (pageId == null) emptyMap() else
+                (session.content(pageId)?.items ?: repo.loadContent(notebookId, pageId).items).associateBy { it.id }
+            val put = JSONArray()
+            val del = JSONArray()
+            for ((id, v) in entries) {
+                val item = items[id]
+                val data = if (!v.second && item != null) Wire.encode(item) else null
+                if (data != null) {
+                    put.put(JSONObject().put("id", id.toString()).put("page", key).put("data", data))
+                    pushedIds[id] = true
+                } else del.put(id.toString())
+                if (put.length() + del.length() >= 150) { send(put, del); put.clear(); del.clear() }
+            }
+            send(put, del)
+        }
+        // Drop what was sent, unless it changed again meanwhile.
+        for ((id, v) in snapshot) if (store.outbox[id] == v) store.outbox.remove(id)
+        store.save()
+        if (hintAfterFlush) { hintAfterFlush = false; channel.send("sync", JSONObject().put("u", me.id)) }
+    }
+
+    private fun JSONArray.clear() { while (length() > 0) remove(length() - 1) }
+
+    private suspend fun send(put: JSONArray, del: JSONArray) {
+        if (put.length() == 0 && del.length() == 0) return
+        Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", JSONArray(put.toString())).put("p_del", JSONArray(del.toString())))
+    }
+
+    // ================================================================ realtime
+
+    private fun onStatus(connected: Boolean) {
+        _status.value = if (connected) Status.LIVE else Status.OFFLINE
+        if (connected) {
+            sendLive(force = true)
+            requestSync()
+            if (store.outbox.isNotEmpty()) scheduleFlush()
+        }
+    }
+
+    private fun onBroadcast(event: String, p: JSONObject) {
+        val u = p.optString("u")
+        if (u == me.id || closed) return
+        when (event) {
+            "ops" -> {
+                val key = p.optString("pg")
+                val rows = JSONArray()
+                p.optJSONArray("put")?.let { a ->
+                    for (i in 0 until a.length()) {
+                        val o = a.getJSONObject(i)
+                        rows.put(JSONObject().put("id", o.optString("id")).put("page", key).put("data", o.optJSONObject("data")))
+                    }
+                }
+                p.optJSONArray("del")?.let { a ->
+                    for (i in 0 until a.length()) rows.put(JSONObject().put("id", a.optString(i)).put("page", key).put("del", true))
+                }
+                scope.launch { applyItems(rows) }
+            }
+            "sync" -> requestSync()
+            "live" -> onLive(u, p)
+            "bye" -> { peerMap.remove(u); publishPeers(); view.redrawOverlay() }
+        }
+    }
+
+    // ---------------------------------------------------------------- peers (incoming live)
+
+    private class LiveStroke(val pageKey: String, val kind: PenKind, val color: Int, val size: Float) {
+        val pts = ArrayList<Float>() // x, y pairs
+        var shown = 0f
+        var ended = 0L
+    }
+
+    private class Peer(val id: String) {
+        var name = ""
+        var color = CollabConfig.PEER_COLORS[0]
+        var seen = 0L
+        var vpKey: String? = null
+        var vpY = 0f
+        var curKey: String? = null
+        var curX = 0f
+        var curY = 0f
+        var curAt = 0L
+        var sx = Float.NaN
+        var sy = Float.NaN
+        val strokes = LinkedHashMap<String, LiveStroke>()
+    }
+
+    private val peerMap = LinkedHashMap<String, Peer>()
+
+    private fun onLive(u: String, p: JSONObject) {
+        val peer = peerMap.getOrPut(u) { Peer(u) }
+        val isNew = peer.seen == 0L
+        peer.seen = System.currentTimeMillis()
+        val nameChanged = peer.name != p.optString("n", "Guest")
+        peer.name = p.optString("n", "Guest")
+        peer.color = p.optInt("c", peer.color)
+        p.optJSONObject("vp")?.let { vp ->
+            val changed = peer.vpKey != vp.optString("pg") || kotlin.math.abs(peer.vpY - vp.optDouble("y").toFloat()) > 1f
+            peer.vpKey = vp.optString("pg"); peer.vpY = vp.optDouble("y").toFloat()
+            if (changed && _following.value == u) followTo(peer)
+            if (changed) publishPeers()
+        }
+        p.optJSONObject("cur")?.let { c ->
+            peer.curKey = c.optString("pg"); peer.curX = c.optDouble("x").toFloat(); peer.curY = c.optDouble("y").toFloat()
+            peer.curAt = System.currentTimeMillis()
+        }
+        p.optJSONObject("s")?.let { s ->
+            val sid = s.optString("id")
+            val st = peer.strokes.getOrPut(sid) {
+                LiveStroke(s.optString("pg"), PenKind.of(s.optInt("k")), s.optInt("c"), s.optDouble("sz", 4.0).toFloat())
+            }
+            val pts = s.optJSONArray("p")
+            if (pts != null) for (i in 0 until pts.length() / 3) {
+                st.pts += pts.optDouble(i * 3).toFloat(); st.pts += pts.optDouble(i * 3 + 1).toFloat()
+            }
+            if (st.pts.size >= 2) {
+                peer.curKey = st.pageKey; peer.curX = st.pts[st.pts.size - 2]; peer.curY = st.pts[st.pts.size - 1]
+                peer.curAt = System.currentTimeMillis()
+            }
+            if (s.optBoolean("e")) st.ended = System.currentTimeMillis()
+        }
+        if (isNew || nameChanged) publishPeers()
+        view.redrawOverlay()
+    }
+
+    private fun liveDone(itemId: Long) {
+        val sid = itemId.toString()
+        for (peer in peerMap.values) if (peer.strokes.remove(sid) != null) view.redrawOverlay()
+    }
+
+    private fun publishPeers() {
+        _peers.value = peerMap.values.filter { it.seen > 0 }.map { PeerInfo(it.id, it.name, it.color, it.vpKey?.let(store::pageOf)) }
+    }
+
+    private fun followTo(peer: Peer) {
+        val pid = peer.vpKey?.let(store::pageOf) ?: return
+        view.centerOn(pid, peer.vpY)
+    }
+
+    // ---------------------------------------------------------------- outgoing live
+
+    private class OutStroke(val pageKey: String, val id: Long, val kind: PenKind, val color: Int, val size: Float) {
+        val pts = ArrayList<Float>() // x, y, pressure
+        var sent = 0
+        var ended = false
+        var lastX = Float.NaN
+        var lastY = Float.NaN
+    }
+
+    private var out: OutStroke? = null
+    private var curKey: String? = null
+    private var curX = 0f
+    private var curY = 0f
+    private var curDirty = false
+    private var lastVp = ""
+    private var lastSent = 0L
+
+    private val sink = object : NoteCanvasView.LiveSink {
+        override fun strokeStart(pageId: Long, strokeId: Long, kind: PenKind, color: Int, size: Float) {
+            val key = store.keyOf(pageId) ?: return
+            out = OutStroke(key, strokeId, kind, color, size)
+        }
+
+        override fun strokePoint(x: Float, y: Float, pressure: Float) {
+            val s = out ?: return
+            if (s.ended) return
+            if (!s.lastX.isNaN() && hypot(x - s.lastX, y - s.lastY) < 1.2f) return
+            s.lastX = x; s.lastY = y
+            s.pts += r1(x); s.pts += r1(y); s.pts += (pressure.coerceIn(0f, 1f) * 100f).toInt() / 100f
+        }
+
+        override fun strokeEnd() { out?.ended = true }
+
+        override fun cursor(pageId: Long, x: Float, y: Float) {
+            val key = store.keyOf(pageId) ?: return
+            curKey = key; curX = r1(x); curY = r1(y); curDirty = true
+        }
+    }
+
+    private fun r1(v: Float) = Math.round(v * 10f) / 10f
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (closed) return
+            sendLive()
+            prune()
+            main.postDelayed(this, TICK_MS)
+        }
+    }
+
+    private fun sendLive(force: Boolean = false) {
+        if (!channel.isConnected) return
+        val now = System.currentTimeMillis()
+        val vp = view.viewport()?.let { (pid, y) -> store.keyOf(pid)?.let { JSONObject().put("pg", it).put("y", Math.round(y).toDouble()) } }
+        val vpStr = vp?.toString() ?: ""
+        val s = out
+        val strokeNews = s != null && (s.pts.size > s.sent || s.ended)
+        val keepAlive = now - lastSent > 3000
+        if (!force && !strokeNews && !curDirty && vpStr == lastVp && !keepAlive) return
+        val msg = JSONObject().put("u", me.id).put("n", displayName).put("c", me.color)
+        if (vp != null) msg.put("vp", vp)
+        if (curDirty && curKey != null) msg.put("cur", JSONObject().put("pg", curKey).put("x", curX.toDouble()).put("y", curY.toDouble()))
+        if (s != null && strokeNews) {
+            val arr = JSONArray()
+            for (i in s.sent until s.pts.size) arr.put(s.pts[i].toDouble())
+            msg.put("s", JSONObject().put("id", s.id.toString()).put("pg", s.pageKey).put("k", s.kind.ordinal)
+                .put("c", s.color).put("sz", s.size.toDouble()).put("p", arr).put("e", s.ended))
+            s.sent = s.pts.size
+            if (s.ended) out = null
+        }
+        curDirty = false
+        lastVp = vpStr
+        lastSent = now
+        channel.send("live", msg)
+    }
+
+    private fun prune() {
+        val now = System.currentTimeMillis()
+        var changed = false
+        val it = peerMap.values.iterator()
+        while (it.hasNext()) {
+            val p = it.next()
+            if (now - p.seen > 10_000) { it.remove(); changed = true; continue }
+            // A finished stroke stays until the real one arrives (or 3 s, if that message was lost).
+            if (p.strokes.values.removeAll { it.ended > 0 && now - it.ended > 3000 }) view.redrawOverlay()
+        }
+        if (changed) {
+            val f = _following.value
+            if (f != null && f !in peerMap) _following.value = null
+            publishPeers()
+            view.redrawOverlay()
+        }
+    }
+
+    // ---------------------------------------------------------------- drawing peers
+
+    private val m = Matrix()
+    private val pt = FloatArray(2)
+    private val path = Path()
+    private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0xFFFFFFFF.toInt() }
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); typeface = Typeface.DEFAULT_BOLD }
+    private val arrow = Path()
+    private val rect = RectF()
+
+    private fun drawPeers(canvas: Canvas) {
+        if (peerMap.isEmpty()) return
+        val d = view.resources.displayMetrics.density
+        var animating = false
+        val now = System.currentTimeMillis()
+        for (peer in peerMap.values) {
+            for (st in peer.strokes.values) {
+                val pid = store.pageOf(st.pageKey) ?: continue
+                if (!view.pageMatrix(pid, m)) continue
+                val total = st.pts.size / 2
+                if (total == 0) continue
+                // Reveal points smoothly between network updates instead of in jumps.
+                st.shown = if (st.ended > 0) total.toFloat() else minOf(total.toFloat(), st.shown + max(1f, (total - st.shown) * 0.35f))
+                if (st.shown < total) animating = true
+                val n = st.shown.toInt().coerceAtLeast(1)
+                path.rewind()
+                path.moveTo(st.pts[0], st.pts[1])
+                if (n == 1) path.lineTo(st.pts[0] + 0.1f, st.pts[1])
+                for (i in 1 until n) path.lineTo(st.pts[i * 2], st.pts[i * 2 + 1])
+                canvas.save()
+                canvas.concat(m)
+                inkPaint.color = st.kind.paintColor(st.color)
+                inkPaint.strokeWidth = when (st.kind) {
+                    PenKind.FOUNTAIN, PenKind.PENCIL -> st.size * 0.75f
+                    else -> st.size
+                }
+                inkPaint.pathEffect = if (st.kind == PenKind.DASHED) DashPathEffect(floatArrayOf(st.size * 3f, st.size * 2.5f), 0f) else null
+                canvas.drawPath(path, inkPaint)
+                canvas.restore()
+            }
+            val key = peer.curKey ?: continue
+            if (now - peer.curAt > 6000) continue
+            val pid = store.pageOf(key) ?: continue
+            if (!view.pageMatrix(pid, m)) continue
+            pt[0] = peer.curX; pt[1] = peer.curY
+            m.mapPoints(pt)
+            if (peer.sx.isNaN() || hypot(pt[0] - peer.sx, pt[1] - peer.sy) > 600f * d) { peer.sx = pt[0]; peer.sy = pt[1] }
+            peer.sx += (pt[0] - peer.sx) * 0.3f
+            peer.sy += (pt[1] - peer.sy) * 0.3f
+            if (hypot(pt[0] - peer.sx, pt[1] - peer.sy) > 0.5f) animating = true
+            drawCursor(canvas, peer.sx, peer.sy, peer.color, peer.name, d)
+        }
+        if (animating) view.redrawOverlay()
+    }
+
+    private fun drawCursor(canvas: Canvas, x: Float, y: Float, color: Int, name: String, d: Float) {
+        arrow.rewind()
+        arrow.moveTo(x, y)
+        arrow.lineTo(x + 4f * d, y + 15f * d)
+        arrow.lineTo(x + 7.5f * d, y + 9.5f * d)
+        arrow.lineTo(x + 14f * d, y + 8f * d)
+        arrow.close()
+        fill.color = color
+        outline.strokeWidth = 1.5f * d
+        canvas.drawPath(arrow, fill)
+        canvas.drawPath(arrow, outline)
+        label.textSize = 12f * d
+        val tw = label.measureText(name)
+        rect.set(x + 12f * d, y + 14f * d, x + 12f * d + tw + 14f * d, y + 34f * d)
+        canvas.drawRoundRect(rect, 10f * d, 10f * d, fill)
+        canvas.drawText(name, rect.left + 7f * d, rect.bottom - 6f * d, label)
+    }
+
+    companion object {
+        const val TICK_MS = 60L
+        /** Realtime messages are limited in size; bigger edits are fetched from the database instead. */
+        const val MAX_BROADCAST = 200_000
+
+        fun shareLink(code: String): String =
+            if (CollabConfig.WEB_URL.isBlank()) code else "${CollabConfig.WEB_URL.trimEnd('/')}/#$code"
+
+        fun colorFor(id: String): Int = CollabConfig.PEER_COLORS[(id.hashCode() and 0x7fffffff) % CollabConfig.PEER_COLORS.size]
+
+        /** Creates the shared board for a notebook and returns its store (uploading happens on start). */
+        suspend fun share(repo: Repository, notebookId: Long, title: String): CollabStore {
+            val code = CollabStore.newCode()
+            Supabase.rpc("nt_create_board", JSONObject().put("p_code", code).put("p_title", title))
+            return CollabStore.create(repo.notebookDir(notebookId), code)
+        }
+
+        /** Joins a board: new local notebook that fills itself on first sync. Returns its id. */
+        suspend fun join(repo: Repository, code: String): Long {
+            val raw = Supabase.rpc("nt_board", JSONObject().put("p_code", code))
+            require(raw != "null") { "No shared notebook with that code" }
+            val title = JSONObject(raw).optString("title", "Shared notebook")
+            val id = repo.createNotebook(title, null, com.anik.notetaker.data.CoverColors.all[1],
+                com.anik.notetaker.data.Template.BLANK, com.anik.notetaker.data.PaperColors.WHITE,
+                com.anik.notetaker.data.PageSizes.all.first { !it.infinite }, pages = 0)
+            CollabStore.create(repo.notebookDir(id), code).apply { uploaded = true; save() }
+            return id
+        }
+    }
+}

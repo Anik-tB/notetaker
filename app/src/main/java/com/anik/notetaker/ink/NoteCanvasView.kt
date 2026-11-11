@@ -73,6 +73,48 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         fun onPenButtonClick() {}
         /** Long-press on empty paper with something to paste: show a Paste button at (x, y). */
         fun onPasteMenu(x: Float, y: Float) {}
+        /** The user scrolled/zoomed by hand (ends "follow collaborator"). */
+        fun onUserNavigate() {}
+    }
+
+    /** Receives the local pen in real time, for live collaboration (wet ink + cursor). */
+    interface LiveSink {
+        fun strokeStart(pageId: Long, strokeId: Long, kind: PenKind, color: Int, size: Float)
+        fun strokePoint(x: Float, y: Float, pressure: Float)
+        fun strokeEnd()
+        fun cursor(pageId: Long, x: Float, y: Float)
+    }
+
+    var liveSink: LiveSink? = null
+
+    /** Draws collaborators' cursors and wet ink on top of the pages (screen coordinates). */
+    var peerOverlay: ((Canvas) -> Unit)? = null
+
+    /** Page → screen transform for [pageId]; false if the page isn't laid out. */
+    fun pageMatrix(pageId: Long, out: Matrix): Boolean {
+        val s = slotById(pageId) ?: return false
+        pageToScreen(s, out)
+        return true
+    }
+
+    val zoomScale: Float get() = zoom
+
+    fun redrawOverlay() = surface.postInvalidateOnAnimation()
+
+    /** Page and page-y at the centre of the screen (what this user is looking at). */
+    fun viewport(): Pair<Long, Float>? {
+        val s = currentSlot() ?: return null
+        return s.page.id to ((camY + height / 2f) / zoom - s.top)
+    }
+
+    /** Smoothly scrolls so page-y [y] of [pageId] is in the middle of the screen. */
+    fun centerOn(pageId: Long, y: Float) {
+        val s = slotById(pageId) ?: return
+        val target = ((s.top + y) * zoom - height / 2f).coerceIn(0f, max(0f, docHeight * zoom - height * 0.6f))
+        if (abs(target - camY) < 4f * density) return
+        scroller.forceFinished(true)
+        scroller.startScroll(camX.toInt(), camY.toInt(), 0, (target - camY).toInt(), 380)
+        surface.invalidate()
     }
 
     data class SelectionInfo(val screenRect: RectF, val count: Int, val inkCount: Int)
@@ -608,6 +650,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             canvas.drawCircle(cursorX, cursorY, r, eraserPaint)
         }
         drawLaser(canvas)
+        peerOverlay?.invoke(canvas)
+    }
+
+    private fun reportCursor(x: Float, y: Float) {
+        val sink = liveSink ?: return
+        val slot = slotAt(x, y) ?: return
+        val p = toPage(slot, x, y)
+        sink.cursor(slot.page.id, p.x, p.y)
     }
 
     // ------------------------------------------------------------------ input
@@ -744,6 +794,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 hovering = true
                 cursorX = e.x; cursorY = e.y
+                reportCursor(e.x, e.y)
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
                 hovering = false
@@ -758,6 +809,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (e.isFromSource(InputDevice.SOURCE_CLASS_POINTER) && e.actionMasked == MotionEvent.ACTION_SCROLL) {
             val v = e.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            listener?.onUserNavigate()
             if (e.metaState and android.view.KeyEvent.META_CTRL_ON != 0) zoomAround(e.x, e.y, if (v > 0) 1.1f else 0.9f)
             else camY -= v * 80f * density
             clamp(); surface.invalidate(); reportPage()
@@ -897,7 +949,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     // ------------------------------------------------------------------ ink
 
-    private class StrokeMeta(val pageId: Long, val kind: PenKind, val color: Int, val size: Float, val shape: Boolean)
+    private class StrokeMeta(val pageId: Long, val kind: PenKind, val color: Int, val size: Float, val shape: Boolean, val itemId: Long = newItemId())
 
     private val strokeMeta = HashMap<InProgressStrokeId, StrokeMeta>()
     private var strokeId: InProgressStrokeId? = null
@@ -916,9 +968,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         pageToScreen(slot, m1)
         val motionToPage = Matrix().also { m1.invert(it) }
         val id = inProgress.startStroke(e, activePointer, kind.brush(color, size), motionToPage)
-        strokeMeta[id] = StrokeMeta(slot.page.id, kind, color, size, shape = tool == Tool.SHAPE)
+        val meta = StrokeMeta(slot.page.id, kind, color, size, shape = tool == Tool.SHAPE)
+        strokeMeta[id] = meta
         strokeId = id
         inkSlot = slot
+        liveSink?.let { sink ->
+            sink.strokeStart(slot.page.id, meta.itemId, kind, color, size)
+            val p = toPage(slot, e.getX(idx), e.getY(idx))
+            sink.strokePoint(p.x, p.y, e.getPressure(idx))
+        }
         requestUnbufferedDispatch(e)
         mode = Mode.INK
         holdPoints.clear()
@@ -939,8 +997,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             prediction?.recycle()
         }
         val slot = inkSlot ?: return
-        for (h in 0 until e.historySize) holdPoints += toPage(slot, e.getHistoricalX(idx, h), e.getHistoricalY(idx, h))
-        holdPoints += toPage(slot, e.getX(idx), e.getY(idx))
+        val sink = liveSink
+        for (h in 0 until e.historySize) {
+            val p = toPage(slot, e.getHistoricalX(idx, h), e.getHistoricalY(idx, h))
+            holdPoints += p
+            sink?.strokePoint(p.x, p.y, e.getHistoricalPressure(idx, h))
+        }
+        val last = toPage(slot, e.getX(idx), e.getY(idx))
+        holdPoints += last
+        sink?.strokePoint(last.x, last.y, e.getPressure(idx))
         if (hypot(e.getX(idx) - holdX, e.getY(idx) - holdY) > 6f * density) {
             holdX = e.getX(idx); holdY = e.getY(idx); holdTime = e.eventTime
             if (tools.holdToShape && strokeMeta[id]?.shape == false) {
@@ -956,6 +1021,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val meta = strokeMeta[id] ?: return@Runnable
         if (meta.kind.isHighlighter && holdPoints.size < 4) return@Runnable
         val shapes = ShapeRecognizer.recognize(holdPoints) ?: return@Runnable
+        liveSink?.strokeEnd()
         inProgress.cancelStroke(id, null)
         strokeMeta.remove(id)
         strokeId = null
@@ -967,6 +1033,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun inkUp(e: MotionEvent, cancelled: Boolean) {
         val id = strokeId ?: return
+        liveSink?.strokeEnd()
         if (cancelled) {
             inProgress.cancelStroke(id, e)
             strokeMeta.remove(id)
@@ -996,7 +1063,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     continue
                 }
             }
-            list += InkItem(newItemId(), meta.kind, meta.color, stroke)
+            list += InkItem(meta.itemId, meta.kind, meta.color, stroke)
         }
         for ((pid, items) in byPage) if (items.isNotEmpty()) session?.apply(EditAction(pid, emptyList(), items))
         // Same UI-thread frame as the invalidate above, so there's no flicker on hand-off.
@@ -1452,6 +1519,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun beginGesture(e: MotionEvent) {
         mode = Mode.GESTURE
+        listener?.onUserNavigate()
         if (e.pointerCount == 1 && !readOnly) armLongPress(e.x, e.y, pen = false) else cancelHoldPress()
         velocity?.recycle()
         velocity = VelocityTracker.obtain().also { it.addMovement(e) }

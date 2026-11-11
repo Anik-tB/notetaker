@@ -1,0 +1,194 @@
+package com.anik.notetaker.collab
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/**
+ * Minimal Supabase client: database functions over REST (PostgREST `rpc`) and one Realtime
+ * broadcast channel over a WebSocket (Phoenix protocol, the same one supabase-js speaks).
+ */
+object Supabase {
+    val configured get() = CollabConfig.SUPABASE_URL.startsWith("https://") && CollabConfig.SUPABASE_KEY.length > 20
+
+    val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val JSON = "application/json".toMediaType()
+
+    val legacyJwt get() = CollabConfig.SUPABASE_KEY.startsWith("eyJ")
+
+    /** Calls a database function; returns its JSON result as text ("null" when it returned nothing). */
+    suspend fun rpc(fn: String, args: JSONObject): String = withContext(Dispatchers.IO) {
+        val b = Request.Builder()
+            .url("${CollabConfig.SUPABASE_URL.trimEnd('/')}/rest/v1/rpc/$fn")
+            .header("apikey", CollabConfig.SUPABASE_KEY)
+        // New "sb_publishable_…" keys go only in `apikey`; legacy JWT anon keys also as Bearer.
+        if (!legacyJwt) b.header("Content-Profile", "public") else b.header("Authorization", "Bearer ${CollabConfig.SUPABASE_KEY}")
+        val req = b.post(args.toString().toRequestBody(JSON)).build()
+        http.newCall(req).execute().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IOException("$fn: HTTP ${r.code} $body")
+            body.ifBlank { "null" }
+        }
+    }
+}
+
+/**
+ * One Realtime broadcast channel. Reconnects by itself (with backoff) until [close].
+ * Callbacks run on the main thread.
+ */
+class RealtimeChannel(
+    private val topic: String,
+    private val onBroadcast: (event: String, payload: JSONObject) -> Unit,
+    private val onStatus: (connected: Boolean) -> Unit,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private var ws: WebSocket? = null
+    private var ref = 0
+    private var joinRef = ""
+    private var joined = false
+    private var closed = false
+    private var attempts = 0
+    private var lastReply = 0L
+    private val fullTopic get() = "realtime:$topic"
+
+    val isConnected get() = joined
+
+    fun connect() {
+        if (closed || ws != null) return
+        val base = CollabConfig.SUPABASE_URL.trimEnd('/').replaceFirst("https://", "wss://")
+        val url = "$base/realtime/v1/websocket?apikey=${CollabConfig.SUPABASE_KEY}&vsn=1.0.0"
+        ws = Supabase.http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) = main.post { if (webSocket === ws) join() }.let { }
+            override fun onMessage(webSocket: WebSocket, text: String) = main.post { if (webSocket === ws) handle(text) }.let { }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = main.post { if (webSocket === ws) dropped() }.let { }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.w("NoteTaker", "realtime: ${t.message}")
+                main.post { if (webSocket === ws) dropped() }
+            }
+        })
+    }
+
+    private fun join() {
+        joinRef = (++ref).toString()
+        val config = JSONObject()
+            .put("broadcast", JSONObject().put("self", false).put("ack", false))
+            .put("presence", JSONObject().put("key", ""))
+            .put("postgres_changes", org.json.JSONArray())
+            .put("private", false)
+        val join = JSONObject().put("config", config)
+        if (Supabase.legacyJwt) join.put("access_token", CollabConfig.SUPABASE_KEY)
+        rawSend(fullTopic, "phx_join", join, joinRef, ref = joinRef)
+        lastReply = System.currentTimeMillis()
+        main.removeCallbacks(heartbeat)
+        main.postDelayed(heartbeat, HEARTBEAT_MS)
+    }
+
+    private val heartbeat = object : Runnable {
+        override fun run() {
+            if (ws == null) return
+            if (System.currentTimeMillis() - lastReply > HEARTBEAT_MS * 2 + 5000) {
+                Log.w("NoteTaker", "realtime: heartbeat timeout")
+                ws?.cancel()
+                dropped()
+                return
+            }
+            rawSend("phoenix", "heartbeat", JSONObject(), null)
+            main.postDelayed(this, HEARTBEAT_MS)
+        }
+    }
+
+    private fun handle(text: String) {
+        val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
+        val event = msg.optString("event")
+        val payload = msg.optJSONObject("payload") ?: JSONObject()
+        when (event) {
+            "phx_reply" -> {
+                lastReply = System.currentTimeMillis()
+                if (msg.optString("topic") == fullTopic && msg.optString("ref") == joinRef) {
+                    if (payload.optString("status") == "ok") {
+                        joined = true
+                        attempts = 0
+                        onStatus(true)
+                    } else {
+                        Log.w("NoteTaker", "realtime join refused: $payload")
+                    }
+                }
+            }
+            "broadcast" -> {
+                lastReply = System.currentTimeMillis()
+                val inner = payload.optJSONObject("payload") ?: return
+                runCatching { onBroadcast(payload.optString("event"), inner) }
+                    .onFailure { Log.e("NoteTaker", "realtime handler", it) }
+            }
+            "phx_error", "phx_close" -> if (msg.optString("topic") == fullTopic) {
+                ws?.cancel()
+                dropped()
+            }
+        }
+    }
+
+    /** Sends a broadcast; silently dropped while disconnected (callers resync on reconnect). */
+    fun send(event: String, payload: JSONObject): Boolean {
+        if (!joined) return false
+        val p = JSONObject().put("type", "broadcast").put("event", event).put("payload", payload)
+        return rawSend(fullTopic, "broadcast", p, joinRef)
+    }
+
+    private fun rawSend(topic: String, event: String, payload: JSONObject, joinRef: String?, ref: String = (++this.ref).toString()): Boolean {
+        val m = JSONObject().put("topic", topic).put("event", event).put("payload", payload).put("ref", ref)
+        if (joinRef != null) m.put("join_ref", joinRef)
+        return ws?.send(m.toString()) ?: false
+    }
+
+    private fun dropped() {
+        val was = joined
+        ws = null
+        joined = false
+        main.removeCallbacks(heartbeat)
+        if (was) onStatus(false)
+        if (closed) return
+        attempts++
+        val delay = minOf(15_000L, 500L * (1L shl minOf(attempts, 5)))
+        main.postDelayed({ connect() }, delay)
+    }
+
+    fun close() {
+        closed = true
+        main.removeCallbacksAndMessages(null)
+        if (joined) rawSend(fullTopic, "phx_leave", JSONObject(), joinRef)
+        ws?.close(1000, "bye")
+        ws = null
+        joined = false
+    }
+
+    /** Called when the network comes back: reconnect now instead of waiting for the backoff. */
+    fun nudge() {
+        if (closed || ws != null) return
+        main.removeCallbacksAndMessages(null)
+        attempts = 0
+        connect()
+    }
+
+    companion object {
+        const val HEARTBEAT_MS = 25_000L
+    }
+}

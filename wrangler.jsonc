@@ -1,0 +1,7 @@
+// Hosts the web app (web/) for live collaboration as static files on Cloudflare (free).
+// Deploy: npx wrangler deploy
+{
+  "name": "notetaker-live",
+  "compatibility_date": "2026-10-01",
+  "assets": { "directory": "./web" }
+}

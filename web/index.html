@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#f2f3f5">
+<title>NoteTaker Live</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f6bff'/%3E%3Cpath d='M9 22l3-1 10-10-2-2-10 10z' fill='white'/%3E%3C/svg%3E">
+</head>
+<body>
+<canvas id="board"></canvas>
+
+<header id="top">
+  <div class="pill" id="title-pill">
+    <span id="status-dot" class="dot"></span>
+    <span id="title">NoteTaker Live</span>
+  </div>
+  <div class="pill" id="people"></div>
+</header>
+
+<nav id="toolbar" class="pill">
+  <button data-tool="pen" class="tool active" title="Pen (P)"><svg viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18z"/><path d="M14 6.5l3 3"/></svg></button>
+  <button data-tool="highlighter" class="tool" title="Highlighter (H)"><svg viewBox="0 0 24 24"><path d="M9 15l-4 4h5l2-2"/><path d="M9 15l7.5-7.5a2 2 0 013 3L12 18z"/></svg></button>
+  <button data-tool="eraser" class="tool" title="Eraser (E)"><svg viewBox="0 0 24 24"><path d="M8 20h12"/><path d="M5 15l9-9a2 2 0 013 0l3 3a2 2 0 010 3l-7 7H8z"/></svg></button>
+  <button data-tool="text" class="tool" title="Text (T)"><svg viewBox="0 0 24 24"><path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/></svg></button>
+  <button data-tool="hand" class="tool" title="Move around (Space)"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 013 0V12"/><path d="M11 11.5V4a1.5 1.5 0 013 0v7.5"/><path d="M14 11.5V6a1.5 1.5 0 013 0v7"/><path d="M17 12.5a1.5 1.5 0 013 0V15a6 6 0 01-6 6h-1.5a6 6 0 01-4.8-2.4L4.6 14.8a1.5 1.5 0 012.3-1.9L8 14"/></svg></button>
+  <span class="sep"></span>
+  <div id="colors"></div>
+  <span class="sep"></span>
+  <div id="sizes"></div>
+  <span class="sep"></span>
+  <button id="undo" class="tool" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg></button>
+  <button id="redo" class="tool" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg></button>
+</nav>
+
+<div id="pager" class="pill">
+  <button id="zoom-out" class="tool small" title="Zoom out">−</button>
+  <span id="page-label">–</span>
+  <button id="zoom-in" class="tool small" title="Zoom in">+</button>
+  <span class="sep"></span>
+  <button id="add-page" class="tool small" title="Add a page at the end">＋ Page</button>
+</div>
+
+<div id="pen-kinds" class="pill hidden">
+  <button data-kind="0">Fountain</button>
+  <button data-kind="1">Ballpoint</button>
+  <button data-kind="2">Pencil</button>
+  <button data-kind="3">Marker</button>
+  <button data-kind="5">Dashed</button>
+</div>
+
+<textarea id="text-input" class="hidden" placeholder="Type…"></textarea>
+
+<div id="join" class="sheet hidden">
+  <div class="card">
+    <h1>Write together, live</h1>
+    <p>Enter the code shown on the pad (⋮ → Collaborate live).</p>
+    <input id="join-code" placeholder="Code or link" autocomplete="off" spellcheck="false">
+    <input id="join-name" placeholder="Your name" maxlength="24" autocomplete="nickname">
+    <button id="join-go" class="primary">Join</button>
+    <p id="join-error" class="error"></p>
+  </div>
+</div>
+
+<div id="toast" class="hidden"></div>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

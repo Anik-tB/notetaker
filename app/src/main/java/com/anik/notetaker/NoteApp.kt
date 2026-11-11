@@ -147,6 +147,15 @@ class Prefs(private val sp: SharedPreferences) {
     var toolbarOnLeft: Boolean
         get() = sp.getBoolean("toolbarLeft", false)
         set(v) = sp.edit { putBoolean("toolbarLeft", v) }
+
+    /** Stable random id for this device in live collaboration. */
+    val collabId: String
+        get() = sp.getString("collabId", null) ?: com.anik.notetaker.collab.CollabStore.randomKey(10).also { id -> sp.edit { putString("collabId", id) } }
+
+    /** Name shown to collaborators next to your cursor. */
+    var collabName: String
+        get() = sp.getString("collabName", "")!!.ifBlank { "Pad" }
+        set(v) = sp.edit { putString("collabName", v.trim().take(24)) }
 }
 
 data class PenPreset(val kind: Int, val color: Int, val size: Float) {

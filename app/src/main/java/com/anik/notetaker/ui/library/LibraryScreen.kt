@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -142,6 +143,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     var sort by remember { mutableStateOf(app.prefs.sortOrder) }
     var showNew by remember { mutableStateOf(false) }
     var showNewFolder by remember { mutableStateOf(false) }
+    var showJoin by remember { mutableStateOf(false) }
     var addMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<String?>(null) }
@@ -398,6 +400,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                         addMenu = false; imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                     AddItem("Scan document", "Camera scanner with auto-crop", Icons.Default.DocumentScanner) { addMenu = false; startScan() }
+                    AddItem("Join shared notebook", "Write live with someone, from a code or link", Icons.Default.Groups) { addMenu = false; showJoin = true }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
                     AddItem("Folder", "Group notebooks", Icons.Default.CreateNewFolder) { addMenu = false; showNewFolder = true }
                 }
@@ -410,6 +413,19 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         scope.launch {
             val id = repo.createNotebook(spec.title, currentFolderId, spec.cover, spec.template, spec.paper, spec.size)
             onOpen(id, null)
+        }
+    }
+    if (showJoin) TextPromptDialog("Join shared notebook", "", label = "Code or link", onDismiss = { showJoin = false }) { input ->
+        showJoin = false
+        val code = com.anik.notetaker.collab.CollabStore.parseCode(input)
+        when {
+            !com.anik.notetaker.collab.Supabase.configured -> Toast.makeText(context, "Live collaboration isn't set up in this build", Toast.LENGTH_LONG).show()
+            code == null -> Toast.makeText(context, "That doesn't look like a share code", Toast.LENGTH_LONG).show()
+            else -> scope.launch {
+                runCatching { com.anik.notetaker.collab.CollabSession.join(repo, code) }
+                    .onSuccess { onOpen(it, null) }
+                    .onFailure { Toast.makeText(context, "Couldn't join: ${it.message}", Toast.LENGTH_LONG).show() }
+            }
         }
     }
     if (showNewFolder) TextPromptDialog("New folder", "", onDismiss = { showNewFolder = false }) { name ->

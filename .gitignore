@@ -9,3 +9,10 @@ captures/
 !release/*.apk
 keystore.properties
 *.jks
+
+# wrangler files
+.wrangler
+.dev.vars*
+!.dev.vars.example
+.env*
+!.env.example

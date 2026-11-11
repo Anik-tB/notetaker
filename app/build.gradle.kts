@@ -99,6 +99,9 @@ dependencies {
     // Camera document scanner (edge detection, crop, enhance) for "Scan document".
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
 
+    // Live collaboration: Supabase REST + Realtime WebSocket (see collab/Supabase.kt).
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
     // AI study assistant (optional; uses your own Anthropic API key).
     implementation("com.anthropic:anthropic-java:3.7.0")
 }
