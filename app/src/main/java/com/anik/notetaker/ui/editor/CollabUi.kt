@@ -112,7 +112,7 @@ fun CollabDialog(
                 if (collab == null) {
                     Text("Anyone with the link can see and write in this notebook in real time: from a browser, or from this app with the code.",
                         style = MaterialTheme.typography.bodyMedium)
-                    Text("Images and PDF backgrounds stay on this device; ink and text are shared.",
+                    Text("Ink, text, images and PDF/scan pages are all shared. Handwriting search and AI stay on this device.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (starting) LinearProgressIndicator(Modifier.fillMaxWidth())
                 } else {

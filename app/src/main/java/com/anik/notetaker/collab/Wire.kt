@@ -3,6 +3,7 @@ package com.anik.notetaker.collab
 import androidx.ink.brush.InputToolType
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.StrokeInput
+import com.anik.notetaker.ink.ImageItem
 import com.anik.notetaker.ink.InkItem
 import com.anik.notetaker.ink.PageItem
 import com.anik.notetaker.ink.PenKind
@@ -15,13 +16,19 @@ import kotlin.math.roundToInt
  * JSON form of page items, shared with the web app (web/app.js: encodeItem/decodeItem).
  *  ink:  {"t":"ink","k":penKindOrdinal,"c":argb,"s":size,"p":[x,y,pressure,timeMs, ...]}
  *  text: {"t":"text","x","y","w","s":fontSize,"c":argb,"b":bold,"v":text}
- * Images aren't synced (their files stay on the device).
+ *  img:  {"t":"img","u":publicUrl,"x0","y0","x1","y1"}  (file uploaded to the nt-files bucket)
  */
 object Wire {
 
-    fun syncable(item: PageItem) = item is InkItem || item is TextItem
+    fun syncable(item: PageItem) = item is InkItem || item is TextItem || item is ImageItem
 
-    fun encode(item: PageItem): JSONObject? = when (item) {
+    /** [imageUrl] gives the uploaded URL of an image item (null = not uploaded yet → not encodable). */
+    fun encode(item: PageItem, imageUrl: (ImageItem) -> String? = { null }): JSONObject? = when (item) {
+        is ImageItem -> imageUrl(item)?.let { url ->
+            JSONObject().put("t", "img").put("u", url)
+                .put("x0", r1(item.rect.left)).put("y0", r1(item.rect.top))
+                .put("x1", r1(item.rect.right)).put("y1", r1(item.rect.bottom))
+        }
         is InkItem -> JSONObject().apply {
             put("t", "ink")
             put("k", item.kind.ordinal)
@@ -47,8 +54,14 @@ object Wire {
         else -> null
     }
 
-    fun decode(id: Long, data: JSONObject): PageItem? = runCatching {
+    /** [imageFile] maps an image URL to the already-downloaded local file name. */
+    fun decode(id: Long, data: JSONObject, imageFile: (String) -> String? = { null }): PageItem? = runCatching {
         when (data.optString("t")) {
+            "img" -> imageFile(data.optString("u"))?.let { name ->
+                val x0 = data.optDouble("x0").toFloat(); val y0 = data.optDouble("y0").toFloat()
+                val x1 = data.optDouble("x1").toFloat(); val y1 = data.optDouble("y1").toFloat()
+                ImageItem(id, name, android.graphics.RectF(minOf(x0, x1), minOf(y0, y1), maxOf(x0, x1), maxOf(y0, y1)))
+            }
             "ink" -> {
                 val p = data.getJSONArray("p")
                 val n = p.length() / 4

@@ -17,6 +17,11 @@ class CollabStore private constructor(private val file: File, val code: String) 
     val pageRows = HashMap<String, String>()
     /** item id → (page key, deleted) still to be sent */
     val outbox = LinkedHashMap<Long, Pair<String, Boolean>>()
+    /** Local source ("img:<file>", "bg:<file>", "pdf:<file>:<page>") → uploaded URL, and back. */
+    val files = HashMap<String, String>()
+    fun urlOf(source: String) = files[source]
+    fun sourceOf(url: String): String? = files.entries.firstOrNull { it.value == url }?.key
+
     /** Server timestamp of the last completed sync (null = never). */
     var since: String? = null
     /** All local content was uploaded once (first share). */
@@ -32,6 +37,7 @@ class CollabStore private constructor(private val file: File, val code: String) 
         o.put("uploaded", uploaded)
         o.put("pages", JSONObject().apply { pageKeys.forEach { (k, v) -> put(k.toString(), v) } })
         o.put("rows", JSONObject().apply { pageRows.forEach { (k, v) -> put(k, v) } })
+        o.put("files", JSONObject().apply { files.forEach { (k, v) -> put(k, v) } })
         o.put("outbox", JSONArray().apply {
             outbox.forEach { (id, v) -> put(JSONArray().put(id.toString()).put(v.first).put(v.second)) }
         })
@@ -62,6 +68,7 @@ class CollabStore private constructor(private val file: File, val code: String) 
                     uploaded = o.optBoolean("uploaded")
                     o.optJSONObject("pages")?.let { p -> p.keys().forEach { k -> pageKeys[k.toLong()] = p.getString(k) } }
                     o.optJSONObject("rows")?.let { r -> r.keys().forEach { k -> pageRows[k] = r.getString(k) } }
+                    o.optJSONObject("files")?.let { r -> r.keys().forEach { k -> files[k] = r.getString(k) } }
                     o.optJSONArray("outbox")?.let { a ->
                         for (i in 0 until a.length()) {
                             val e = a.getJSONArray(i)

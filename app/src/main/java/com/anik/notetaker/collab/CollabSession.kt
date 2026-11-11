@@ -14,6 +14,9 @@ import com.anik.notetaker.data.Page
 import com.anik.notetaker.data.Repository
 import com.anik.notetaker.ink.EditAction
 import com.anik.notetaker.ink.EditorSession
+import com.anik.notetaker.ink.ImageItem
+import android.graphics.Bitmap
+import kotlinx.coroutines.withContext
 import com.anik.notetaker.ink.NoteCanvasView
 import com.anik.notetaker.ink.PageItem
 import com.anik.notetaker.ink.PenKind
@@ -158,9 +161,10 @@ class CollabSession(
             _progress.value = "Uploading page ${i + 1} of ${pages.size}…"
             val key = store.keyOf(p.id) ?: return@forEachIndexed
             val items = (session.content(p.id)?.snapshot() ?: repo.loadContent(notebookId, p.id).snapshot()).filter(Wire::syncable)
+            items.filterIsInstance<ImageItem>().forEach { runCatching { ensureImageUrl(it) } }
             for (chunk in items.chunked(120)) {
                 val put = JSONArray()
-                chunk.forEach { item -> Wire.encode(item)?.let { put.put(JSONObject().put("id", item.id.toString()).put("page", key).put("data", it)) } }
+                chunk.forEach { item -> Wire.encode(item, imgUrl)?.let { put.put(JSONObject().put("id", item.id.toString()).put("page", key).put("data", it)) } }
                 Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", put).put("p_del", JSONArray()))
                 chunk.forEach { pushedIds[it.id] = true }
             }
@@ -175,6 +179,73 @@ class CollabSession(
     private fun rowOf(p: Page, pos: Int): JSONObject = JSONObject()
         .put("key", store.keyOf(p.id)).put("pos", pos).put("w", p.width.toDouble()).put("h", p.height.toDouble())
         .put("tpl", p.template).put("paper", p.paperColor).put("inf", p.infinite)
+        .put("bg", bgCached(p) ?: JSONObject.NULL)
+
+    // ---------------------------------------------------------------- files (images, page backgrounds)
+
+    private val imgUrl: (ImageItem) -> String? = { store.urlOf("img:${it.file}") }
+
+    private fun bgCached(p: Page): String? = when {
+        p.pdfFile != null -> store.urlOf("pdf:${p.pdfFile}:${p.pdfPage}")
+        p.imageFile != null -> store.urlOf("bg:${p.imageFile}")
+        else -> null
+    }
+
+    private suspend fun jpeg(bmp: Bitmap?): ByteArray? = withContext(Dispatchers.Default) {
+        bmp ?: return@withContext null
+        val out = java.io.ByteArrayOutputStream()
+        // PDF pages render with transparency: put them on white first.
+        val flat = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(flat).apply { drawColor(0xFFFFFFFF.toInt()); drawBitmap(bmp, 0f, 0f, null) }
+        flat.compress(Bitmap.CompressFormat.JPEG, 86, out)
+        out.toByteArray()
+    }
+
+    private suspend fun uploadJpeg(source: String, bytes: ByteArray?): String? {
+        bytes ?: return null
+        val url = Supabase.upload("${store.code}/${CollabStore.randomKey(16)}.jpg", bytes, "image/jpeg")
+        store.files[source] = url
+        store.save()
+        return url
+    }
+
+    /** Uploads an image item's file once; returns its public URL. */
+    private suspend fun ensureImageUrl(item: ImageItem): String? {
+        val src = "img:${item.file}"
+        store.urlOf(src)?.let { return it }
+        val f = repo.imageFile(notebookId, item.file)
+        if (!f.exists()) return null
+        val bmp = withContext(Dispatchers.IO) { EditorSession.decodeSampled(f, 2000) }
+        return uploadJpeg(src, jpeg(bmp))
+    }
+
+    /** Uploads a page's PDF/scan background once (as an image the web app can show). */
+    private suspend fun ensureBgUrl(p: Page): String? {
+        bgCached(p)?.let { return it }
+        return when {
+            p.pdfFile != null -> uploadJpeg("pdf:${p.pdfFile}:${p.pdfPage}",
+                jpeg(com.anik.notetaker.data.PdfSource.render(repo.pdfFile(notebookId, p.pdfFile), p.pdfPage, 1700)))
+            p.imageFile != null -> uploadJpeg("bg:${p.imageFile}",
+                jpeg(withContext(Dispatchers.IO) { EditorSession.decodeSampled(repo.imageFile(notebookId, p.imageFile), 2000) }))
+            else -> null
+        }
+    }
+
+    /** Downloads a shared image into this notebook's images folder (once); returns the local file name. */
+    private suspend fun localFileFor(url: String, prefix: String): String? {
+        store.files.entries.firstOrNull { it.value == url && (it.key.startsWith("img:") || it.key.startsWith("bg:")) }
+            ?.let { e ->
+                val name = e.key.substringAfter(':')
+                if (repo.imageFile(notebookId, name).exists()) return name
+            }
+        val bytes = runCatching { Supabase.download(url) }.getOrElse { Log.w("NoteTaker", "download $url", it); return null }
+        val ext = url.substringAfterLast('.', "jpg").takeIf { it.length <= 4 } ?: "jpg"
+        val name = "shared-" + CollabStore.randomKey(12) + "." + ext
+        withContext(Dispatchers.IO) { repo.imageFile(notebookId, name).writeBytes(bytes) }
+        store.files["$prefix:$name"] = url
+        store.save()
+        return name
+    }
 
     /** Room's page list changed (local edit or our own remote apply). */
     fun onLocalPages() {
@@ -188,6 +259,9 @@ class CollabSession(
         for (p in pages) if (store.keyOf(p.id) == null) store.pageKeys[p.id] = CollabStore.randomKey(10)
         val live = pages.mapTo(HashSet()) { it.id }
         store.pageKeys.keys.retainAll(live)
+        for (p in pages) if ((p.pdfFile != null || p.imageFile != null) && bgCached(p) == null) {
+            runCatching { ensureBgUrl(p) }.onFailure { Log.w("NoteTaker", "background upload", it) }
+        }
         val rows = pages.mapIndexed { i, p -> rowOf(p, i) }
         val changed = rows.filter { force || store.pageRows[it.getString("key")] != it.toString() }
         val keys = rows.mapTo(HashSet()) { it.getString("key") }
@@ -227,16 +301,20 @@ class CollabSession(
                 val tpl = r.optString("tpl", "BLANK")
                 val paper = r.optInt("paper", -1)
                 val inf = r.optBoolean("inf")
+                val bg = r.optString("bg").takeIf { it.startsWith("http") }
                 if (local == null) {
+                    val img = bg?.let { localFileFor(it, "bg") }
                     val id = dao.insertPage(Page(notebookId = notebookId, position = dao.pageCount(notebookId),
-                        template = tpl, paperColor = paper, width = w, height = h, infinite = inf))
+                        template = tpl, paperColor = paper, width = w, height = h, infinite = inf && img == null, imageFile = img))
                     store.pageKeys[id] = key
                     structural = true
                 } else {
                     val p = dao.page(local) ?: continue
                     val nh = max(p.height, h)
-                    if (p.template != tpl || p.paperColor != paper || p.width != w || p.height != nh || p.infinite != inf) {
-                        dao.updatePage(p.copy(template = tpl, paperColor = paper, width = w, height = nh, infinite = inf))
+                    // A background added elsewhere (e.g. PDF imported in the browser); our own PDF pages stay as they are.
+                    val img = if (bg != null && p.pdfFile == null && bgCached(p) != bg) localFileFor(bg, "bg") ?: p.imageFile else p.imageFile
+                    if (p.template != tpl || p.paperColor != paper || p.width != w || p.height != nh || p.infinite != inf || p.imageFile != img) {
+                        dao.updatePage(p.copy(template = tpl, paperColor = paper, width = w, height = nh, infinite = inf && img == null, imageFile = img))
                     }
                 }
             }
@@ -273,15 +351,24 @@ class CollabSession(
             val existing = session.content(pageId)?.items?.mapTo(HashSet()) { it.id }
             val remove = HashSet<Long>()
             val put = ArrayList<PageItem>()
+            val files = HashMap<String, String>()
+            for (r in list) {
+                val d = r.optJSONObject("data") ?: continue
+                if (d.optString("t") == "img" && !r.optBoolean("del")) {
+                    val url = d.optString("u")
+                    if (url.startsWith("http") && url !in files) localFileFor(url, "img")?.let { files[url] = it }
+                }
+            }
             for (r in list) {
                 val id = r.optString("id").toLongOrNull() ?: continue
                 if (store.outbox.containsKey(id)) continue // our newer change wins
                 if (r.optBoolean("del")) { remove += id; continue }
                 if (pushedIds.containsKey(id) && existing?.contains(id) == true) continue // our own echo
                 val data = r.optJSONObject("data") ?: continue
-                Wire.decode(id, data)?.let { put += it }
+                Wire.decode(id, data) { files[it] }?.let { put += it }
                 liveDone(id)
             }
+            withContext(Dispatchers.IO) { put.filterIsInstance<ImageItem>().forEach { repo.loadImageBitmap(notebookId, it) } }
             session.applyRemote(pageId, remove, put)
         }
     }
@@ -300,11 +387,16 @@ class CollabSession(
 
         // Broadcast right away; the database write follows in the background.
         val putArr = JSONArray()
-        put.forEach { item -> Wire.encode(item)?.let { putArr.put(JSONObject().put("id", item.id.toString()).put("data", it)) } }
+        var unsent = false
+        put.forEach { item ->
+            val data = Wire.encode(item, imgUrl)
+            if (data == null) unsent = true // new image: goes out after its upload
+            else putArr.put(JSONObject().put("id", item.id.toString()).put("data", data))
+        }
         val msg = JSONObject().put("u", me.id).put("pg", key).put("put", putArr)
             .put("del", JSONArray(del.map { it.id.toString() }))
         val text = msg.toString()
-        val hint = text.length > MAX_BROADCAST
+        val hint = text.length > MAX_BROADCAST || unsent
         if (!hint) channel.send("ops", msg)
         scheduleFlush(hint)
     }
@@ -342,7 +434,8 @@ class CollabSession(
             val del = JSONArray()
             for ((id, v) in entries) {
                 val item = items[id]
-                val data = if (!v.second && item != null) Wire.encode(item) else null
+                if (!v.second && item is ImageItem) ensureImageUrl(item)
+                val data = if (!v.second && item != null) Wire.encode(item, imgUrl) ?: continue else null
                 if (data != null) {
                     put.put(JSONObject().put("id", id.toString()).put("page", key).put("data", data))
                     pushedIds[id] = true

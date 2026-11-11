@@ -35,6 +35,28 @@ object Supabase {
 
     val legacyJwt get() = CollabConfig.SUPABASE_KEY.startsWith("eyJ")
 
+    const val BUCKET = "nt-files"
+
+    /** Uploads a file to the public nt-files bucket; returns its public URL. */
+    suspend fun upload(path: String, bytes: ByteArray, contentType: String): String = withContext(Dispatchers.IO) {
+        val base = CollabConfig.SUPABASE_URL.trimEnd('/')
+        val b = Request.Builder().url("$base/storage/v1/object/$BUCKET/$path")
+            .header("apikey", CollabConfig.SUPABASE_KEY).header("x-upsert", "false")
+        if (legacyJwt) b.header("Authorization", "Bearer ${CollabConfig.SUPABASE_KEY}")
+        val req = b.post(bytes.toRequestBody(contentType.toMediaType())).build()
+        http.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("upload: HTTP ${r.code} ${r.body?.string()}")
+        }
+        "$base/storage/v1/object/public/$BUCKET/$path"
+    }
+
+    suspend fun download(url: String): ByteArray = withContext(Dispatchers.IO) {
+        http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("download: HTTP ${r.code}")
+            r.body!!.bytes()
+        }
+    }
+
     /** Calls a database function; returns its JSON result as text ("null" when it returned nothing). */
     suspend fun rpc(fn: String, args: JSONObject): String = withContext(Dispatchers.IO) {
         val b = Request.Builder()
