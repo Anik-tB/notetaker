@@ -220,7 +220,7 @@
     $("home").classList.remove("hidden"); $("editor").classList.add("hidden");
     const user = auth.user, guest = store.get("nt.guest", false);
     const invite = parseCode(location.hash.slice(1));
-    $("account").innerHTML = "";
+    renderAccount(user, guest);
     if (!user && !guest) {
       $("signin").classList.remove("hidden"); $("library").classList.add("hidden");
       if (invite) { $("signin-title").textContent = "You're invited to a shared notebook"; $("signin-text").textContent = "Sign in with Google to open it and write together, live."; }
@@ -228,47 +228,131 @@
       return;
     }
     $("signin").classList.add("hidden"); $("library").classList.remove("hidden");
-    const acc = $("account");
-    if (user) {
-      acc.innerHTML = `${user.avatar ? `<img src="${esc(user.avatar)}" alt="" referrerpolicy="no-referrer">` : ""}<span class="name">${esc(user.name)}</span><button class="link" id="signout">Sign out</button>`;
-    } else {
-      acc.innerHTML = `<span class="muted">Guest · ${esc(me.name)}</span><button class="link" id="signout">Sign in with Google</button>`;
-    }
-    $("signout").onclick = () => user ? auth.signOut() : (store.del("nt.guest"), showHome());
+    const h = new Date().getHours(), first = (me.name || "").split(" ")[0];
+    $("greet").textContent = `${h < 5 ? "Working late" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"}${first && first !== "Guest" ? ", " + first : ""}`;
     $("join-error").textContent = err || "";
+    renderQuickStarts();
     await loadLibrary();
   }
 
+  function renderAccount(user, guest) {
+    const acc = $("account");
+    if (!user && !guest) { acc.innerHTML = ""; return; }
+    const face = user && user.avatar ? `<img src="${esc(user.avatar)}" alt="" referrerpolicy="no-referrer">`
+      : `<span class="ini" style="background:${css(me.color)}">${esc((me.name || "?").charAt(0).toUpperCase())}</span>`;
+    acc.innerHTML = `<button class="acct-btn" id="acct-btn">${face}<span class="name">${esc(user ? user.name : me.name + " (guest)")}</span>
+      <svg class="i" viewBox="0 0 24 24" style="width:16px;height:16px;color:var(--muted)"><path d="M6 9l6 6 6-6"/></svg></button>
+      <div id="acct-menu" class="popover acct-menu hidden">
+        <div class="who"><b>${esc(user ? user.name : me.name)}</b><small>${esc(user ? user.email || "" : "Notebooks are remembered in this browser only")}</small></div>
+        ${user ? `<button id="signout"><svg class="i" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4M10 17l-5-5 5-5M5 12h12"/></svg>Sign out</button>`
+          : `<button id="signout">${'<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg>'}Sign in with Google</button>`}
+      </div>`;
+    $("acct-btn").onclick = e => { e.stopPropagation(); $("acct-menu").classList.toggle("hidden"); };
+    $("signout").onclick = () => user ? auth.signOut() : (store.del("nt.guest"), showHome());
+  }
+  document.addEventListener("click", e => { const m = $("acct-menu"); if (m && !e.target.closest("#account")) m.classList.add("hidden"); });
+
+  // little previews for the quick-start cards
+  const ART = {
+    blank: `<svg viewBox="0 0 160 78"><rect x="52" y="8" width="56" height="62" rx="4" fill="#fff" stroke="#d6dae1"/>${[22, 30, 38, 46, 54].map(y => `<line x1="58" x2="102" y1="${y}" y2="${y}" stroke="#c7d2fe"/>`).join("")}</svg>`,
+    canvas: `<svg viewBox="0 0 160 78">${Array.from({ length: 50 }, (_, i) => `<circle cx="${10 + (i % 10) * 16}" cy="${10 + Math.floor(i / 10) * 15}" r="1.3" fill="#b8c0cc"/>`).join("")}<path d="M30 52c18-26 34 10 52-12s30 4 46-14" stroke="#3b6cff" stroke-width="3" fill="none" stroke-linecap="round"/></svg>`,
+    kanban: `<svg viewBox="0 0 160 78">${[18, 64, 110].map((x, i) => `<rect x="${x}" y="8" width="38" height="62" rx="4" fill="#fff" stroke="#d6dae1"/><rect x="${x + 5}" y="16" width="28" height="14" rx="2" fill="${["#FFF176", "#B3E5FC", "#C5E1A5"][i]}"/>${i < 2 ? `<rect x="${x + 5}" y="34" width="28" height="14" rx="2" fill="${["#FFF176", "#B3E5FC"][i]}"/>` : ""}`).join("")}</svg>`,
+    mindmap: `<svg viewBox="0 0 160 78"><g stroke="#8a93a3" stroke-width="1.5">${[[30, 16], [130, 16], [24, 60], [136, 60]].map(([x, y]) => `<line x1="80" y1="39" x2="${x}" y2="${y}"/>`).join("")}</g><rect x="62" y="28" width="36" height="22" rx="3" fill="#B3E5FC"/>${[[30, 16, "#FFF176"], [130, 16, "#F8BBD0"], [24, 60, "#C5E1A5"], [136, 60, "#FFCC80"]].map(([x, y, c]) => `<rect x="${x - 12}" y="${y - 8}" width="24" height="16" rx="2" fill="${c}"/>`).join("")}</svg>`,
+    brainstorm: `<svg viewBox="0 0 160 78">${[0, 1, 2, 3, 4, 5, 6, 7].map(i => `<rect x="${22 + (i % 4) * 30}" y="${10 + Math.floor(i / 4) * 32}" width="24" height="24" rx="2" fill="${["#FFF176", "#FFCC80", "#F8BBD0", "#C5E1A5", "#B3E5FC"][i % 5]}" transform="rotate(${(i % 3 - 1) * 4} ${34 + (i % 4) * 30} ${22 + Math.floor(i / 4) * 32})"/>`).join("")}</svg>`,
+    retro: `<svg viewBox="0 0 160 78">${[18, 64, 110].map((x, i) => `<rect x="${x}" y="8" width="38" height="62" rx="4" fill="#fff" stroke="#d6dae1"/><text x="${x + 19}" y="22" font-size="11" text-anchor="middle">${["😊", "🤔", "🚀"][i]}</text><rect x="${x + 7}" y="30" width="24" height="18" rx="2" fill="${["#C5E1A5", "#F8BBD0", "#B3E5FC"][i]}"/>`).join("")}</svg>`,
+    flow: `<svg viewBox="0 0 160 78"><g stroke="#8a93a3" stroke-width="1.5"><line x1="80" y1="22" x2="80" y2="32"/><line x1="72" y1="50" x2="46" y2="60"/><line x1="88" y1="50" x2="114" y2="60"/></g><rect x="64" y="6" width="32" height="16" rx="8" fill="#C5E1A5"/><rect x="62" y="32" width="36" height="18" rx="2" fill="#FFF176"/><rect x="30" y="58" width="32" height="14" rx="2" fill="#C5E1A5"/><rect x="98" y="58" width="32" height="14" rx="2" fill="#F8BBD0"/></svg>`,
+  };
+  const QUICK = [
+    { art: "blank", name: "Blank notebook", sub: "Lined A4 pages", make: { tpl: "LINED", w: 1240, h: 1754, inf: false } },
+    { art: "canvas", name: "Infinite canvas", sub: "Grows as you go", make: { tpl: "DOTS", w: 1240, h: 1754, inf: true } },
+    { art: "kanban", name: "Kanban board", sub: "To do · Doing · Done", make: { tpl: "DOTS", w: 1240, h: 1754, inf: true }, tplb: "Kanban board" },
+    { art: "mindmap", name: "Mind map", sub: "Ideas around a topic", make: { tpl: "DOTS", w: 1240, h: 1754, inf: true }, tplb: "Mind map" },
+    { art: "brainstorm", name: "Brainstorm", sub: "Sticky notes grid", make: { tpl: "DOTS", w: 1240, h: 1754, inf: true }, tplb: "Brainstorm" },
+    { art: "retro", name: "Retrospective", sub: "Team look-back", make: { tpl: "DOTS", w: 1240, h: 1754, inf: true }, tplb: "Retrospective" },
+    { art: "flow", name: "Flowchart", sub: "Steps and decisions", make: { tpl: "DOTS", w: 1240, h: 1754, inf: true }, tplb: "Flowchart" },
+  ];
+  function renderQuickStarts() {
+    const box = $("quick"); box.innerHTML = "";
+    for (const q of QUICK) {
+      const b = document.createElement("button"); b.className = "qs";
+      b.innerHTML = `<div class="art">${ART[q.art]}</div><div class="lbl">${esc(q.name)}<small>${esc(q.sub)}</small></div>`;
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const c = await createBoard(q.tplb || "", q.make);
+          if (q.tplb) store.set("nt.pendingTpl", q.tplb);
+          openBoard(c);
+        } catch (e) { toast(e.message); b.disabled = false; }
+      };
+      box.appendChild(b);
+    }
+  }
+  /** Creates a shared notebook with one page; returns its code. */
+  async function createBoard(title, { tpl, paper = PAPERS[0], w, h, inf }) {
+    const c = randomKey(12);
+    await rpc("nt_create_board", { p_code: c, p_title: title || "Notes · " + new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" }) });
+    await rpc("nt_pages", { p_code: c, p_put: [{ key: randomKey(10), pos: 0, w, h, tpl, paper, inf }], p_del: [] });
+    return c;
+  }
+
+  let boardsCache = [], nbSort = store.get("nt.sort", "recent");
   async function loadLibrary() {
-    const list = $("nb-list"); list.innerHTML = `<p class="muted">Loading…</p>`;
-    let boards = [];
+    const list = $("nb-list");
+    list.innerHTML = `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
     try {
-      if (auth.user) boards = await rpc("nt_my_boards") || [];
-      else boards = store.get("nt.recent", []);
+      boardsCache = auth.user ? (await rpc("nt_my_boards") || []) : store.get("nt.recent", []);
     } catch (e) { list.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
+    renderBoards();
+  }
+  function renderBoards() {
+    const list = $("nb-list"), q = ($("nb-search").value || "").trim().toLowerCase();
+    let boards = boardsCache.filter(b => !q || (b.title || "").toLowerCase().includes(q));
+    if (nbSort === "name") boards = boards.slice().sort((a, b) => (a.title || "").localeCompare(b.title || ""));
+    document.querySelectorAll("#nb-sort button").forEach(x => x.classList.toggle("on", x.dataset.sort === nbSort));
     list.innerHTML = "";
-    $("nb-empty").classList.toggle("hidden", boards.length > 0);
+    $("nb-empty").classList.toggle("hidden", boardsCache.length > 0);
+    if (!boards.length && boardsCache.length) list.innerHTML = `<p class="muted">No notebooks match “${esc(q)}”.</p>`;
     for (const b of boards) {
-      const el = document.createElement("div"); el.className = "nb";
-      const col = css(hashColor(b.code));
-      const faces = (b.people || []).slice(0, 5).map(p => p.avatar
+      const el = document.createElement("div"); el.className = "nb"; el.tabIndex = 0;
+      const c1 = hashColor(b.code), c2 = hashColor(b.code + "x");
+      const people = b.people || [];
+      const faces = people.slice(0, 4).map(p => p.avatar
         ? `<img src="${esc(p.avatar)}" alt="" title="${esc(p.name || "")}" referrerpolicy="no-referrer">`
         : `<span style="background:${css(hashColor(p.name || "?"))}" title="${esc(p.name || "")}">${esc((p.name || "?").charAt(0).toUpperCase())}</span>`).join("");
-      el.innerHTML = `<div class="cover" style="background:${col}"></div><div class="t">${esc(b.title || "Untitled")}</div>
-        <div class="meta">${b.pages != null ? b.pages + (b.pages === 1 ? " page · " : " pages · ") : ""}${esc(ago(b.updated || b.opened || Date.now()))}</div>
-        <div class="faces">${faces}</div><button class="more" title="Options">⋯</button>`;
+      el.innerHTML = `<div class="cover" style="background:linear-gradient(135deg, ${css(c1)}, ${css(c2)})"><div class="glyph">${esc((b.title || "U").trim().charAt(0).toUpperCase())}</div></div>
+        <button class="more" title="Options" aria-label="Options"><svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
+        <div class="body"><div class="t">${esc(b.title || "Untitled")}</div>
+          <div class="meta">${b.pages != null ? b.pages + (b.pages === 1 ? " page · " : " pages · ") : ""}edited ${esc(ago(b.updated || b.opened || Date.now()))}</div>
+          <div class="foot"><div class="faces">${faces}</div>${people.length ? `<span class="shared"><svg class="i" viewBox="0 0 24 24" style="width:14px;height:14px"><circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0114 0M16 11a3 3 0 100-6M22 20a6 6 0 00-5-5.9"/></svg>Shared with ${people.length}</span>` : ""}</div></div>`;
       el.onclick = e => { if (e.target.closest(".more")) return; openBoard(b.code); };
-      el.querySelector(".more").onclick = () => boardMenu(b);
+      el.onkeydown = e => { if (e.key === "Enter") openBoard(b.code); };
+      el.querySelector(".more").onclick = e => { e.stopPropagation(); boardMenu(b); };
       list.appendChild(el);
     }
   }
+  $("nb-search").addEventListener("input", renderBoards);
+  document.querySelectorAll("#nb-sort button").forEach(x => x.onclick = () => { nbSort = x.dataset.sort; store.set("nt.sort", nbSort); renderBoards(); });
+  $("join-btn").onclick = () => {
+    const close = modal(`<h3>Join a notebook</h3><p>Paste the invite link or type the code your friend sent you.</p>
+      <input id="join-code" placeholder="Code or link" autocomplete="off" spellcheck="false"><p id="join-err" class="error"></p>
+      <div class="row end"><button class="link" data-a="close">Cancel</button><button class="primary" data-a="join">Join</button></div>`, a => {
+      if (a === "close") close();
+      if (a === "join") go();
+    });
+    const go = () => { const c = parseCode($("join-code").value); if (!c) { $("join-err").textContent = "That doesn't look like a notebook code or link."; return; } close(); openBoard(c); };
+    const inp = $("join-code"); inp.focus(); inp.onkeydown = e => { if (e.key === "Enter") go(); };
+  };
 
   function boardMenu(b) {
     modal(`<h3>${esc(b.title || "Untitled")}</h3>
-      <button class="secondary" data-a="copy">Copy invite link</button>
-      <button class="secondary" data-a="rename">Rename</button>
-      <button class="secondary" data-a="leave">Remove from my list</button>
+      <div class="results" style="margin:0">
+        <button data-a="open"><b>Open</b><small>Continue writing</small></button>
+        <button data-a="copy"><b>Copy invite link</b><small>Anyone with the link can join and edit</small></button>
+        <button data-a="rename"><b>Rename</b></button>
+        <button data-a="leave"><b style="color:var(--danger)">Remove from my list</b><small>The notebook stays for everyone else</small></button>
+      </div>
       <div class="row end"><button class="link" data-a="close">Close</button></div>`, async (a, close) => {
+      if (a === "open") { close(); openBoard(b.code); }
       if (a === "copy") { await copyText(linkFor(b.code)); toast("Invite link copied"); close(); }
       if (a === "rename") { close(); const t = await prompt2("Rename notebook", b.title); if (t) { await rpc("nt_rename_board", { p_code: b.code, p_title: t }); loadLibrary(); } }
       if (a === "leave") {
@@ -298,9 +382,8 @@
       if (a === "create") {
         target.disabled = true;
         try {
-          const c = randomKey(12), s = SIZES[size];
-          await rpc("nt_create_board", { p_code: c, p_title: keepTitle.trim() || "Notes · " + new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" }) });
-          await rpc("nt_pages", { p_code: c, p_put: [{ key: randomKey(10), pos: 0, w: s[1], h: s[2], tpl, paper, inf: s[3] }], p_del: [] });
+          const s = SIZES[size];
+          const c = await createBoard(keepTitle.trim(), { tpl, paper, w: s[1], h: s[2], inf: s[3] });
           close(); openBoard(c);
         } catch (e) { toast(e.message); target.disabled = false; }
         return;
@@ -2442,7 +2525,7 @@
     const left = clamp(c.x - w / 2, 40, Math.max(40, page.w - w - 40)), top = clamp(c.y - h / 2, 40 + 44 * k, Math.max(40, page.h - h - 40));
     const scaled = list.map(d => { const nd = transformData(d, k, x0, y0, left - x0, top - y0); return nd.t === "sticky" ? Object.assign(nd, { s: Math.round(nd.w / 6) }) : nd; });
     pasteItemsAt(s, scaled, 0, 0);
-    if (!page.inf) zoomToBox(page.key, left - 40, top - 80, w + 80, h + 120);
+    zoomToBox(page.key, left - 40, top - 80, w + 80, h + 120);
   }
 
   // ================================================================== MENU ACTIONS
@@ -2692,6 +2775,8 @@
     channel = new Channel("nt-" + code, onBroadcast, ok => { setStatus(ok ? "live" : "offline"); if (ok) { sync(); lastSent = 0; } });
     channel.connect();
     await sync();
+    const pendingTpl = store.get("nt.pendingTpl", null);
+    if (pendingTpl && TEMPLATES_BOARD[pendingTpl]) { store.del("nt.pendingTpl"); setTimeout(() => { insertTemplate(TEMPLATES_BOARD[pendingTpl]()); setTool("pen"); }, 350); }
     setInterval(tick, TICK_MS);
     setInterval(() => auth.refresh(), 60000);
     window.addEventListener("beforeunload", () => channel && channel.send("bye", { u: me.id }));
@@ -2708,12 +2793,6 @@
     if (c) start(); else showHome();
   };
   $("new-nb").onclick = newNotebookDialog;
-  $("join-form").onsubmit = e => {
-    e.preventDefault();
-    const c = parseCode($("join-code").value);
-    if (!c) { $("join-error").textContent = "That doesn't look like a notebook code or link."; return; }
-    openBoard(c);
-  };
 
   async function start() {
     if (!API || !KEY) { showHome("This site isn't connected to Supabase yet (web/config.js)."); return; }

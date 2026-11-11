@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#f2f3f5">
 <title>NoteTaker Live</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f6bff'/%3E%3Cpath d='M9 22l3-1 10-10-2-2-10 10z' fill='white'/%3E%3C/svg%3E">
 </head>
@@ -12,29 +14,51 @@
 
 <!-- ============================================================ home -->
 <main id="home" class="hidden">
-  <header class="home-head">
-    <div class="brand"><span class="logo"></span>NoteTaker Live</div>
+  <header class="topbar">
+    <div class="brand"><span class="logo"><svg viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18z"/></svg></span>NoteTaker Live</div>
+    <div class="spacer"></div>
     <div id="account"></div>
   </header>
-  <section id="signin" class="card hidden">
-    <h1 id="signin-title">Write together, live</h1>
-    <p id="signin-text">Sign in to see your shared notebooks on any computer.</p>
-    <button id="google" class="google"><svg viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>Continue with Google</button>
-    <button id="guest" class="link">Continue without an account</button>
-    <p id="signin-error" class="error"></p>
+
+  <section id="signin" class="signin hidden">
+    <div>
+      <h1 id="signin-title">Think together,<br>write together.</h1>
+      <p class="lead" id="signin-text">A live whiteboard for your notes. Write with your pen, add sticky notes and see your friends' cursors as they work — in real time.</p>
+      <ul class="feat">
+        <li><span class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18z"/></svg></span><div><b>Live ink & cursors</b><br><span class="muted">Every stroke shows up instantly for everyone.</span></div></li>
+        <li><span class="ic"><svg class="i" viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M14 19v-5h6"/></svg></span><div><b>Sticky notes, connectors, frames</b><br><span class="muted">Brainstorm, map ideas and present them.</span></div></li>
+        <li><span class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 18h2"/></svg></span><div><b>Works with the pad app</b><br><span class="muted">Same notebooks on your tablet and in the browser.</span></div></li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Get started</h3>
+      <p>Sign in to keep your notebooks on every device.</p>
+      <button id="google" class="google"><svg viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>Continue with Google</button>
+      <button id="guest" class="link">Continue without an account</button>
+      <p id="signin-error" class="error"></p>
+    </div>
   </section>
-  <section id="library" class="hidden">
-    <div class="home-actions">
-      <button id="new-nb" class="primary big">＋ New notebook</button>
-      <form id="join-form" class="join">
-        <input id="join-code" placeholder="Join with a code or link" autocomplete="off" spellcheck="false">
-        <button class="secondary">Join</button>
-      </form>
+
+  <section id="library" class="wrap hidden">
+    <div class="hero">
+      <div><h1 id="greet">Welcome back</h1><p>Pick up where you left off, or start something new.</p></div>
+      <div class="hero-actions">
+        <button id="join-btn" class="btn secondary lg"><svg class="i" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5M15 12H3"/></svg>Join with code</button>
+        <button id="new-nb" class="btn primary lg"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New notebook</button>
+      </div>
     </div>
     <p id="join-error" class="error"></p>
-    <h2>My notebooks</h2>
+
+    <div class="section-title"><h2>Start from a template</h2></div>
+    <div id="quick" class="quick"></div>
+
+    <div class="section-title">
+      <h2>Your notebooks</h2><div class="spacer"></div>
+      <div class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="nb-search" placeholder="Search notebooks"></div>
+      <div class="seg" id="nb-sort"><button data-sort="recent" class="on">Recent</button><button data-sort="name">A–Z</button></div>
+    </div>
     <div id="nb-list" class="grid"></div>
-    <p id="nb-empty" class="muted hidden">No notebooks yet. Create one and send the link to a friend, or open the pad's ⋮ → Collaborate live.</p>
+    <div id="nb-empty" class="empty hidden"><b>No notebooks yet</b>Create one, or join a friend's with their code. Notebooks shared from the pad appear here too.</div>
   </section>
 </main>
 
@@ -133,7 +157,7 @@
   </div>
 
   <div id="ctx" class="popover ctx hidden"></div>
-  <div id="more" class="popover more hidden"></div>
+  <div id="more" class="popover more-pop hidden"></div>
   <div id="thread" class="popover thread hidden"></div>
   <button id="timer-pill" class="pill timer hidden" title="Timer"></button>
   <div id="vote-banner" class="pill banner hidden"><span></span><button id="vote-end" class="primary small">End voting</button></div>
