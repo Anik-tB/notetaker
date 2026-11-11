@@ -774,6 +774,7 @@
   function updatePageLabel() {
     const s = currentSlot();
     $("page-label").textContent = s ? `${slots.indexOf(s) + 1} / ${slots.length}` : "–";
+    $("zoom-label").textContent = Math.round(zoom / fitZoom * 100) + "%";
   }
   let anim = null;
   function scrollTo(targetY, targetX) {
@@ -1389,7 +1390,12 @@
     if (t !== "lasso" && sel) clearSelection();
     tool = t;
     document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("active", b.dataset.tool === t));
-    $("pen-kinds").classList.add("hidden"); $("shape-kinds").classList.add("hidden");
+    // the settings bar shows only what this tool uses
+    const props = { pen: "pk", highlighter: "", shape: "sk", text: "", sticky: "", connector: "" }[t];
+    $("props").classList.toggle("hidden", props === undefined);
+    $("pen-kinds").classList.toggle("hidden", props !== "pk");
+    $("shape-kinds").classList.toggle("hidden", props !== "sk");
+    document.querySelector("#props .k-sep").classList.toggle("hidden", !props);
     canvas.style.cursor = { hand: "grab", text: "text", eraser: "none", lasso: "default", sticky: "copy", comment: "copy", emoji: "copy" }[t] || "crosshair";
     $("more").classList.add("hidden");
     buildPalette(); render();
@@ -2140,9 +2146,13 @@
     if (mod && k === "d" && sel) { e.preventDefault(); duplicateSelection(); return; }
     if (mod && k === "a") { e.preventDefault(); selectAllOnPage(); return; }
     if (mod && k === "f") { e.preventDefault(); searchDialog(); return; }
+    if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); zoomAround(W / 2, H / 2, 1.2); moved(); return; }
+    if (mod && e.key === "-") { e.preventDefault(); zoomAround(W / 2, H / 2, 1 / 1.2); moved(); return; }
+    if (mod && e.key === "0") { e.preventDefault(); zoomFactor = 1; updateFit(); moved(); return; }
     if (mod) return;
     if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); deleteSelection(); return; }
     if (e.key === "Escape") { stopPresent(); closeThread(); clearSelection(); closeContext(); $("more").classList.add("hidden"); $("menu").classList.add("hidden"); return; }
+    if (e.key === "?") { shortcutsDialog(); return; }
     if (e.key === " ") { spaceDown = true; canvas.style.cursor = "grab"; e.preventDefault(); return; }
     const map = { p: "pen", h: "highlighter", e: "eraser", t: "text", l: "lasso", s: "shape", n: "sticky", c: "connector", f: "frame", m: "comment" };
     if (presenting && (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === " ")) { e.preventDefault(); present(presenting.i + 1); return; }
@@ -2687,20 +2697,17 @@
   // ---------------------------------------------------------------- wiring
 
   document.querySelectorAll("[data-tool]").forEach(b => b.addEventListener("click", () => {
-    if (b.dataset.tool === "pen" && tool === "pen") { $("pen-kinds").classList.toggle("hidden"); return; }
-    if (b.dataset.tool === "shape" && tool === "shape") { $("shape-kinds").classList.toggle("hidden"); return; }
     setTool(b.dataset.tool);
-    if (b.dataset.tool === "shape" && !store.get("nt.shapeSeen", false)) { $("shape-kinds").classList.remove("hidden"); store.set("nt.shapeSeen", true); }
   }));
   const markKinds = () => {
     document.querySelectorAll("#pen-kinds button").forEach(x => x.classList.toggle("active", Number(x.dataset.kind) === penKind));
     document.querySelectorAll("#shape-kinds button").forEach(x => x.classList.toggle("active", x.dataset.shape === shapeKind));
   };
   document.querySelectorAll("#pen-kinds button").forEach(b => b.addEventListener("click", () => {
-    penKind = Number(b.dataset.kind); store.set("nt.penKind", penKind); markKinds(); $("pen-kinds").classList.add("hidden");
+    penKind = Number(b.dataset.kind); store.set("nt.penKind", penKind); markKinds();
   }));
   document.querySelectorAll("#shape-kinds button").forEach(b => b.addEventListener("click", () => {
-    shapeKind = b.dataset.shape; store.set("nt.shape", shapeKind); markKinds(); $("shape-kinds").classList.add("hidden");
+    shapeKind = b.dataset.shape; store.set("nt.shape", shapeKind); markKinds();
   }));
   markKinds();
   document.querySelectorAll("[data-sel]").forEach(b => b.addEventListener("click", () => {
@@ -2725,20 +2732,45 @@
   $("present-prev").onclick = () => presenting && present(presenting.i - 1);
   $("present-next").onclick = () => presenting && present(presenting.i + 1);
   $("present-stop").onclick = stopPresent;
-  $("paste-btn").onclick = () => paste();
   $("zoom-in").onclick = () => { zoomAround(W / 2, H / 2, 1.25); moved(); };
   $("zoom-out").onclick = () => { zoomAround(W / 2, H / 2, 0.8); moved(); };
-  $("page-label").onclick = () => { zoomFactor = 1; updateFit(); moved(); };
+  $("zoom-label").onclick = () => { zoomFactor = 1; updateFit(); moved(); };
+  $("page-label").onclick = async () => {
+    if (slots.length < 2) { toast("This notebook has one page — add more from the ⋮ menu", 2200); return; }
+    const v = await prompt2("Go to page", "", `1 – ${slots.length}`);
+    const n = parseInt(v, 10);
+    if (n >= 1 && n <= slots.length) { stopFollow(); scrollTo(slots[n - 1].top * zoom - 12); }
+  };
   $("img-btn").onclick = () => $("file-image").click();
   $("file-image").onchange = e => { const f = e.target.files[0]; e.target.value = ""; insertImageFile(f); };
   $("file-pdf").onchange = e => { const f = e.target.files[0]; e.target.value = ""; importPdf(f); };
   $("back").onclick = () => { channel && channel.send("bye", { u: me.id }); location.hash = ""; location.reload(); };
   $("title").onclick = renameBoard;
-  $("share").onclick = async () => {
+  $("share").onclick = () => {
     const link = linkFor(code);
-    if (navigator.share && matchMedia("(pointer: coarse)").matches) { try { await navigator.share({ title, text: "Write with me live", url: link }); return; } catch { } }
-    await copyText(link); toast("Invite link copied — send it to your friend");
+    const people = [...peers.values()].map(p => `<div class="p">${avatarEl(p.n, p.c, p.a, "", "").outerHTML}<span>${esc(p.n)}</span><small>here now</small></div>`).join("");
+    const close = modal(`<h3>Share “${esc(title)}”</h3>
+      <p>Anyone with this link can open the notebook and edit it with you, live — in a browser or in the pad app.</p>
+      <div class="share-link"><input id="share-url" readonly value="${esc(link)}"><button class="primary" data-a="copy">Copy link</button></div>
+      <div class="row"><span class="muted">Code</span><b style="font-family:ui-monospace,monospace;letter-spacing:.06em">${esc(code.match(/.{1,4}/g).join(" "))}</b>
+        ${navigator.share ? `<span class="spacer" style="flex:1"></span><button class="secondary" data-a="native">Share via…</button>` : ""}</div>
+      <label>In this notebook</label>
+      <div class="people-list"><div class="p">${avatarEl(me.name, me.color, me.avatar, "", "").outerHTML}<span>${esc(me.name)} (you)</span></div>${people}</div>
+      <div class="row end"><button class="link" data-a="close">Done</button></div>`, async (a, c) => {
+      if (a === "copy") { await copyText(link); toast("Link copied — send it to your friend", 2200); }
+      if (a === "native") { try { await navigator.share({ title, text: "Write with me live", url: link }); } catch { } }
+      if (a === "close") c();
+    });
+    void close;
+    const inp = $("share-url"); inp.onfocus = () => inp.select();
   };
+  function shortcutsDialog() {
+    const rows = [["Select / move", "L"], ["Pan", "Space + drag"], ["Pen", "P"], ["Highlighter", "H"], ["Eraser", "E"], ["Sticky note", "N"], ["Text", "T"], ["Shapes", "S"],
+      ["Connector", "C"], ["Frame", "F"], ["Comment", "M"], ["Undo / Redo", "Ctrl Z / Ctrl Y"], ["Copy / Cut / Paste", "Ctrl C / X / V"], ["Duplicate", "Ctrl D"],
+      ["Select all on page", "Ctrl A"], ["Delete selection", "Del"], ["Search", "Ctrl F"], ["Zoom", "Ctrl + scroll"], ["Scroll sideways", "Shift + scroll"], ["Next / previous frame (presenting)", "→ / ←"]];
+    modal(`<h3>Keyboard shortcuts</h3><div class="shortcuts">${rows.map(([a, k]) => `<span>${esc(a)}</span><span>${k.split(" / ").map(x => `<kbd>${esc(x)}</kbd>`).join(" ")}</span>`).join("")}</div>
+      <div class="row end"><button class="primary" data-a="close">Got it</button></div>`, (a, c) => { if (a === "close") c(); });
+  }
   $("menu-btn").onclick = e => { e.stopPropagation(); $("menu").classList.toggle("hidden"); };
   document.addEventListener("click", e => { if (!e.target.closest("#menu") && !e.target.closest("#menu-btn")) $("menu").classList.add("hidden"); });
   $("menu").addEventListener("click", e => {
@@ -2748,7 +2780,7 @@
       "add-page": addPage, "page-style": pageStyleDialog, "delete-page": deletePage,
       image: () => $("file-image").click(), "import-pdf": () => $("file-pdf").click(),
       pdf: exportPdf, png: exportPng, search: searchDialog, rename: renameBoard,
-      paste: () => paste(), "select-all": selectAllOnPage,
+      paste: () => paste(), "select-all": selectAllOnPage, shortcuts: shortcutsDialog,
     })[a.dataset.act]();
   });
   window.addEventListener("resize", () => { if (code) resize(); });
@@ -2772,9 +2804,11 @@
     outbox = new Map(store.get("nt.outbox." + code, []));
     setStatus("connecting");
     resize(); setTool("pen"); updateUndo();
+    $("loading").classList.remove("hidden");
     channel = new Channel("nt-" + code, onBroadcast, ok => { setStatus(ok ? "live" : "offline"); if (ok) { sync(); lastSent = 0; } });
     channel.connect();
     await sync();
+    $("loading").classList.add("hidden");
     const pendingTpl = store.get("nt.pendingTpl", null);
     if (pendingTpl && TEMPLATES_BOARD[pendingTpl]) { store.del("nt.pendingTpl"); setTimeout(() => { insertTemplate(TEMPLATES_BOARD[pendingTpl]()); setTool("pen"); }, 350); }
     setInterval(tick, TICK_MS);
