@@ -463,8 +463,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2F6BFF.toInt() }
     private val handleInner = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 1.8f * density; color = 0xFF2F6BFF.toInt()
-        pathEffect = DashPathEffect(floatArrayOf(6f * density, 6f * density), 0f)
+        style = Paint.Style.STROKE; strokeWidth = 1.2f * density; color = 0xFF2F6BFF.toInt()
     }
     private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0x99000000.toInt()
@@ -711,15 +710,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun drawOverlays(canvas: Canvas) {
-        // lasso path
-        val ls = lassoSlot
-        if (mode == Mode.LASSO && ls != null) {
-            canvas.save()
-            canvas.concat(pageToScreen(ls, m1))
-            lassoPaint.strokeWidth = 1.8f * density / zoom
-            lassoPaint.pathEffect = DashPathEffect(floatArrayOf(6f * density / zoom, 6f * density / zoom), 0f)
-            canvas.drawPath(lassoPath, lassoPaint)
-            canvas.restore()
+        // selection box being dragged out over empty paper
+        if (mode == Mode.LASSO && lassoSlot != null && marqueeActive) {
+            val l = min(downX, marqueeX); val t = min(downY, marqueeY)
+            val r = max(downX, marqueeX); val b = max(downY, marqueeY)
+            canvas.drawRect(l, t, r, b, selFill)
+            canvas.drawRect(l, t, r, b, lassoPaint)
         }
         // selection frame
         selectionScreenRect()?.let { r ->
@@ -921,7 +917,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             // The floating bar hides while dragging and comes back at the new position.
             if (hypot(downX - r.right, downY - r.bottom) < hr) { listener?.onSelection(null); startSelScale(r); return }
             val inside = RectF(r).apply { inset(-12f * density, -12f * density) }
-            if (inside.contains(downX, downY)) { listener?.onSelection(null); mode = Mode.SEL_MOVE; return }
+            if (inside.contains(downX, downY)) {
+                selDragging = false
+                selTapSelects = !readOnly && (force ?: effectiveTool(e, idx)) == Tool.LASSO
+                mode = Mode.SEL_MOVE
+                return
+            }
             clearSelection()
         }
 
@@ -933,7 +934,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         when (tool) {
             Tool.PEN, Tool.HIGHLIGHTER, Tool.SHAPE -> startInk(e, idx, tool)
             Tool.ERASER -> startErase(e, idx)
-            Tool.LASSO -> startLasso(e, idx)
+            Tool.LASSO -> startSelect(e, idx)
             Tool.TEXT -> mode = Mode.TAP
             Tool.LASER -> startLaser(e, idx)
             Tool.HAND -> { mode = Mode.PEN_PAN; panLastX = downX; panLastY = downY }
@@ -1003,8 +1004,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             Mode.ERASE -> eraseMove(e, idx)
             Mode.LASSO -> lassoMove(e, idx)
             Mode.SEL_MOVE -> {
-                selMatrix.setTranslate((e.getX(idx) - downX) / zoom, (e.getY(idx) - downY) / zoom)
-                surface.invalidate()
+                if (!selDragging && hypot(e.getX(idx) - downX, e.getY(idx) - downY) > touchSlop) {
+                    selDragging = true
+                    // The floating bar hides while dragging and comes back at the new position.
+                    listener?.onSelection(null)
+                }
+                if (selDragging) {
+                    selMatrix.setTranslate((e.getX(idx) - downX) / zoom, (e.getY(idx) - downY) / zoom)
+                    surface.invalidate()
+                }
             }
             Mode.SEL_SCALE -> selScaleMove(e.getX(idx), e.getY(idx))
             Mode.LASER -> laserMove(e, idx)
@@ -1023,8 +1031,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         when (mode) {
             Mode.INK -> inkUp(e, cancelled)
             Mode.ERASE -> eraseUp()
-            Mode.LASSO -> if (cancelled) { lassoSlot = null; surface.invalidate() } else lassoUp()
-            Mode.SEL_MOVE, Mode.SEL_SCALE -> { commitSelectionTransform(); notifySelection() }
+            Mode.LASSO -> if (cancelled) { lassoSlot = null; marqueeActive = false; surface.invalidate() } else marqueeUp()
+            Mode.SEL_MOVE -> {
+                if (!cancelled && !selDragging && selTapSelects) tapInsideSelection(downX, downY)
+                commitSelectionTransform(); notifySelection()
+            }
+            Mode.SEL_SCALE -> { commitSelectionTransform(); notifySelection() }
             Mode.TAP -> if (!cancelled && hypot(e.getX(idx) - downX, e.getY(idx) - downY) < touchSlop * 1.5f) textTap(downX, downY)
             Mode.LASER -> laserUp()
             else -> Unit
@@ -1275,74 +1287,79 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var selection: Selection? = null
     private val selMatrix = Matrix()
     private var lassoSlot: Slot? = null
-    private val lassoPath = Path()
-    private val lassoPoints = ArrayList<PointF>()
+    private var marqueeX = 0f
+    private var marqueeY = 0f
+    private var marqueeActive = false
+    /** The selection is only moved once the pointer really travels, so a tap never nudges it. */
+    private var selDragging = false
+    private var selTapSelects = false
     private var scaleAnchorX = 0f
     private var scaleAnchorY = 0f
     private var scaleStartDist = 1f
     private var panLastX = 0f
     private var panLastY = 0f
 
-    private fun startLasso(e: MotionEvent, idx: Int) {
-        val slot = slotAt(e.getX(idx), e.getY(idx)) ?: run { mode = Mode.IGNORE; return }
+    /**
+     * Select tool, as on a whiteboard: press an object to select it (and keep dragging to move it
+     * straight away); press empty paper and drag to pull out a box that selects what it touches.
+     */
+    private fun startSelect(e: MotionEvent, idx: Int) {
+        val slot = slotAt(downX, downY) ?: run { mode = Mode.IGNORE; return }
+        val content = session?.content(slot.page.id) ?: run { mode = Mode.IGNORE; return }
+        val hit = hitTest(content, toPage(slot, downX, downY))
+        if (hit != null) {
+            select(slot.page.id, listOf(hit))
+            selDragging = false
+            selTapSelects = false
+            mode = Mode.SEL_MOVE
+            return
+        }
         lassoSlot = slot
-        val p = toPage(slot, e.getX(idx), e.getY(idx))
-        lassoPath.reset(); lassoPath.moveTo(p.x, p.y)
-        lassoPoints.clear(); lassoPoints += p
+        marqueeX = downX; marqueeY = downY
+        marqueeActive = false
         mode = Mode.LASSO
     }
 
     private fun lassoMove(e: MotionEvent, idx: Int) {
-        val slot = lassoSlot ?: return
-        for (h in 0 until e.historySize) addLasso(toPage(slot, e.getHistoricalX(idx, h), e.getHistoricalY(idx, h)))
-        addLasso(toPage(slot, e.getX(idx), e.getY(idx)))
-        surface.invalidate()
+        if (lassoSlot == null) return
+        marqueeX = e.getX(idx); marqueeY = e.getY(idx)
+        if (!marqueeActive && hypot(marqueeX - downX, marqueeY - downY) > touchSlop) marqueeActive = true
+        if (marqueeActive) surface.invalidate()
     }
 
-    private fun addLasso(p: PointF) {
-        lassoPath.lineTo(p.x, p.y)
-        lassoPoints += p
-    }
-
-    private fun lassoUp() {
+    private fun marqueeUp() {
         val slot = lassoSlot ?: return
         lassoSlot = null
+        val wasActive = marqueeActive
+        marqueeActive = false
+        surface.invalidate()
+        if (!wasActive) return // a tap on empty paper: the old selection is already cleared
         val content = session?.content(slot.page.id) ?: return
-        if (lassoPoints.size < 3) {
-            // A tap with the lasso: select the topmost item under the pen.
-            val p = lassoPoints.firstOrNull() ?: return
-            val hit = content.items.lastOrNull { RectF(it.bounds).apply { inset(-8f, -8f) }.contains(p.x, p.y) }
-            if (hit != null) select(slot.page.id, listOf(hit))
-            return
-        }
-        lassoPath.close()
-        val bounds = RectF()
-        lassoPath.computeBounds(bounds, true)
-        val region = Region()
-        region.setPath(lassoPath, Region(bounds.left.toInt() - 2, bounds.top.toInt() - 2, bounds.right.toInt() + 2, bounds.bottom.toInt() + 2))
+        val a = toPage(slot, downX, downY)
+        val ax = a.x; val ay = a.y
+        val b = toPage(slot, marqueeX, marqueeY)
+        val box = RectF(min(ax, b.x), min(ay, b.y), max(ax, b.x), max(ay, b.y))
+        if (box.width() < 1f || box.height() < 1f) return
+        val shape = androidx.ink.geometry.ImmutableBox.fromCenterAndDimensions(ImmutableVec(box.centerX(), box.centerY()), box.width(), box.height())
         val picked = content.items.filter { item ->
-            if (!RectF.intersects(item.bounds, bounds)) return@filter false
+            if (!RectF.intersects(item.bounds, box)) return@filter false
             when (item) {
-                is InkItem -> {
-                    val inputs = item.stroke.inputs
-                    val step = max(1, inputs.size / 40)
-                    val input = StrokeInput()
-                    var inside = 0
-                    var total = 0
-                    var i = 0
-                    while (i < inputs.size) {
-                        inputs.populate(i, input)
-                        total++
-                        if (region.contains(input.x.toInt(), input.y.toInt())) inside++
-                        i += step
-                    }
-                    inside >= total * 0.6f
-                }
-                else -> item.bounds.let { region.contains(it.centerX().toInt(), it.centerY().toInt()) }
+                // Ink by its real shape, so a box next to a diagonal line doesn't grab it.
+                is InkItem -> box.contains(item.bounds) || shape.intersects(item.stroke.shape, AffineTransform.IDENTITY)
+                else -> true
             }
         }
         if (picked.isNotEmpty()) select(slot.page.id, picked)
-        surface.invalidate()
+    }
+
+    /** A tap (no drag) inside the selection frame: pick the object under it if it is a different one. */
+    private fun tapInsideSelection(x: Float, y: Float) {
+        val sel = selection ?: return
+        val slot = slotAt(x, y) ?: return
+        val content = session?.content(slot.page.id) ?: return
+        val hit = hitTest(content, toPage(slot, x, y)) ?: return
+        if (sel.items.size == 1 && sel.items[0].id == hit.id) return
+        select(slot.page.id, listOf(hit))
     }
 
     private fun select(pageId: Long, items: List<PageItem>) {
@@ -1717,7 +1734,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     return
                 }
                 lastTapTime = time; lastTapX = x; lastTapY = y
-                if (selection != null) clearSelection()
+                if (tools.tool == Tool.LASSO && !readOnly) {
+                    // Select tool: a finger tap picks the object under it, or clears on empty paper.
+                    val slot = slotAt(x, y)
+                    val hit = slot?.let { sl -> session?.content(sl.page.id)?.let { hitTest(it, toPage(sl, x, y)) } }
+                    if (slot != null && hit != null) select(slot.page.id, listOf(hit)) else clearSelection()
+                } else if (selection != null) clearSelection()
                 else if (tools.tool == Tool.TEXT && !readOnly) textTap(x, y)
             }
             2 -> if (tools.tapGestures) listener?.onUndoGesture()

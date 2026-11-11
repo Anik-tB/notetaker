@@ -173,7 +173,7 @@ Check that presses arrive: `adb logcat -s NoteTaker`, then press the button. You
 | Undo / redo | Buttons, or 2-finger tap / 3-finger tap, or Ctrl+Z / Ctrl+Y |
 | Zoom, go to page | Tap the page counter at the bottom; pinch to zoom; double-tap to toggle zoom |
 | Perfect shapes | Hold the pen still at the end of a stroke, or use the Shapes tool |
-| Select & move | Lasso tool; drag inside to move, corner dot to resize |
+| Select & move | Select tool: tap an object, or drag a box over several; drag to move, corner dot to resize |
 | Infinite page | New notebook → page size **Infinite**, or ⋮ → Page template & paper → Infinite page |
 | Laser pointer | ⋮ → Laser pointer |
 | Keyboard | Ctrl+Z/Y, Ctrl+Shift+Z, Ctrl+C/X/V/D, Delete, Esc, PgUp/PgDn |
@@ -190,7 +190,7 @@ Check that presses arrive: `adb logcat -s NoteTaker`, then press the button. You
 | Pen button | Click to toggle eraser (or lasso/highlighter), hold for temporary use |
 | Palm rejection | Pen writes, fingers scroll and pinch-zoom; touches near a hovering pen are ignored |
 | Shapes | Line, arrow, circle, ellipse, rectangle, triangle, polygon |
-| Lasso | Select, move, resize, recolour, cut/copy/paste (across notebooks), duplicate, delete, convert handwriting to text |
+| Select tool | Select, move, resize, recolour, cut/copy/paste (across notebooks), duplicate, delete, convert handwriting to text |
 | Text & images | Text boxes (size, colour, bold), insert photos, move/resize them |
 | Pages | Continuous scrolling, infinite pages, 10 templates, 7 paper colours, page panel with thumbnails |
 | PDF | Import & annotate PDFs, insert PDF pages, "Open with" PDFs from other apps, PDF text is searchable |

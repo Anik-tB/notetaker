@@ -87,7 +87,7 @@ private val toolDefs: List<ToolDef>
         ToolDef(Tool.PEN, Icons.Default.Edit, "Pen"),
         ToolDef(Tool.HIGHLIGHTER, Icons.Default.Highlight, "Highlighter"),
         ToolDef(Tool.ERASER, EraserIcon, "Eraser"),
-        ToolDef(Tool.LASSO, Icons.Default.HighlightAlt, "Lasso select"),
+        ToolDef(Tool.LASSO, Icons.Default.HighlightAlt, "Select"),
         ToolDef(Tool.SHAPE, Icons.Default.Category, "Shapes"),
         ToolDef(Tool.TEXT, Icons.Default.TextFields, "Text"),
     )
@@ -265,7 +265,7 @@ private fun ToolOptions(
             }
         }
         Tool.LASSO -> {
-            Hint("Circle items to select. Drag inside to move, drag the corner dot to resize. A tap selects one item.")
+            Hint("Tap an object to select it, or drag it to move it. Drag on empty paper to box-select several. Drag the corner dot to resize.")
             if (canPaste) TextButton(onClick = onPaste) { Icon(Icons.Default.ContentPaste, null); Spacer(Modifier.width(6.dp)); Text("Paste") }
         }
         Tool.TEXT -> Hint("Tap a page to type. Tap existing text to edit it.")

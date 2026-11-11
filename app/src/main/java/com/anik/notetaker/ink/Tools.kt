@@ -6,7 +6,7 @@ enum class EraserMode(val label: String) { STROKE("Whole stroke"), PARTIAL("Prec
 
 /** What the Focus Pen's side button does while held. */
 enum class PenButtonAction(val label: String) {
-    ERASER("Eraser"), LASSO("Lasso select"), HIGHLIGHTER("Highlighter"), NONE("Nothing")
+    ERASER("Eraser"), LASSO("Select"), HIGHLIGHTER("Highlighter"), NONE("Nothing")
 }
 
 data class ToolState(
