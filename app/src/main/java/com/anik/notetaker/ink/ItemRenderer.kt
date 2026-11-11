@@ -24,7 +24,9 @@ class ItemRenderer {
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val scratch = Matrix()
-    private val layouts = HashMap<Long, StaticLayout>()
+    /** A laid-out text box, with what it was laid out from (an edited box keeps its id). */
+    private class CachedLayout(val text: String, val size: Float, val width: Int, val color: Int, val bold: Boolean, val layout: StaticLayout)
+    private val layouts = HashMap<Long, CachedLayout>()
 
     /**
      * Z-order: images, then highlighters, then ink, then typed text. Highlighters sit under ink,
@@ -191,18 +193,24 @@ class ItemRenderer {
 
     fun layoutFor(item: TextItem, darkPaper: Boolean = false): StaticLayout {
         val key = item.id * 2 + if (darkPaper) 1 else 0
-        layouts[key]?.let { return it }
+        val w = item.width.toInt().coerceAtLeast(20)
+        layouts[key]?.let { c ->
+            if (c.text == item.text && c.size == item.fontSize && c.width == w && c.color == item.color && c.bold == item.bold) {
+                item.measuredHeight = c.layout.height.toFloat()
+                return c.layout
+            }
+        }
         textPaint.textSize = item.fontSize
         // Black text on dark paper would vanish: flip pure black to white there.
         textPaint.color = if (darkPaper && item.color == 0xFF000000.toInt()) 0xFFFFFFFF.toInt() else item.color
         textPaint.typeface = if (item.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        val l = StaticLayout.Builder.obtain(item.text, 0, item.text.length, textPaint, item.width.toInt().coerceAtLeast(20))
+        val l = StaticLayout.Builder.obtain(item.text, 0, item.text.length, textPaint, w)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setLineSpacing(0f, 1.15f)
             .build()
         item.measuredHeight = l.height.toFloat()
         if (layouts.size > 400) layouts.clear()
-        layouts[key] = l
+        layouts[key] = CachedLayout(item.text, item.fontSize, w, item.color, item.bold, l)
         return l
     }
 

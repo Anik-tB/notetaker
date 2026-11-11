@@ -268,7 +268,7 @@ private fun ToolOptions(
             Hint("Tap an object to select it, or drag it to move it. Drag on empty paper to box-select several. Drag the corner dot to resize.")
             if (canPaste) TextButton(onClick = onPaste) { Icon(Icons.Default.ContentPaste, null); Spacer(Modifier.width(6.dp)); Text("Paste") }
         }
-        Tool.TEXT -> Hint("Tap a page to type. Tap existing text to edit it.")
+        Tool.TEXT -> Hint("Tap the page and type right there. Tap existing text to edit it. Tap anywhere else when you\u0027re done.")
         else -> Unit
     }
 }

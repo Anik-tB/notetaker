@@ -65,7 +65,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     interface Listener {
         fun onCurrentPage(index: Int) {}
         fun onSelection(info: SelectionInfo?) {}
-        fun onTextRequest(page: Page, x: Float, y: Float, existing: TextItem?) {}
+        /** A text box is being typed into on the page (null = finished): show/hide the format bar. */
+        fun onTextEditing(state: TextEditState?) {}
         fun onZoom(percent: Int) {}
         fun onUndoGesture() {}
         fun onRedoGesture() {}
@@ -143,6 +144,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         set(value) {
             val old = field
             field = value
+            if (old.tool != value.tool) finishTextEdit()
             if (old.tool != value.tool && value.tool != Tool.LASSO) clearSelection()
             surface.invalidate()
         }
@@ -252,6 +254,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     /** Call when the editor closes. */
     fun release() {
+        finishTextEdit()
         scope.cancel()
         nodes.values.forEach { it.discard() }
         nodes.clear()
@@ -295,6 +298,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         camY = if (oldh > 0) anchorDocY * zoom - h / 3f else 0f
         clamp()
         surface.invalidate()
+        // The keyboard opened or closed: keep the text being typed in view.
+        if (textEdit != null) post { keepTextEditorVisible() }
     }
 
     private fun updateFit() {
@@ -579,6 +584,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 }
             }
             drawOverlays(canvas)
+            positionTextEditor()
             if (deferred) postInvalidateOnAnimation()
             if (frame % 60 == 0L) releaseOffscreenTiles()
         }
@@ -688,8 +694,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val sel = selection
             val selIds = if (sel != null && sel.pageId == page.id) sel.items.mapTo(HashSet()) { it.id } else null
             val hidden = remoteHidden[page.id]
+            val editing = textEdit?.existing?.id // drawn by the on-page editor while it is being typed in
             val items = content.items.filter { item ->
-                (selIds == null || item.id !in selIds) && (hidden == null || item.id !in hidden) && (skip == null || item.id !in skip) &&
+                (selIds == null || item.id !in selIds) && (hidden == null || item.id !in hidden) && (skip == null || item.id !in skip) && item.id != editing &&
                     ((item is DataItem && item.kind == "conn") || item.bounds.let { it.bottom >= top - 4f && it.top <= bottom + 4f })
             }
             m2.setScale(scale, scale)
@@ -760,7 +767,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var cursorY = -1f
     private var showingEraserCursor = false
 
-    override fun onInterceptTouchEvent(ev: MotionEvent) = true
+    /** Everything is handled here, except touches on the text box being typed in (caret, selection). */
+    private var touchInEditor = false
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val ed = textEditor
+            touchInEditor = textEdit != null && ed != null &&
+                ev.x >= ed.x && ev.x <= ed.x + ed.width && ev.y >= ed.y && ev.y <= ed.y + ed.height
+        }
+        return !touchInEditor
+    }
 
     private fun isPen(e: MotionEvent, idx: Int): Boolean {
         val t = e.getToolType(idx)
@@ -812,6 +828,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 scroller.forceFinished(true)
+                if (textEdit != null) {
+                    // Touching the page while typing: keep the text and stop there.
+                    finishTextEdit()
+                    mode = Mode.IGNORE
+                    return true
+                }
                 if (isPen(e, idx)) {
                     lastStylusTime = e.eventTime
                     beginPen(e, idx, finger = false)
@@ -1358,7 +1380,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val slot = slotAt(x, y) ?: return
         val content = session?.content(slot.page.id) ?: return
         val hit = hitTest(content, toPage(slot, x, y)) ?: return
-        if (sel.items.size == 1 && sel.items[0].id == hit.id) return
+        if (sel.items.size == 1 && sel.items[0].id == hit.id) {
+            // A second tap on the selected text or sticky note opens it for typing.
+            when (hit) {
+                is TextItem -> beginTextEdit(slot.page.id, hit.x, hit.y, hit)
+                is StickyItem -> { clearSelection(); listener?.onStickyEdit(slot.page.id, hit) }
+                else -> Unit
+            }
+            return
+        }
         select(slot.page.id, listOf(hit))
     }
 
@@ -1519,19 +1549,170 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             listener?.onStickyEdit(slot.page.id, it); return
         }
         val hit = content.items.lastOrNull { it is TextItem && it.bounds.contains(p.x, p.y) } as? TextItem
-        listener?.onTextRequest(slot.page, p.x.coerceIn(0f, slot.page.width - 40f), p.y.coerceIn(0f, slot.page.height - 20f), hit)
+        beginTextEdit(slot.page.id, p.x.coerceIn(0f, max(0f, slot.page.width - 80f)), p.y.coerceIn(0f, max(0f, slot.page.height - 40f)), hit)
     }
 
-    fun putText(page: Page, x: Float, y: Float, existing: TextItem?, text: String, size: Float, color: Int, bold: Boolean) {
-        val s = session ?: return
-        if (existing != null) {
-            if (text.isBlank()) { s.apply(EditAction(page.id, listOf(existing), emptyList())); return }
-            val updated = TextItem(existing.id, existing.x, existing.y, existing.width, text, size, color, bold)
-            s.apply(EditAction(page.id, listOf(existing), listOf(updated)))
-        } else if (text.isNotBlank()) {
-            val w = (page.width - x - 40f).coerceAtLeast(200f)
-            s.apply(EditAction(page.id, emptyList(), listOf(TextItem(newItemId(), x, y, w, text, size, color, bold))))
+    // ---- typing straight on the page
+
+    /** What the format bar shows for the text box being typed in. */
+    data class TextEditState(val size: Float, val bold: Boolean, val color: Int, val existing: Boolean)
+
+    private class TextEdit(val pageId: Long, val x: Float, val y: Float, val existing: TextItem?, var size: Float, var bold: Boolean, var color: Int)
+
+    private var textEdit: TextEdit? = null
+    private var textEditor: android.widget.EditText? = null
+    private var editorZoom = 0f
+    private val editorPad = (6f * density).toInt()
+    private var lastTextSize = 28f
+    private var lastTextColor = 0xFF111111.toInt()
+    private val fitPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
+
+    val isEditingText get() = textEdit != null
+
+    private fun imm() = context.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+
+    private fun beginTextEdit(pageId: Long, x: Float, y: Float, existing: TextItem?) {
+        finishTextEdit()
+        clearSelection()
+        val te = TextEdit(
+            pageId, existing?.x ?: x, existing?.y ?: y, existing,
+            existing?.fontSize ?: lastTextSize, existing?.bold ?: false, existing?.color ?: lastTextColor,
+        )
+        textEdit = te
+        val ed = textEditor ?: android.widget.EditText(context).also { v ->
+            v.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0x0F2F6BFF)
+                setStroke((1.5f * density).toInt().coerceAtLeast(1), 0xFF2F6BFF.toInt())
+                cornerRadius = 4f * density
+            }
+            v.setPadding(editorPad, editorPad, editorPad, editorPad)
+            v.gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            v.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            v.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+            v.setHorizontallyScrolling(false)
+            v.setLineSpacing(0f, 1.15f)
+            v.hint = "Type here"
+            v.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { post { keepTextEditorVisible() } }
+            })
+            textEditor = v
+            addView(v, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
+        ed.setText(existing?.text ?: "")
+        ed.setSelection(ed.text.length)
+        ed.visibility = View.VISIBLE
+        existing?.let { invalidateBands(pageId, it.bounds) }
+        editorZoom = 0f
+        styleTextEditor()
+        positionTextEditor()
+        ed.requestFocus()
+        ed.post { imm().showSoftInput(ed, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
+        postDelayed({ keepTextEditorVisible() }, 350)
+        listener?.onTextEditing(TextEditState(te.size, te.bold, te.color, existing != null))
+        surface.invalidate()
+    }
+
+    /** Size, weight and colour of the editor, matching how the text will look on the page. */
+    private fun styleTextEditor() {
+        val te = textEdit ?: return
+        val ed = textEditor ?: return
+        val page = slotById(te.pageId)?.page ?: return
+        val dark = PaperColors.isDark(page.paperColor)
+        ed.setTextColor(if (dark && te.color == 0xFF000000.toInt()) 0xFFFFFFFF.toInt() else te.color)
+        ed.setHintTextColor(if (dark) 0x80FFFFFF.toInt() else 0x66000000)
+        ed.typeface = if (te.bold) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        ed.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, te.size * zoom)
+        ed.minWidth = (te.size * zoom * 3f).toInt() + editorPad * 2
+        ed.maxWidth = (textMaxWidth(page, te.x) * zoom).toInt() + editorPad * 2
+        editorZoom = zoom
+    }
+
+    /** Keeps the editor glued to its spot on the page while the view scrolls or zooms. */
+    private fun positionTextEditor() {
+        val te = textEdit ?: return
+        val ed = textEditor ?: return
+        val slot = slotById(te.pageId) ?: run { finishTextEdit(); return }
+        if (abs(editorZoom - zoom) > 0.0005f) styleTextEditor()
+        ed.translationX = (slot.left + te.x) * zoom - camX - editorPad
+        ed.translationY = (slot.top + te.y) * zoom - camY - editorPad
+    }
+
+    /** Scrolls so the text being typed isn't under the keyboard or the format bar. */
+    private fun keepTextEditorVisible() {
+        val te = textEdit ?: return
+        val ed = textEditor ?: return
+        val slot = slotById(te.pageId) ?: return
+        if (height <= 0) return
+        val top = (slot.top + te.y) * zoom - camY
+        val bottom = top + max(ed.height.toFloat(), te.size * zoom * 1.4f)
+        val limit = height - 120f * density // room for the format bar
+        val before = camY
+        if (bottom > limit) camY += min(bottom - limit, max(0f, top - 24f * density))
+        else if (top < 16f * density) camY -= 16f * density - top
+        clamp()
+        if (camY != before) { surface.invalidate(); reportPage() }
+    }
+
+    private fun textMaxWidth(page: Page, x: Float) = (page.width - x - 40f).coerceAtLeast(200f)
+
+    /** Width that hugs the text (so its frame and tap area match what you see), wrapping at [maxW]. */
+    private fun fitTextWidth(text: String, size: Float, bold: Boolean, maxW: Float): Float {
+        fitPaint.textSize = size
+        fitPaint.typeface = if (bold) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        val l = android.text.StaticLayout.Builder.obtain(text, 0, text.length, fitPaint, maxW.toInt().coerceAtLeast(20))
+            .setLineSpacing(0f, 1.15f).build()
+        var w = 0f
+        for (i in 0 until l.lineCount) w = max(w, l.getLineWidth(i))
+        return min(maxW, ceil(w) + 2f)
+    }
+
+    /** Format bar: change the size, weight or colour of the text being typed. */
+    fun setTextEditStyle(size: Float? = null, bold: Boolean? = null, color: Int? = null) {
+        val te = textEdit ?: return
+        size?.let { te.size = it.coerceIn(8f, 400f) }
+        bold?.let { te.bold = it }
+        color?.let { te.color = it }
+        styleTextEditor()
+        listener?.onTextEditing(TextEditState(te.size, te.bold, te.color, te.existing != null))
+        post { keepTextEditorVisible() }
+    }
+
+    /** Ends typing and puts the text on the page ([delete] or empty text removes the box). */
+    fun finishTextEdit(delete: Boolean = false) {
+        val te = textEdit ?: return
+        val ed = textEditor
+        textEdit = null
+        val text = if (delete) "" else (ed?.text?.toString() ?: "").trimEnd()
+        ed?.let {
+            imm().hideSoftInputFromWindow(it.windowToken, 0)
+            it.clearFocus()
+            it.visibility = View.GONE
+        }
+        val ex = te.existing
+        val page = slotById(te.pageId)?.page
+        val s = session
+        if (page != null && s != null) {
+            if (text.isBlank()) {
+                if (ex != null) s.apply(EditAction(page.id, listOf(ex), emptyList()))
+            } else {
+                val w = fitTextWidth(text, te.size, te.bold, textMaxWidth(page, te.x))
+                if (ex == null) {
+                    s.apply(EditAction(page.id, emptyList(), listOf(TextItem(newItemId(), te.x, te.y, w, text, te.size, te.color, te.bold))))
+                } else if (ex.text != text || ex.fontSize != te.size || ex.color != te.color || ex.bold != te.bold || ex.width != w) {
+                    s.apply(EditAction(page.id, listOf(ex), listOf(TextItem(ex.id, ex.x, ex.y, w, text, te.size, te.color, te.bold))))
+                }
+            }
+            // The box was hidden from the page while it was being typed in.
+            ex?.let { invalidateBands(page.id, RectF(it.bounds).apply { bottom += page.height }) }
+        }
+        lastTextSize = te.size
+        lastTextColor = te.color
+        listener?.onTextEditing(null)
+        requestFocus()
+        surface.invalidate()
     }
 
     /** Adds a text box near the top-left of what's visible on the current page, selected. */

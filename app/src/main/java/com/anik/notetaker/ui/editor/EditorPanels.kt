@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.anik.notetaker.ai.StudyAssistant
 import com.anik.notetaker.data.Page
 import com.anik.notetaker.data.Template
@@ -213,40 +215,42 @@ fun PageStyleDialog(page: Page, onDismiss: () -> Unit, onApply: (Template, Int, 
 
 // ---------------------------------------------------------------------------- text
 
-data class TextRequest(val page: Page, val x: Float, val y: Float, val existing: TextItem?)
+private val TEXT_SIZES = floatArrayOf(14f, 18f, 22f, 28f, 36f, 48f, 64f, 80f, 96f, 128f, 160f)
 
-@OptIn(ExperimentalLayoutApi::class)
+/** Floating bar shown while a text box is being typed in on the page. */
 @Composable
-fun TextEditDialog(req: TextRequest, lastColor: Int, onDismiss: () -> Unit, onDone: (String, Float, Int, Boolean) -> Unit) {
-    var text by remember { mutableStateOf(req.existing?.text ?: "") }
-    var size by remember { mutableFloatStateOf(req.existing?.fontSize ?: 28f) }
-    var color by remember { mutableIntStateOf(req.existing?.color ?: lastColor) }
-    var bold by remember { mutableStateOf(req.existing?.bold ?: false) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (req.existing != null) "Edit text" else "Add text") },
-        text = {
-            Column {
-                OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp), label = { Text("Text") })
-                Spacer(Modifier.height(10.dp))
-                Text("Size ${size.toInt()}", style = MaterialTheme.typography.labelMedium)
-                Slider(size, { size = it }, valueRange = 12f..120f)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(bold, { bold = it }); Text("Bold")
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DEFAULT_PALETTE.forEach { c -> ColorDot(c, c == color, 26.dp) { color = c } }
-                }
+fun TextFormatBar(
+    state: com.anik.notetaker.ink.NoteCanvasView.TextEditState,
+    onSize: (Float) -> Unit, onBold: (Boolean) -> Unit, onColor: (Int) -> Unit,
+    onDelete: () -> Unit, onDone: () -> Unit,
+) {
+    Surface(shape = RoundedCornerShape(18.dp), tonalElevation = 4.dp, shadowElevation = 4.dp) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { onSize(TEXT_SIZES.lastOrNull { it < state.size - 0.5f } ?: TEXT_SIZES.first()) }) {
+                Text("A", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
-        },
-        confirmButton = { TextButton(onClick = { onDone(text, size, color, bold) }) { Text("Done") } },
-        dismissButton = {
-            Row {
-                if (req.existing != null) TextButton(onClick = { onDone("", size, color, bold) }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+            Text("${state.size.toInt()}", style = MaterialTheme.typography.labelLarge, modifier = Modifier.width(30.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            IconButton(onClick = { onSize(TEXT_SIZES.firstOrNull { it > state.size + 0.5f } ?: TEXT_SIZES.last()) }) {
+                Text("A", fontSize = 21.sp, fontWeight = FontWeight.Medium)
             }
-        },
-    )
+            Box(
+                Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
+                    .background(if (state.bold) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                    .clickable { onBold(!state.bold) },
+                contentAlignment = Alignment.Center,
+            ) { Text("B", fontSize = 18.sp, fontWeight = FontWeight.Black) }
+            Spacer(Modifier.width(8.dp))
+            Row(
+                Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DEFAULT_PALETTE.forEach { c -> ColorDot(c, c == state.color, 26.dp) { onColor(c) } }
+            }
+            Spacer(Modifier.width(4.dp))
+            if (state.existing) TextButton(onClick = onDelete) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            Button(onClick = onDone, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)) { Text("Done") }
+        }
+    }
 }
 
 @Composable

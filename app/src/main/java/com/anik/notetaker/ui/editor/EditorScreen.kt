@@ -128,8 +128,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var pageIndex by remember { mutableIntStateOf(0) }
     var zoom by remember { mutableIntStateOf(100) }
     var selection by remember { mutableStateOf<NoteCanvasView.SelectionInfo?>(null) }
-    var textReq by remember { mutableStateOf<TextRequest?>(null) }
-    var lastTextColor by remember { mutableIntStateOf(0xFF111111.toInt()) }
+    var textEdit by remember { mutableStateOf<NoteCanvasView.TextEditState?>(null) }
     var showPages by remember { mutableStateOf(false) }
     var showAi by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
@@ -178,7 +177,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             override fun onCurrentPage(index: Int) { pageIndex = index }
             override fun onSelection(info: NoteCanvasView.SelectionInfo?) { selection = info; if (info != null) pasteAt = null }
             override fun onPasteMenu(x: Float, y: Float) { pasteAt = androidx.compose.ui.geometry.Offset(x, y) }
-            override fun onTextRequest(page: Page, x: Float, y: Float, existing: TextItem?) { textReq = TextRequest(page, x, y, existing) }
+            override fun onTextEditing(state: NoteCanvasView.TextEditState?) { textEdit = state }
             override fun onZoom(percent: Int) { zoom = percent }
             override fun onUndoGesture() { session.undo() }
             override fun onRedoGesture() { session.redo() }
@@ -260,6 +259,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     BackHandler {
         when {
+            textEdit != null -> view.finishTextEdit()
             showAi -> showAi = false
             showPages -> showPages = false
             selection != null -> view.clearSelection()
@@ -508,6 +508,19 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
 
+            textEdit?.let { st ->
+                Box(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 56.dp)) {
+                    TextFormatBar(
+                        st,
+                        onSize = { view.setTextEditStyle(size = it) },
+                        onBold = { view.setTextEditStyle(bold = it) },
+                        onColor = { view.setTextEditStyle(color = it) },
+                        onDelete = { view.finishTextEdit(delete = true) },
+                        onDone = { view.finishTextEdit() },
+                    )
+                }
+            }
+
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
                 Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 3.dp, shadowElevation = 2.dp, onClick = { zoomMenu = true }) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -570,13 +583,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     // ----------------------------------------------------------------------- dialogs
 
-    textReq?.let { req ->
-        TextEditDialog(req, lastTextColor, onDismiss = { textReq = null }) { text, size, color, bold ->
-            lastTextColor = color
-            view.putText(req.page, req.x, req.y, req.existing, text, size, color, bold)
-            textReq = null
-        }
-    }
     convertText?.let { initial ->
         ConvertTextDialog(initial, onDismiss = { convertText = null },
             onCopy = { copyToClipboard(it); toast("Copied"); convertText = null },
@@ -717,6 +723,7 @@ private fun handleKey(
             }
         }
     }
+    if (view.isEditingText) return false // typing on the page: keys belong to the text box
     if (aiOpen()) return false // let the AI text field have the keyboard
     val ctrl = e.isCtrlPressed
     return when {
