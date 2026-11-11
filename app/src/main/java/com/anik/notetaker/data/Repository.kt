@@ -181,6 +181,10 @@ class Repository(private val context: Context, val db: NoteDatabase) {
         dao.page(pageId)?.let { dao.updatePage(it.copy(height = height)) }
     }
 
+    suspend fun setPageSize(pageId: Long, width: Float, height: Float) {
+        dao.page(pageId)?.let { dao.updatePage(it.copy(width = maxOf(it.width, width), height = maxOf(it.height, height))) }
+    }
+
     suspend fun applyStyleToAll(notebookId: Long, template: Template, paper: Int, infinite: Boolean) {
         val pages = dao.pages(notebookId)
         dao.updatePages(pages.map {

@@ -201,14 +201,16 @@ class EditorSession(
         if (!page.infinite) return
         val c = contents[pageId] ?: return
         var bottom = 0f
+        var right = 0f
         // New strokes only: check just them instead of scanning the whole page.
-        for (item in added ?: c.items) bottom = maxOf(bottom, item.bounds.bottom)
-        val needed = bottom + GROW_MARGIN
-        if (needed <= page.height) return
-        val newHeight = kotlin.math.ceil(needed / GROW_STEP) * GROW_STEP
-        pages = pages.map { if (it.id == pageId) it.copy(height = newHeight) else it }
+        for (item in added ?: c.items) { bottom = maxOf(bottom, item.bounds.bottom); right = maxOf(right, item.bounds.right) }
+        // Infinite canvas grows down and sideways.
+        val newHeight = if (bottom + GROW_MARGIN > page.height) kotlin.math.ceil((bottom + GROW_MARGIN) / GROW_STEP) * GROW_STEP else page.height
+        val newWidth = if (right + GROW_MARGIN > page.width) kotlin.math.ceil((right + GROW_MARGIN) / GROW_STEP) * GROW_STEP else page.width
+        if (newHeight == page.height && newWidth == page.width) return
+        pages = pages.map { if (it.id == pageId) it.copy(height = newHeight, width = newWidth) else it }
         onPagesChanged()
-        scope.launch { repo.setPageHeight(pageId, newHeight) }
+        scope.launch { repo.setPageSize(pageId, newWidth, newHeight) }
     }
 
     private fun notifyUndo() = onUndoState(undoStack.isNotEmpty(), redoStack.isNotEmpty())

@@ -317,6 +317,7 @@ class CollabSession(
                 } else {
                     val p = dao.page(local) ?: continue
                     val nh = max(p.height, h)
+                    val w = if (inf && p.infinite) max(p.width, w) else w // infinite canvas never shrinks
                     // A background added elsewhere (e.g. PDF imported in the browser); our own PDF pages stay as they are.
                     val img = if (bg != null && p.pdfFile == null && bgCached(p) != bg) localFileFor(bg, "bg") ?: p.imageFile else p.imageFile
                     if (p.template != tpl || p.paperColor != paper || p.width != w || p.height != nh || p.infinite != inf || p.imageFile != img) {
@@ -512,6 +513,7 @@ class CollabSession(
         var seen = 0L
         var vpKey: String? = null
         var vpY = 0f
+        var vpX: Float? = null
         var curKey: String? = null
         var curX = 0f
         var curY = 0f
@@ -533,6 +535,7 @@ class CollabSession(
         p.optJSONObject("vp")?.let { vp ->
             val changed = peer.vpKey != vp.optString("pg") || kotlin.math.abs(peer.vpY - vp.optDouble("y").toFloat()) > 1f
             peer.vpKey = vp.optString("pg"); peer.vpY = vp.optDouble("y").toFloat()
+            peer.vpX = if (vp.has("x")) vp.optDouble("x").toFloat() else null
             if (changed && _following.value == u) followTo(peer)
             if (changed) publishPeers()
         }
@@ -570,7 +573,7 @@ class CollabSession(
 
     private fun followTo(peer: Peer) {
         val pid = peer.vpKey?.let(store::pageOf) ?: return
-        view.centerOn(pid, peer.vpY)
+        view.centerOn(pid, peer.vpY, peer.vpX)
     }
 
     // ---------------------------------------------------------------- outgoing live
@@ -627,7 +630,7 @@ class CollabSession(
     private fun sendLive(force: Boolean = false) {
         if (!channel.isConnected) return
         val now = System.currentTimeMillis()
-        val vp = view.viewport()?.let { (pid, y) -> store.keyOf(pid)?.let { JSONObject().put("pg", it).put("y", Math.round(y).toDouble()) } }
+        val vp = view.viewport()?.let { (pid, y, x) -> store.keyOf(pid)?.let { JSONObject().put("pg", it).put("y", Math.round(y).toDouble()).put("x", Math.round(x).toDouble()) } }
         val vpStr = vp?.toString() ?: ""
         val s = out
         val strokeNews = s != null && (s.pts.size > s.sent || s.ended)

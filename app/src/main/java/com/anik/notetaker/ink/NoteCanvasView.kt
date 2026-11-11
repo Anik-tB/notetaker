@@ -101,19 +101,21 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     fun redrawOverlay() = surface.postInvalidateOnAnimation()
 
-    /** Page and page-y at the centre of the screen (what this user is looking at). */
-    fun viewport(): Pair<Long, Float>? {
+    /** Page and the page point at the centre of the screen (what this user is looking at). */
+    fun viewport(): Triple<Long, Float, Float>? {
         val s = currentSlot() ?: return null
-        return s.page.id to ((camY + height / 2f) / zoom - s.top)
+        return Triple(s.page.id, (camY + height / 2f) / zoom - s.top, (camX + width / 2f) / zoom - s.left)
     }
 
-    /** Smoothly scrolls so page-y [y] of [pageId] is in the middle of the screen. */
-    fun centerOn(pageId: Long, y: Float) {
+    /** Smoothly scrolls so page point ([x], [y]) of [pageId] is in the middle of the screen. */
+    fun centerOn(pageId: Long, y: Float, x: Float? = null) {
         val s = slotById(pageId) ?: return
         val target = ((s.top + y) * zoom - height / 2f).coerceIn(0f, max(0f, docHeight * zoom - height * 0.6f))
-        if (abs(target - camY) < 4f * density) return
+        val cw = docWidth * zoom
+        val targetX = if (x == null || cw <= width) camX else ((s.left + x) * zoom - width / 2f).coerceIn(0f, cw - width)
+        if (abs(target - camY) < 4f * density && abs(targetX - camX) < 4f * density) return
         scroller.forceFinished(true)
-        scroller.startScroll(camX.toInt(), camY.toInt(), 0, (target - camY).toInt(), 380)
+        scroller.startScroll(camX.toInt(), camY.toInt(), (targetX - camX).toInt(), (target - camY).toInt(), 380)
         surface.invalidate()
     }
 
@@ -190,6 +192,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var slots: List<Slot> = emptyList()
     private val nodes = HashMap<Long, Nodes>()
     private var docWidth = PageSizes.A4_W
+    /** Width that "fit" zoom uses: normal pages. An infinite canvas wider than that scrolls sideways. */
+    private var fitWidth = PageSizes.A4_W
+    private var centeredOnce = false
     private var docHeight = 0f
     private val gap = 36f
 
@@ -235,7 +240,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     fun relayout() {
         val pages = session?.pages ?: emptyList()
         val anchorDocY = (camY + height / 3f) / zoom
+        val anchorDocX = (camX + width / 2f) / zoom
         docWidth = pages.maxOfOrNull { it.width } ?: PageSizes.A4_W
+        fitWidth = pages.filter { !it.infinite }.maxOfOrNull { it.width } ?: PageSizes.A4_W
         var y = gap
         slots = pages.map { p -> Slot(p, (docWidth - p.width) / 2f, y).also { y += p.height + gap } }
         docHeight = y
@@ -252,6 +259,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (width > 0) {
             updateFit()
             camY = anchorDocY * zoom - height / 3f
+            if (centeredOnce) camX = anchorDocX * zoom - width / 2f
+            else if (pages.isNotEmpty()) { camX = (docWidth * zoom - width) / 2f; centeredOnce = true }
             clamp()
         }
         surface.invalidate()
@@ -269,7 +278,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun updateFit() {
         val margin = 14f * density
-        fitZoom = ((width - 2 * margin) / docWidth).coerceAtLeast(0.05f)
+        fitZoom = ((width - 2 * margin) / fitWidth).coerceAtLeast(0.05f)
         zoom = fitZoom * zoomFactor
     }
 

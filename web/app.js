@@ -13,7 +13,7 @@
   const API = (CFG.SUPABASE_URL || "").replace(/\/$/, "");
   const KEY = CFG.SUPABASE_KEY || "";
   const BUCKET = "nt-files";
-  const GAP = 36, TILE = 512, MAX_SCALE = 3, TICK_MS = 60, GROW_MARGIN = 900, GROW_STEP = 600;
+  const GAP = 36, TILE = 512, TILE_W = 1240, MAX_SCALE = 3, TICK_MS = 40, GROW_MARGIN = 900, GROW_STEP = 600;
   const K = { FOUNTAIN: 0, BALLPOINT: 1, PENCIL: 2, MARKER: 3, HIGHLIGHTER: 4, DASHED: 5 };
   const PEER_COLORS = [0xFF2F6BFF, 0xFFE0504D, 0xFF2BA36B, 0xFFF29D38, 0xFF7B4DE0, 0xFF18A3B5, 0xFFD9578F].map(c => c | 0);
   const PEN_COLORS = ["#111111", "#1F4FD8", "#D93025", "#188038", "#F29900", "#9334E6"];
@@ -22,7 +22,7 @@
   const TEMPLATES = [["BLANK", "Blank"], ["LINED", "Lined"], ["NARROW", "Narrow lined"], ["GRID", "Grid"], ["DOTS", "Dotted"],
     ["CORNELL", "Cornell"], ["TODO", "To-do"], ["MUSIC", "Music"], ["ISOMETRIC", "Isometric"], ["PLANNER", "Planner"]];
   const PAPERS = [0xFFFFFFFF, 0xFFFBF5E6, 0xFFEEEFF1, 0xFFE8F3EA, 0xFFE7F0FA, 0xFF23252B, 0xFF111111].map(c => c | 0);
-  const SIZES = [["A4 portrait", 1240, 1754, false], ["Infinite", 1240, 1754, true], ["A4 landscape", 1754, 1240, false], ["Square", 1240, 1240, false]];
+  const SIZES = [["A4 portrait", 1240, 1754, false], ["Infinite canvas (grows down & sideways)", 1240, 1754, true], ["A4 landscape", 1754, 1240, false], ["Square", 1240, 1240, false]];
 
   const $ = id => document.getElementById(id);
   const canvas = $("board");
@@ -543,15 +543,16 @@
   }
 
   /** Paper, background/template and all items of page rows [top, bottom), in page units. */
-  function paintPage(c, page, top, bottom, skip) {
-    c.fillStyle = css(page.paper); c.fillRect(0, top, page.w, bottom - top);
-    // Clip a little past the band: the canvas edge cuts it cleanly, so tiles meet without hairline gaps.
-    c.save(); c.beginPath(); c.rect(0, top - 6, page.w, bottom - top + 12); c.clip();
+  function paintPage(c, page, top, bottom, skip, left = 0, right = page.w) {
+    c.fillStyle = css(page.paper); c.fillRect(left, top, right - left, bottom - top);
+    // Clip a little past the tile: the canvas edge cuts it cleanly, so tiles meet without hairline gaps.
+    c.save(); c.beginPath(); c.rect(left - 6, top - 6, right - left + 12, bottom - top + 12); c.clip();
     const bg = page.bg ? image(page.bg, page.key) : null;
     if (bg) c.drawImage(bg, 0, 0, page.w, page.h);
     else if (!page.bg) drawTemplate(c, page, top, bottom);
     const dark = isDark(page.paper), list = [];
-    for (const it of pageItems(page.key).values()) if (it.b.y1 >= top && it.b.y0 <= bottom && !it.hidden && !(skip && skip.has(it.id))) list.push(it);
+    const editingIds = new Set(); for (const p of peers.values()) if (p.tx && p.tx.id) editingIds.add(p.tx.id);
+    for (const it of pageItems(page.key).values()) if (it.b.y1 >= top && it.b.y0 <= bottom && it.b.x1 >= left - 6 && it.b.x0 <= right + 6 && !it.hidden && !editingIds.has(it.id) && !(skip && skip.has(it.id))) list.push(it);
     for (const it of sorted(list)) drawItem(c, it, dark);
     c.restore();
   }
@@ -571,19 +572,25 @@
     camY = anchor * zoom - H / 3;
     clampCam(); render(); placeSelbar();
   }
+  /** "Fit" is the width of a normal page; an infinite canvas wider than that scrolls sideways. */
+  let fitW = 1240, centered = false;
   function updateFit() {
-    fitZoom = Math.max(0.05, (W - 2 * (W < 600 ? 6 : 14)) / docW);
-    if (W > 1100) fitZoom = Math.min(fitZoom, (Math.min(W, 1400) - 28) / docW * 0.8);
+    fitZoom = Math.max(0.05, (W - 2 * (W < 600 ? 6 : 14)) / fitW);
+    if (W > 1100) fitZoom = Math.min(fitZoom, (Math.min(W, 1400) - 28) / fitW * 0.8);
     zoom = fitZoom * zoomFactor;
   }
   function relayout() {
     const anchor = (camY + H / 3) / zoom;
+    const anchorX = (camX + W / 2) / zoom;
     docW = Math.max(1240, ...pages.map(p => p.w));
+    fitW = Math.max(1240, ...pages.filter(p => !p.inf).map(p => p.w));
     let y = GAP;
     slots = pages.map(p => { const s = { page: p, left: (docW - p.w) / 2, top: y }; y += p.h + GAP; return s; });
     docH = y;
     updateFit();
     if (Number.isFinite(anchor)) camY = anchor * zoom - H / 3;
+    if (Number.isFinite(anchorX) && centered) camX = anchorX * zoom - W / 2;
+    if (!centered && pages.length && W) { camX = (docW * zoom - W) / 2; centered = true; }
     clampCam(); render(); updatePageLabel(); placeSelbar();
   }
   function clampCam() {
@@ -605,7 +612,9 @@
     return best;
   }
   function zoomAround(fx, fy, f) {
-    const nz = clamp(zoom * f, fitZoom * 0.4, fitZoom * 8), k = nz / zoom;
+    // zoom out far enough to see a whole infinite canvas
+    const minZ = Math.min(fitZoom * 0.4, (W - 40) / docW, (H - 140) / Math.max(1, ...pages.map(p => p.h)));
+    const nz = clamp(zoom * f, Math.max(0.02, minZ), fitZoom * 8), k = nz / zoom;
     camX = (camX + fx) * k - fx; camY = (camY + fy) * k - fy;
     zoom = nz; zoomFactor = zoom / fitZoom;
   }
@@ -618,8 +627,9 @@
     $("page-label").textContent = s ? `${slots.indexOf(s) + 1} / ${slots.length}` : "–";
   }
   let anim = null;
-  function scrollTo(targetY) {
-    anim = { from: camY, to: clamp(targetY, 0, Math.max(0, docH * zoom - H * 0.6)), t0: performance.now() };
+  function scrollTo(targetY, targetX) {
+    anim = { from: camY, to: clamp(targetY, 0, Math.max(0, docH * zoom - H * 0.6)), t0: performance.now(),
+      fromX: camX, toX: targetX == null ? camX : targetX };
     render();
   }
 
@@ -631,34 +641,47 @@
     const k = `${page.tpl}|${page.paper}|${page.w}|${page.bg || ""}`;
     let pc = caches.get(page.key);
     if (!pc) caches.set(page.key, pc = { key: k, tiles: new Map(), h: page.h });
-    if (pc.key !== k) { pc.key = k; pc.tiles.forEach(t => t.valid = false); }
+    if (pc.key !== k) { pc.key = k; pc.tiles.clear(); }
     if (pc.h !== page.h) { invalidate(page.key, Math.min(pc.h, page.h) - TILE, Math.max(pc.h, page.h)); pc.h = page.h; }
     return pc;
   }
+  // Tiles are TILE units tall and TILE_W wide (key = row * 4096 + column), so a canvas that grows
+  // sideways never needs a giant bitmap.
+  const tileKey = (i, j) => i * 4096 + j, tileRow = k => Math.floor(k / 4096), tileCol = k => k % 4096;
   function invalidate(key, y0, y1) {
     const pc = caches.get(key); if (!pc) return;
-    for (const [i, t] of pc.tiles) if ((i + 1) * TILE >= y0 - 8 && i * TILE <= y1 + 8) t.valid = false;
+    for (const [k, t] of pc.tiles) { const i = tileRow(k); if ((i + 1) * TILE >= y0 - 8 && i * TILE <= y1 + 8) t.valid = false; }
   }
-  function renderTile(t, page, i, scale) {
-    const top = i * TILE, bottom = Math.min(top + TILE, page.h);
-    const w = Math.max(1, Math.ceil(page.w * scale)), h = Math.max(1, Math.ceil((bottom - top) * scale));
+  function renderTile(t, page, i, j, scale) {
+    const top = i * TILE, bottom = Math.min(top + TILE, page.h), left = j * TILE_W, right = Math.min(left + TILE_W, page.w);
+    const w = Math.max(1, Math.ceil((right - left) * scale)), h = Math.max(1, Math.ceil((bottom - top) * scale));
     if (!t.canvas) { t.canvas = document.createElement("canvas"); t.ctx = t.canvas.getContext("2d"); }
     if (t.canvas.width !== w || t.canvas.height !== h) { t.canvas.width = w; t.canvas.height = h; }
     const c = t.ctx;
     c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = css(page.paper); c.fillRect(0, 0, w, h);
-    c.setTransform(scale, 0, 0, scale, 0, -top * scale);
-    paintPage(c, page, top, bottom, sel && sel.dragging && sel.key === page.key ? sel.ids : null);
+    c.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
+    paintPage(c, page, top, bottom, hiddenIds(page.key), left, right);
     t.scale = scale; t.valid = true;
+  }
+  /** Items drawn by the overlay instead of the tiles while someone (me or a peer) drags them. */
+  function hiddenIds(key) {
+    let set = sel && sel.dragging && sel.key === key ? sel.ids : null;
+    for (const p of peers.values()) {
+      if (!p.mv || p.mv.pg !== key) continue;
+      if (!set) set = p.mv.ids; else { set = new Set(set); p.mv.ids.forEach(i => set.add(i)); }
+    }
+    return set;
   }
   function addToTiles(it) {
     const pc = caches.get(it.page); if (!pc) return;
     const page = pageByKey(it.page); if (!page) return;
-    for (const [i, t] of pc.tiles) {
-      if (!t.valid || (i + 1) * TILE < it.b.y0 || i * TILE > it.b.y1) continue;
+    for (const [k, t] of pc.tiles) {
+      const i = tileRow(k), j = tileCol(k), left = j * TILE_W, right = Math.min(left + TILE_W, page.w);
+      if (!t.valid || (i + 1) * TILE < it.b.y0 || i * TILE > it.b.y1 || right < it.b.x0 || left > it.b.x1) continue;
       if (it.data.t !== "ink" || it.data.k === K.HIGHLIGHTER) { t.valid = false; continue; }
       const c = t.ctx, top = i * TILE, bottom = Math.min(top + TILE, page.h);
-      c.setTransform(t.scale, 0, 0, t.scale, 0, -top * t.scale);
-      c.save(); c.beginPath(); c.rect(0, top - 6, page.w, bottom - top + 12); c.clip();
+      c.setTransform(t.scale, 0, 0, t.scale, -left * t.scale, -top * t.scale);
+      c.save(); c.beginPath(); c.rect(left - 6, top - 6, right - left + 12, bottom - top + 12); c.clip();
       drawItem(c, it, isDark(page.paper)); c.restore();
     }
   }
@@ -675,6 +698,7 @@
     if (anim) {
       const k = Math.min(1, (now - anim.t0) / 380), e = 1 - Math.pow(1 - k, 3);
       camY = anim.from + (anim.to - anim.from) * e;
+      camX = anim.fromX + (anim.toX - anim.fromX) * e; clampCam();
       if (k >= 1) anim = null; else render();
       updatePageLabel(); placeSelbar();
     }
@@ -683,7 +707,7 @@
     const target = Math.min(zoom * dpr, MAX_SCALE);
     const t0 = performance.now();
     let budgetLeft = true;
-    const vTop = camY / zoom, vBot = (camY + H) / zoom;
+    const vTop = camY / zoom, vBot = (camY + H) / zoom, vLeft = camX / zoom, vRight = (camX + W) / zoom;
     for (const s of slots) {
       const p = s.page;
       if (s.top + p.h < vTop || s.top > vBot) continue;
@@ -691,18 +715,21 @@
       const sx = s.left * zoom - camX, sy = s.top * zoom - camY;
       ctx.fillStyle = "rgba(0,0,0,0.07)"; ctx.fillRect(sx - 1, sy, p.w * zoom + 2, p.h * zoom + 3);
       const first = Math.max(0, Math.floor((vTop - s.top) / TILE)), last = Math.min(Math.floor((p.h - 1) / TILE), Math.floor((vBot - s.top) / TILE));
-      for (let i = first; i <= last; i++) {
-        let t = pc.tiles.get(i);
-        if (!t) pc.tiles.set(i, t = { valid: false, scale: 0 });
+      const c0 = Math.max(0, Math.floor((vLeft - s.left) / TILE_W)), c1 = Math.min(Math.floor((p.w - 1) / TILE_W), Math.floor((vRight - s.left) / TILE_W));
+      for (let i = first; i <= last; i++) for (let j = c0; j <= c1; j++) {
+        const key = tileKey(i, j);
+        let t = pc.tiles.get(key);
+        if (!t) pc.tiles.set(key, t = { valid: false, scale: 0 });
         const off = Math.abs(t.scale / target - 1) > 0.02;
         if (!t.canvas || ((!t.valid || (off && !gesturing)) && budgetLeft)) {
-          renderTile(t, p, i, target);
+          renderTile(t, p, i, j, target);
           if (performance.now() - t0 > 10) budgetLeft = false;
         } else if (!t.valid || off) render();
         t.used = frame;
-        const bh = Math.min(TILE, p.h - i * TILE);
+        const bh = Math.min(TILE, p.h - i * TILE), bw = Math.min(TILE_W, p.w - j * TILE_W);
         const y0 = Math.round((sy + i * TILE * zoom) * dpr) / dpr, y1 = Math.round((sy + (i * TILE + bh) * zoom) * dpr) / dpr;
-        ctx.drawImage(t.canvas, sx, y0, p.w * zoom, y1 - y0);
+        const x0 = Math.round((sx + j * TILE_W * zoom) * dpr) / dpr, x1 = Math.round((sx + (j * TILE_W + bw) * zoom) * dpr) / dpr;
+        ctx.drawImage(t.canvas, x0, y0, x1 - x0, y1 - y0);
       }
     }
     drawOverlay(now);
@@ -780,6 +807,39 @@
     // collaborators
     let animating = false;
     for (const peer of peers.values()) {
+      if (peer.mv) {
+        const page = pageByKey(peer.mv.pg), m = peer.mv.m, sh = peer.mv.shown;
+        // ease toward the latest transform so 25 updates/s look like 60 fps
+        for (const k of ["s", "ox", "oy", "dx", "dy"]) { sh[k] += (m[k] - sh[k]) * 0.4; if (Math.abs(m[k] - sh[k]) > 0.05) animating = true; }
+        if (page) withPage(peer.mv.pg, () => {
+          ctx.translate(sh.ox + sh.dx, sh.oy + sh.dy); ctx.scale(sh.s, sh.s); ctx.translate(-sh.ox, -sh.oy);
+          const list = [...peer.mv.ids].map(id => pageItems(peer.mv.pg).get(id)).filter(Boolean);
+          for (const it of sorted(list)) drawItem(ctx, it, isDark(page.paper));
+          if (list.length) {
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            for (const it of list) { x0 = Math.min(x0, it.b.x0); y0 = Math.min(y0, it.b.y0); x1 = Math.max(x1, it.b.x1); y1 = Math.max(y1, it.b.y1); }
+            ctx.setLineDash([6 / zoom / sh.s, 4 / zoom / sh.s]); ctx.lineWidth = 1.5 / zoom / sh.s; ctx.strokeStyle = css(peer.c);
+            ctx.strokeRect(x0 - 6, y0 - 6, x1 - x0 + 12, y1 - y0 + 12);
+          }
+        });
+      }
+      if (peer.sh) for (const st of peer.sh.st || []) drawPolyline(peer.sh.pg, peer.sh.kd, peer.sh.c, peer.sh.sz, st);
+      if (peer.tx) {
+        const t = peer.tx, page = pageByKey(t.pg);
+        if (page) withPage(t.pg, () => {
+          const d = { t: "text", x: t.x, y: t.y, w: t.w, s: t.s, c: t.c, b: t.b, v: t.v || "" };
+          const lines = wrapText(d), h = Math.max(1, lines.length) * d.s * 1.35;
+          ctx.fillStyle = "rgba(255,255,255,0.75)"; ctx.fillRect(d.x - 4, d.y - 2, d.w + 8, h + 4);
+          ctx.setLineDash([6 / zoom, 4 / zoom]); ctx.lineWidth = 1.5 / zoom; ctx.strokeStyle = css(peer.c); ctx.strokeRect(d.x - 4, d.y - 2, d.w + 8, h + 4);
+          ctx.fillStyle = css(d.c); ctx.font = FONT(d); ctx.textBaseline = "alphabetic";
+          lines.forEach((ln, i) => ctx.fillText(ln, d.x, d.y + d.s * (1.0 + i * 1.35)));
+          if (Math.floor(now / 500) % 2) { // blinking caret after the last character
+            const last = lines[lines.length - 1] || "", cx = d.x + ctx.measureText(last).width + 2, cy = d.y + d.s * (0.15 + (lines.length - 1) * 1.35);
+            ctx.fillStyle = css(peer.c); ctx.fillRect(cx, cy, 2 / zoom, d.s * 1.05);
+          }
+        });
+        animating = true;
+      }
       for (const st of peer.strokes.values()) {
         const total = st.pts.length / 2;
         st.shown = st.ended ? total : Math.min(total, st.shown + Math.max(1, (total - st.shown) * 0.35));
@@ -824,12 +884,15 @@
     maybeGrow(key, put);
     render();
   }
+  /** Infinite canvas: keep GROW_MARGIN of empty paper below and to the right of everything. */
   function maybeGrow(key, put) {
     const page = pageByKey(key);
     if (!page || !page.inf || !put.length) return;
-    const bottom = Math.max(...put.map(it => it.b.y1));
-    if (bottom + GROW_MARGIN <= page.h) return;
-    page.h = Math.ceil((bottom + GROW_MARGIN) / GROW_STEP) * GROW_STEP;
+    const bottom = Math.max(...put.map(it => it.b.y1)), right = Math.max(...put.map(it => it.b.x1));
+    let grew = false;
+    if (bottom + GROW_MARGIN > page.h) { page.h = Math.ceil((bottom + GROW_MARGIN) / GROW_STEP) * GROW_STEP; grew = true; }
+    if (right + GROW_MARGIN > page.w) { page.w = Math.ceil((right + GROW_MARGIN) / GROW_STEP) * GROW_STEP; grew = true; }
+    if (!grew) return;
     relayout(); pushPages([page]);
   }
   function applyRows(rows) {
@@ -845,21 +908,30 @@
         if (pushed.has(id) && m.has(id)) continue;
         if (!r.data) continue;
         put.push(makeItem(id, key, r.data));
-        for (const p of peers.values()) p.strokes.delete(id);
+        for (const p of peers.values()) {
+          p.strokes.delete(id);
+          if (p.mv && p.mv.ids.has(id)) { const k = p.mv.pg; p.mv = null; invalidate(k, -1e9, 1e9); }
+        }
       }
       applyChange(key, rem, put);
     }
   }
   function applyPageRows(rows) {
     if (!rows.length) return;
+    const growBack = [];
     for (const r of rows) {
       const i = pages.findIndex(p => p.key === r.key);
       if (r.del) { if (i >= 0) { pages.splice(i, 1); items.delete(r.key); caches.delete(r.key); if (sel && sel.key === r.key) clearSelection(); } continue; }
       const row = { key: r.key, pos: r.pos, w: r.w, h: r.h, tpl: r.tpl, paper: r.paper, inf: r.inf, bg: r.bg || null };
-      if (i >= 0) { row.h = Math.max(row.h, pages[i].h); Object.assign(pages[i], row); } else pages.push(row);
+      if (i >= 0) {
+        row.h = Math.max(row.h, pages[i].h);
+        if (row.inf && pages[i].inf && pages[i].w > row.w) { row.w = pages[i].w; growBack.push(pages[i]); } // we grew wider meanwhile
+        Object.assign(pages[i], row);
+      } else pages.push(row);
     }
     pages.sort((a, b) => a.pos - b.pos);
     relayout();
+    if (growBack.length) pushPages(growBack);
     for (const k of [...waiting.keys()]) if (pageByKey(k)) { const rs = waiting.get(k); waiting.delete(k); applyRows(rs); }
   }
 
@@ -997,12 +1069,13 @@
     const changedLook = peer.n !== (p.n || "Guest") || peer.c !== p.c || (p.a && peer.a !== p.a);
     peer.n = p.n || "Guest"; peer.c = p.c | 0; if (p.a) peer.a = p.a; peer.seen = Date.now();
     if (p.vp) {
-      const changed = !peer.vp || peer.vp.pg !== p.vp.pg || Math.abs(peer.vp.y - p.vp.y) > 1;
+      const changed = !peer.vp || peer.vp.pg !== p.vp.pg || Math.abs(peer.vp.y - p.vp.y) > 1 || Math.abs((peer.vp.x || 0) - (p.vp.x || 0)) > 1;
       peer.vp = p.vp;
       if (changed && following === p.u) followTo(peer);
       if (changed) renderPeople();
     }
     if (p.cur) { peer.cur = p.cur; peer.curAt = Date.now(); }
+    if (p.act !== undefined) onActivity(peer, p.act);
     if (p.s) {
       let st = peer.strokes.get(p.s.id);
       if (!st) peer.strokes.set(p.s.id, st = { pg: p.s.pg, k: p.s.k, c: p.s.c, sz: p.s.sz, pts: [], shown: 0, ended: 0 });
@@ -1014,10 +1087,31 @@
     if (fresh || changedLook) renderPeople();
     render();
   }
+  /** A peer's in-progress action: moving/resizing a selection, drawing a shape, typing. */
+  function onActivity(peer, a) {
+    peer.actAt = Date.now();
+    if (!a || a.k !== "mv") {
+      if (peer.mv) { const k = peer.mv.pg; peer.mv = null; invalidate(k, -1e9, 1e9); }
+    }
+    peer.sh = a && a.k === "sh" ? a : null;
+    const tx = a && a.k === "tx" ? a : null;
+    const was = peer.tx && peer.tx.id ? peer.tx : null;
+    if (was && (!tx || tx.id !== was.id)) invalidate(was.pg, -1e9, 1e9);   // their edited text box shows again
+    if (tx && tx.id && (!was || was.id !== tx.id)) invalidate(tx.pg, -1e9, 1e9); // …and hides while they type
+    peer.tx = tx;
+    if (a && a.k === "mv") {
+      if (!peer.mv || peer.mv.pg !== a.pg || (a.ids && a.ids.join() !== [...peer.mv.ids].join())) {
+        if (!a.ids) return; // wait for the message that names the items
+        if (peer.mv) invalidate(peer.mv.pg, -1e9, 1e9);
+        peer.mv = { pg: a.pg, ids: new Set(a.ids), m: a.m, shown: Object.assign({}, a.m) };
+        invalidate(a.pg, -1e9, 1e9);
+      } else peer.mv.m = a.m;
+    }
+  }
   function followTo(peer) {
     if (!peer.vp) return;
     const s = slotOf(peer.vp.pg); if (!s) return;
-    scrollTo((s.top + peer.vp.y) * zoom - H / 2);
+    scrollTo((s.top + peer.vp.y) * zoom - H / 2, peer.vp.x != null ? (s.left + peer.vp.x) * zoom - W / 2 : null);
   }
   function setFollow(u) { following = u; renderPeople(); if (u && peers.get(u)) followTo(peers.get(u)); }
   function stopFollow() { if (following) setFollow(null); }
@@ -1051,14 +1145,17 @@
     for (const [u, p] of peers) {
       if (now - p.seen > 10000) { peers.delete(u); changed = true; if (following === u) following = null; continue; }
       for (const [id, st] of p.strokes) if (st.ended && now - st.ended > 3000) { p.strokes.delete(id); render(); }
+      if ((p.mv || p.sh || p.tx) && now - (p.actAt || 0) > 4000) { onActivity(p, null); render(); }
     }
     if (changed) { renderPeople(); render(); }
     if (!channel || !channel.joined) return;
     const s = currentSlot();
-    const vp = s ? { pg: s.page.key, y: Math.round((camY + H / 2) / zoom - s.top) } : null;
+    const vp = s ? { pg: s.page.key, y: Math.round((camY + H / 2) / zoom - s.top), x: Math.round((camX + W / 2) / zoom - s.left) } : null;
     const vpStr = JSON.stringify(vp);
     const strokeNews = out && (out.p.length > out.sent || out.ended);
-    if (!strokeNews && !curDirty && vpStr === lastVp && now - lastSent < 3000) return;
+    const act = myActivity(), actStr = JSON.stringify(act);
+    const actNews = actStr !== lastAct || (act && now - lastActAt > 1000);
+    if (!strokeNews && !curDirty && !actNews && vpStr === lastVp && now - lastSent < 3000) return;
     const msg = { u: me.id, n: me.name, c: me.color };
     if (me.avatar) msg.a = me.avatar;
     if (vp) msg.vp = vp;
@@ -1068,8 +1165,22 @@
       out.sent = out.p.length;
       if (out.ended) out = null;
     }
+    if (actNews) {
+      // The ids of moved items go out with the first message and then once a second (they can be many).
+      if (act && act.k === "mv" && (act.key !== lastMvKey || now - lastIdsAt > 1000)) { act.ids = [...sel.ids]; lastIdsAt = now; lastMvKey = act.key; }
+      msg.act = act ? Object.assign({}, act, { key: undefined }) : null;
+      lastAct = actStr; lastActAt = now;
+    }
     curDirty = false; lastVp = vpStr; lastSent = now;
     channel.send("live", msg);
+  }
+  let lastAct = "null", lastActAt = 0, lastIdsAt = 0, lastMvKey = "";
+  const rm = m => ({ s: Math.round(m.s * 1000) / 1000, ox: r1(m.ox), oy: r1(m.oy), dx: r1(m.dx), dy: r1(m.dy) });
+  function myActivity() {
+    if (sel && sel.dragging && sel.m) return { k: "mv", pg: sel.key, key: sel.dragKey, m: rm(sel.m) };
+    if (shapeDraft && shapeDraft.strokes.length) return { k: "sh", pg: shapeDraft.key, kd: shapeDraft.k, c: shapeDraft.c, sz: shapeDraft.s, st: shapeDraft.strokes.map(a => a.map(r1)) };
+    if (editing) return { k: "tx", pg: editing.key, x: r1(editing.x), y: r1(editing.y), w: r1(editing.w), s: editing.size, c: editing.color, b: editing.bold, v: ta.value.slice(0, 2000), id: editing.existing ? editing.existing.id : null };
+    return null;
   }
 
   // ================================================================== TOOLS & INPUT
@@ -1286,7 +1397,7 @@
     }
   }
   function beginSelDrag(mode, pt) {
-    sel.dragging = true; sel.mode = mode; sel.start = pt;
+    sel.dragging = true; sel.mode = mode; sel.start = pt; sel.dragKey = randomKey(6);
     sel.m = { s: 1, ox: sel.box.x0, oy: sel.box.y0, dx: 0, dy: 0 };
     invalidate(sel.key, sel.box.y0, sel.box.y1);
     $("selbar").classList.add("hidden"); render();
@@ -1658,6 +1769,7 @@
   canvas.addEventListener("wheel", e => {
     e.preventDefault(); stopFollow(); anim = null;
     if (e.ctrlKey || e.metaKey) zoomAround(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0022));
+    else if (e.shiftKey && !e.deltaX) camX += e.deltaY * (e.deltaMode === 1 ? 32 : 1); // Shift+wheel: sideways
     else { camX += e.deltaX; camY += e.deltaY * (e.deltaMode === 1 ? 32 : 1); }
     moved();
   }, { passive: false });
@@ -1801,7 +1913,7 @@
     const s = currentSlot(); if (!s) return;
     toast("Preparing image…", 0);
     await imagesReady(pageUrls([s.page]));
-    const scale = Math.min(2, 16000 / s.page.h);
+    const scale = Math.min(2, 16000 / s.page.h, 16000 / s.page.w);
     const blob = await new Promise(r => renderPageCanvas(s.page, scale).toBlob(r, "image/png"));
     download(blob, `${safeName()} - page ${slots.indexOf(s) + 1}.png`); toast("Downloaded", 1500);
   }
