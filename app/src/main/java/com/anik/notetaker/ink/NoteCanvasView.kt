@@ -89,6 +89,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     var liveSink: LiveSink? = null
 
+    /** Items a collaborator is dragging right now: drawn by the peer overlay, not the cached bands. */
+    private val remoteHidden = HashMap<Long, Set<Long>>()
+
+    fun setRemoteHidden(pageId: Long, ids: Set<Long>?) {
+        if (ids.isNullOrEmpty()) { if (remoteHidden.remove(pageId) == null) return } else remoteHidden[pageId] = ids
+        nodes[pageId]?.invalidateAll()
+        surface.invalidate()
+    }
+
     /** Draws collaborators' cursors and wet ink on top of the pages (screen coordinates). */
     var peerOverlay: ((Canvas) -> Unit)? = null
 
@@ -610,11 +619,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (content != null) {
             val sel = selection
             val selIds = if (sel != null && sel.pageId == page.id) sel.items.mapTo(HashSet()) { it.id } else null
+            val hidden = remoteHidden[page.id]
             val items = content.items.filter { item ->
-                (selIds == null || item.id !in selIds) && item.bounds.let { it.bottom >= top - 4f && it.top <= bottom + 4f }
+                (selIds == null || item.id !in selIds) && (hidden == null || item.id !in hidden) &&
+                    ((item is DataItem && item.kind == "conn") || item.bounds.let { it.bottom >= top - 4f && it.top <= bottom + 4f })
             }
             m2.setScale(scale, scale)
-            renderer.drawItems(c, items, m2, PaperColors.isDark(page.paperColor))
+            renderer.drawItems(c, items, m2, PaperColors.isDark(page.paperColor), content.items)
         }
         t.node.endRecording()
         t.valid = true

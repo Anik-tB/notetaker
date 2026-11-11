@@ -184,6 +184,45 @@ class StickyItem(
     }
 }
 
+/**
+ * Board objects made on the web (connector, frame, comment, emoji), kept as their JSON
+ * (collab/Wire.kt format) so the pad shows, moves, saves and syncs them unchanged.
+ */
+class DataItem(override val id: Long, val data: org.json.JSONObject) : PageItem() {
+    val kind: String = data.optString("t")
+    private fun f(k: String, d: Double = 0.0) = data.optDouble(k, d).toFloat()
+
+    override val bounds: RectF
+        get() = when (kind) {
+            "frame" -> RectF(f("x"), f("y") - 44f, f("x") + f("w"), f("y") + f("h"))
+            "cmt" -> RectF(f("x"), f("y") - 44f, f("x") + 44f, f("y"))
+            "emo" -> f("s", 64.0).let { s -> RectF(f("x") - s / 2, f("y") - s / 2, f("x") + s / 2, f("y") + s / 2) }
+            else -> RectF() // connectors are drawn from the items they join (see ItemRenderer)
+        }
+
+    override fun transformed(m: Matrix, keepId: Boolean): PageItem {
+        val d = org.json.JSONObject(data.toString())
+        val s = matrixScale(m)
+        fun move(o: org.json.JSONObject) {
+            val p = floatArrayOf(o.optDouble("x").toFloat(), o.optDouble("y").toFloat())
+            m.mapPoints(p); o.put("x", p[0].toDouble()); o.put("y", p[1].toDouble())
+        }
+        when (kind) {
+            "conn" -> { d.optJSONObject("a")?.let(::move); d.optJSONObject("b")?.let(::move) }
+            else -> {
+                move(d)
+                if (kind == "frame") { d.put("w", (f("w") * s).toDouble()); d.put("h", (f("h") * s).toDouble()) }
+                if (kind == "emo") d.put("s", (f("s", 64.0) * s).toDouble())
+            }
+        }
+        return DataItem(if (keepId) id else newItemId(), d)
+    }
+
+    companion object {
+        val KINDS = setOf("conn", "frame", "cmt", "emo")
+    }
+}
+
 fun matrixScale(m: Matrix): Float {
     val v = FloatArray(9)
     m.getValues(v)

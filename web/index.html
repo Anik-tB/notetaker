@@ -82,9 +82,13 @@
     <button data-tool="lasso" class="tool" title="Lasso: select, move, resize (L)"><svg viewBox="0 0 24 24"><path d="M7 15.5C4.6 14.4 3 12.7 3 10.8 3 7.6 7 5 12 5s9 2.6 9 5.8-4 5.7-9 5.7c-1 0-2-.1-2.9-.3"/><path d="M9 16c0 2-1.5 3.5-3 4"/></svg></button>
     <button data-tool="shape" class="tool" title="Shapes (S)"><svg viewBox="0 0 24 24"><rect x="3" y="11" width="9" height="9" rx="1"/><circle cx="16.5" cy="7.5" r="4.5"/></svg></button>
     <button data-tool="sticky" class="tool" title="Sticky note (N) — tap the page to add one"><svg viewBox="0 0 24 24"><path d="M4 5a1 1 0 011-1h14a1 1 0 011 1v9l-6 6H5a1 1 0 01-1-1z"/><path d="M14 20v-5a1 1 0 011-1h5"/></svg></button>
+    <button data-tool="connector" class="tool" title="Connector (C) — drag from one note or shape to another"><svg viewBox="0 0 24 24"><circle cx="5" cy="18" r="2.5"/><path d="M7 16L18 6"/><path d="M13 5.5h5.5V11"/></svg></button>
+    <button data-tool="frame" class="tool" title="Frame (F) — drag to make a named area"><svg viewBox="0 0 24 24"><path d="M7 3v18M17 3v18M3 7h18M3 17h18"/></svg></button>
+    <button data-tool="comment" class="tool" title="Comment (M)"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg></button>
     <button data-tool="text" class="tool" title="Text (T)"><svg viewBox="0 0 24 24"><path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/></svg></button>
     <button id="img-btn" class="tool" title="Insert image"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></button>
     <button data-tool="hand" class="tool" title="Move around (Space)"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 013 0V12"/><path d="M11 11.5V4a1.5 1.5 0 013 0v7.5"/><path d="M14 11.5V6a1.5 1.5 0 013 0v7"/><path d="M17 12.5a1.5 1.5 0 013 0V15a6 6 0 01-6 6h-1.5a6 6 0 01-4.8-2.4L4.6 14.8a1.5 1.5 0 012.3-1.9L8 14"/></svg></button>
+    <button id="more-btn" class="tool" title="Reactions, templates, frames, timer, voting"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></button>
     <span class="sep"></span>
     <div id="colors"></div>
     <span class="sep"></span>
@@ -129,6 +133,11 @@
   </div>
 
   <div id="ctx" class="popover ctx hidden"></div>
+  <div id="more" class="popover more hidden"></div>
+  <div id="thread" class="popover thread hidden"></div>
+  <button id="timer-pill" class="pill timer hidden" title="Timer"></button>
+  <div id="vote-banner" class="pill banner hidden"><span></span><button id="vote-end" class="primary small">End voting</button></div>
+  <div id="present-bar" class="pill present hidden"><button id="present-prev" class="tool small">◀</button><span id="present-label"></span><button id="present-next" class="tool small">▶</button><button id="present-stop" class="tool small">✕</button></div>
 
   <textarea id="text-input" class="hidden" placeholder="Type…"></textarea>
   <input id="file-image" type="file" accept="image/*" class="hidden">

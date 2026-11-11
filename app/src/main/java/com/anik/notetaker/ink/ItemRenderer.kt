@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Layout
@@ -29,12 +30,104 @@ class ItemRenderer {
      * Z-order: images, then highlighters, then ink, then typed text. Highlighters sit under ink,
      * like a real highlighter on printed text.
      */
-    fun drawItems(canvas: Canvas, items: List<PageItem>, pageToScreen: Matrix, darkPaper: Boolean = false) {
+    /** [all] = every item on the page (connectors find the notes they join there). */
+    fun drawItems(canvas: Canvas, items: List<PageItem>, pageToScreen: Matrix, darkPaper: Boolean = false, all: List<PageItem> = items) {
+        for (it in items) if (it is DataItem && it.kind == "frame") drawFrame(canvas, it, darkPaper)
         for (it in items) if (it is ImageItem) drawImage(canvas, it)
         for (it in items) if (it is StickyItem) drawSticky(canvas, it)
+        if (items.any { it is DataItem && it.kind == "conn" }) {
+            val byId = all.associateBy { it.id }
+            for (it in items) if (it is DataItem && it.kind == "conn") drawConnector(canvas, it, byId)
+        }
         for (it in items) if (it is InkItem && it.kind.isHighlighter) drawInk(canvas, it, pageToScreen)
         for (it in items) if (it is InkItem && !it.kind.isHighlighter) drawInk(canvas, it, pageToScreen)
         for (it in items) if (it is TextItem) drawText(canvas, it, darkPaper)
+        for (it in items) if (it is DataItem && it.kind == "emo") drawEmoji(canvas, it)
+        for (it in items) if (it is DataItem && it.kind == "cmt") drawComment(canvas, it)
+    }
+
+    // ---------------------------------------------------------------- board objects (same look as web/app.js)
+    private val objPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val objText = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val arrowPath = android.graphics.Path()
+
+    fun drawFrame(canvas: Canvas, it: DataItem, dark: Boolean) {
+        val d = it.data
+        val x = d.optDouble("x").toFloat(); val y = d.optDouble("y").toFloat(); val w = d.optDouble("w").toFloat(); val h = d.optDouble("h").toFloat()
+        objPaint.style = Paint.Style.FILL; objPaint.color = d.optInt("c", -1)
+        canvas.drawRect(x, y, x + w, y + h, objPaint)
+        objPaint.style = Paint.Style.STROKE; objPaint.strokeWidth = 2f; objPaint.color = if (dark) 0x40FFFFFF else 0x29000000
+        canvas.drawRect(x, y, x + w, y + h, objPaint)
+        objText.textSize = 26f; objText.typeface = Typeface.DEFAULT_BOLD; objText.color = if (dark) 0xCCFFFFFF.toInt() else 0xBF282C34.toInt()
+        canvas.drawText(d.optString("v", "Frame").take(80), x + 2f, y - 14f, objText)
+    }
+
+    private fun boxOf(item: PageItem): RectF = when (item) {
+        is StickyItem -> RectF(item.x, item.y, item.x + item.w, item.y + item.h)
+        is DataItem -> if (item.kind == "frame") RectF(item.bounds).apply { top += 44f } else item.bounds
+        else -> item.bounds
+    }
+
+    fun drawConnector(canvas: Canvas, it: DataItem, byId: Map<Long, PageItem>) {
+        val d = it.data
+        fun end(k: String): Pair<RectF?, PointF> {
+            val o = d.optJSONObject(k) ?: org.json.JSONObject()
+            val target = o.optString("id").toLongOrNull()?.let { byId[it] }?.takeIf { it !is DataItem || it.kind != "conn" }
+            return (target?.let(::boxOf)) to PointF(o.optDouble("x").toFloat(), o.optDouble("y").toFloat())
+        }
+        val (ba, pa) = end("a"); val (bb, pb) = end("b")
+        val ac = ba?.let { PointF(it.centerX(), it.centerY()) } ?: pa
+        val bc = bb?.let { PointF(it.centerX(), it.centerY()) } ?: pb
+        fun clip(b: RectF?, c: PointF, t: PointF): PointF {
+            b ?: return c
+            val dx = t.x - c.x; val dy = t.y - c.y
+            if (kotlin.math.abs(dx) < 1e-4f && kotlin.math.abs(dy) < 1e-4f) return c
+            val hw = b.width() / 2 + 8f; val hh = b.height() / 2 + 8f
+            val k = minOf(if (kotlin.math.abs(dx) > 1e-4f) hw / kotlin.math.abs(dx) else Float.MAX_VALUE,
+                if (kotlin.math.abs(dy) > 1e-4f) hh / kotlin.math.abs(dy) else Float.MAX_VALUE, 1f)
+            return PointF(c.x + dx * k, c.y + dy * k)
+        }
+        val a = clip(ba, ac, bc); val b = clip(bb, bc, ac)
+        val s = d.optDouble("s", 3.0).toFloat(); val arrows = d.optInt("ar", 1)
+        objPaint.color = d.optInt("c", 0xFF5F6368.toInt()); objPaint.style = Paint.Style.STROKE; objPaint.strokeWidth = s
+        objPaint.strokeCap = Paint.Cap.ROUND
+        canvas.drawLine(a.x, a.y, b.x, b.y, objPaint)
+        objPaint.style = Paint.Style.FILL
+        val len = maxOf(14f, s * 5f)
+        fun head(p: PointF, ang: Double) {
+            arrowPath.rewind(); arrowPath.moveTo(p.x, p.y)
+            arrowPath.lineTo((p.x - len * kotlin.math.cos(ang - 0.4)).toFloat(), (p.y - len * kotlin.math.sin(ang - 0.4)).toFloat())
+            arrowPath.lineTo((p.x - len * kotlin.math.cos(ang + 0.4)).toFloat(), (p.y - len * kotlin.math.sin(ang + 0.4)).toFloat())
+            arrowPath.close(); canvas.drawPath(arrowPath, objPaint)
+        }
+        val ang = kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())
+        if (arrows != 0) head(b, ang)
+        if (arrows == 2) head(a, ang + Math.PI)
+    }
+
+    fun drawEmoji(canvas: Canvas, it: DataItem) {
+        val d = it.data; val s = d.optDouble("s", 64.0).toFloat()
+        objText.textSize = s; objText.typeface = Typeface.DEFAULT; objText.color = 0xFF000000.toInt()
+        objText.textAlign = Paint.Align.CENTER
+        canvas.drawText(d.optString("e", "👍"), d.optDouble("x").toFloat(), d.optDouble("y").toFloat() + s * 0.35f, objText)
+        objText.textAlign = Paint.Align.LEFT
+    }
+
+    fun drawComment(canvas: Canvas, it: DataItem) {
+        val d = it.data; val x = d.optDouble("x").toFloat(); val y = d.optDouble("y").toFloat()
+        val done = d.optBoolean("done")
+        objPaint.style = Paint.Style.FILL; objPaint.color = d.optInt("c", 0xFF2F6BFF.toInt()); objPaint.alpha = if (done) 115 else 255
+        canvas.drawCircle(x + 22f, y - 22f, 22f, objPaint)
+        canvas.drawRect(x, y - 22f, x + 22f, y, objPaint)
+        objText.textSize = 20f; objText.typeface = Typeface.DEFAULT_BOLD; objText.color = 0xFFFFFFFF.toInt(); objText.textAlign = Paint.Align.CENTER
+        canvas.drawText(if (done) "✓" else d.optString("by", "?").take(1).uppercase(), x + 22f, y - 14f, objText)
+        val replies = d.optJSONArray("r")?.length() ?: 0
+        if (replies > 0) {
+            objPaint.color = 0xFFD93025.toInt(); objPaint.alpha = 255
+            canvas.drawCircle(x + 42f, y - 42f, 11f, objPaint)
+            objText.textSize = 13f; canvas.drawText(replies.toString(), x + 42f, y - 37.5f, objText)
+        }
+        objText.textAlign = Paint.Align.LEFT; objPaint.alpha = 255
     }
 
     fun drawInk(canvas: Canvas, item: InkItem, pageToScreen: Matrix) {

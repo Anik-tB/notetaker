@@ -190,6 +190,29 @@ input:focus, select:focus { border-color: var(--accent); }
   box-shadow: 0 0 0 2px var(--accent), 0 6px 18px rgba(0,0,0,0.18); overflow: hidden;
 }
 .ctx { top: 0; right: auto; min-width: 210px; }
+.more { top: auto; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 62px); right: auto; left: 50%; transform: translateX(-50%); width: min(380px, calc(100vw - 24px)); }
+.more-sec { font-size: 12px; color: var(--muted); font-weight: 600; padding: 6px 10px 2px; }
+.emojis { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px 6px; }
+.emojis button { font-size: 22px; padding: 4px 6px !important; border-radius: 10px; }
+.thread { top: 0; right: auto; width: min(320px, calc(100vw - 16px)); padding: 12px; gap: 8px; }
+.thread textarea { font: inherit; border: 1px solid var(--line); border-radius: 10px; padding: 8px; min-height: 64px; resize: vertical; background: var(--card); color: var(--ink); -webkit-user-select: text; user-select: text; }
+.th-head { display: flex; align-items: center; gap: 8px; }
+.th-head small, .th-reply small { color: var(--muted); }
+.th-head .grow { flex: 1; }
+.th-body { white-space: pre-wrap; padding: 2px 2px 6px; -webkit-user-select: text; user-select: text; }
+.th-reply { display: flex; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); white-space: pre-wrap; }
+.avatar.mini { width: 24px; height: 24px; font-size: 11px; cursor: default; }
+.thread .link { text-decoration: none; padding: 4px 6px !important; }
+.thread .danger { color: var(--danger); }
+.timer { position: fixed; top: calc(max(10px, env(safe-area-inset-top)) + 52px); left: 50%; transform: translateX(-50%); z-index: 6; border: 0;
+  padding: 8px 16px; font-weight: 700; font-size: 16px; font-variant-numeric: tabular-nums; cursor: pointer; color: var(--ink); }
+.timer.done { background: #d93025; color: #fff; }
+.timer.paused { opacity: 0.75; }
+.banner { position: fixed; top: calc(max(10px, env(safe-area-inset-top)) + 100px); left: 50%; transform: translateX(-50%); z-index: 6; padding: 6px 6px 6px 14px; gap: 10px; max-width: calc(100vw - 24px); }
+.primary.small { padding: 6px 12px; font-size: 13px; border-radius: 999px; }
+.present { position: fixed; top: calc(max(10px, env(safe-area-inset-top)) + 52px); left: 50%; transform: translateX(-50%); z-index: 7; gap: 6px; }
+#present-label { font-weight: 600; padding: 0 6px; max-width: 50vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.presenting #toolbar, body.presenting #pager { opacity: 0.25; }
 .ctx .key { float: right; color: var(--muted); font-size: 12px; margin-left: 18px; }
 
 #text-input {

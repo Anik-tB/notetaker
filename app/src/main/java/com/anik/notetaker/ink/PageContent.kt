@@ -49,8 +49,8 @@ class PageContent(items: List<PageItem> = emptyList()) {
 
     companion object {
         private const val MAGIC = 0x4E545047 // "NTPG"
-        /** 2: sticky notes section after images. */
-        private const val VERSION = 2
+        /** 2: sticky notes section after images. 3: board objects (JSON) after stickies. */
+        private const val VERSION = 3
 
         fun read(file: File): PageContent {
             if (!file.exists() || file.length() == 0L) return PageContent()
@@ -99,6 +99,13 @@ class PageContent(items: List<PageItem> = emptyList()) {
                         )
                     }
                 }
+                if (version >= 3) {
+                    repeat(input.readInt()) {
+                        val id = input.readLong()
+                        val bytes = ByteArray(input.readInt()).also { input.readFully(it) }
+                        runCatching { items += DataItem(id, org.json.JSONObject(String(bytes, Charsets.UTF_8))) }
+                    }
+                }
                 return PageContent(items)
             }
         }
@@ -111,6 +118,7 @@ class PageContent(items: List<PageItem> = emptyList()) {
             val texts = items.filterIsInstance<TextItem>()
             val images = items.filterIsInstance<ImageItem>()
             val stickies = items.filterIsInstance<StickyItem>()
+            val objects = items.filterIsInstance<DataItem>()
             val buf = ByteArrayOutputStream(4096)
             FileOutputStream(tmp).use { fos ->
                 DataOutputStream(BufferedOutputStream(fos, 1 shl 16)).let { out ->
@@ -147,6 +155,12 @@ class PageContent(items: List<PageItem> = emptyList()) {
                         out.writeFloat(st.x); out.writeFloat(st.y); out.writeFloat(st.w); out.writeFloat(st.h)
                         out.writeInt(st.color); out.writeFloat(st.fontSize)
                         out.writeUTF(st.text.take(20000))
+                    }
+                    out.writeInt(objects.size)
+                    for (o in objects) {
+                        out.writeLong(o.id)
+                        val bytes = o.data.toString().toByteArray(Charsets.UTF_8)
+                        out.writeInt(bytes.size); out.write(bytes)
                     }
                     out.flush()
                 }

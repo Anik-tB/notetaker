@@ -495,7 +495,11 @@ class CollabSession(
             }
             "sync" -> requestSync()
             "live" -> onLive(u, p)
-            "bye" -> { peerMap.remove(u); publishPeers(); view.redrawOverlay() }
+            "bye" -> { peerMap.remove(u)?.let { onActivity(it, null) }; publishPeers(); view.redrawOverlay() }
+            "react" -> {
+                floats += Float2(p.optString("e", "👍"), p.optString("pg"), p.optDouble("x").toFloat(), p.optDouble("y").toFloat(), System.currentTimeMillis())
+                view.redrawOverlay()
+            }
         }
     }
 
@@ -521,6 +525,40 @@ class CollabSession(
         var sx = Float.NaN
         var sy = Float.NaN
         val strokes = LinkedHashMap<String, LiveStroke>()
+        /** What they're doing right now (web "act"): moving items, drawing a shape/connector/frame, typing. */
+        var act: JSONObject? = null
+        var actAt = 0L
+        var mvPage: Long? = null
+        var mvIds: Set<Long> = emptySet()
+        val mvShown = FloatArray(5) // s, ox, oy, dx, dy (eased)
+    }
+
+    private class Float2(val e: String, val pageKey: String, val x: Float, val y: Float, val t0: Long)
+    private val floats = ArrayList<Float2>()
+    private val peerRenderer = com.anik.notetaker.ink.ItemRenderer()
+
+    private fun onActivity(peer: Peer, a: JSONObject?) {
+        peer.actAt = System.currentTimeMillis()
+        val isMove = a != null && a.optString("k") == "mv"
+        if (!isMove && peer.mvPage != null) { view.setRemoteHidden(peer.mvPage!!, null); peer.mvPage = null; peer.mvIds = emptySet() }
+        if (isMove) {
+            val pid = store.pageOf(a!!.optString("pg")) ?: return
+            val m = a.optJSONObject("m") ?: return
+            val ids = a.optJSONArray("ids")
+            if (ids != null) {
+                val set = (0 until ids.length()).mapNotNull { ids.optString(it).toLongOrNull() }.toSet()
+                if (peer.mvPage == null || set != peer.mvIds) {
+                    peer.mvPage?.let { if (it != pid) view.setRemoteHidden(it, null) }
+                    peer.mvPage = pid; peer.mvIds = set
+                    // connectors joined to the moving items are repainted with the page when the move lands
+                    view.setRemoteHidden(pid, set)
+                    peer.mvShown[0] = m.optDouble("s", 1.0).toFloat(); peer.mvShown[1] = m.optDouble("ox").toFloat()
+                    peer.mvShown[2] = m.optDouble("oy").toFloat(); peer.mvShown[3] = m.optDouble("dx").toFloat(); peer.mvShown[4] = m.optDouble("dy").toFloat()
+                }
+            }
+            if (peer.mvPage == null) return
+        }
+        peer.act = a
     }
 
     private val peerMap = LinkedHashMap<String, Peer>()
@@ -539,6 +577,7 @@ class CollabSession(
             if (changed && _following.value == u) followTo(peer)
             if (changed) publishPeers()
         }
+        if (p.has("act")) onActivity(peer, p.optJSONObject("act"))
         p.optJSONObject("cur")?.let { c ->
             peer.curKey = c.optString("pg"); peer.curX = c.optDouble("x").toFloat(); peer.curY = c.optDouble("y").toFloat()
             peer.curAt = System.currentTimeMillis()
@@ -564,7 +603,10 @@ class CollabSession(
 
     private fun liveDone(itemId: Long) {
         val sid = itemId.toString()
-        for (peer in peerMap.values) if (peer.strokes.remove(sid) != null) view.redrawOverlay()
+        for (peer in peerMap.values) {
+            if (peer.strokes.remove(sid) != null) view.redrawOverlay()
+            if (itemId in peer.mvIds) onActivity(peer, null) // the move landed
+        }
     }
 
     private fun publishPeers() {
@@ -660,7 +702,8 @@ class CollabSession(
         val it = peerMap.values.iterator()
         while (it.hasNext()) {
             val p = it.next()
-            if (now - p.seen > 10_000) { it.remove(); changed = true; continue }
+            if (now - p.seen > 10_000) { onActivity(p, null); it.remove(); changed = true; continue }
+            if (p.act != null && now - p.actAt > 4000) { onActivity(p, null); view.redrawOverlay() }
             // A finished stroke stays until the real one arrives (or 3 s, if that message was lost).
             if (p.strokes.values.removeAll { it.ended > 0 && now - it.ended > 3000 }) view.redrawOverlay()
         }
@@ -687,7 +730,7 @@ class CollabSession(
     private val rect = RectF()
 
     private fun drawPeers(canvas: Canvas) {
-        if (peerMap.isEmpty()) return
+        if (peerMap.isEmpty() && floats.isEmpty()) return
         val d = view.resources.displayMetrics.density
         var animating = false
         val now = System.currentTimeMillis()
@@ -716,6 +759,7 @@ class CollabSession(
                 canvas.drawPath(path, inkPaint)
                 canvas.restore()
             }
+            drawActivity(canvas, peer, d)?.let { if (it) animating = true }
             val key = peer.curKey ?: continue
             if (now - peer.curAt > 6000) continue
             val pid = store.pageOf(key) ?: continue
@@ -728,7 +772,90 @@ class CollabSession(
             if (hypot(pt[0] - peer.sx, pt[1] - peer.sy) > 0.5f) animating = true
             drawCursor(canvas, peer.sx, peer.sy, peer.color, peer.name, d)
         }
+        if (drawFloats(canvas, d)) animating = true
         if (animating) view.redrawOverlay()
+    }
+
+    /** Draws a peer's in-progress action; returns true while it still needs frames. */
+    private fun drawActivity(canvas: Canvas, peer: Peer, d: Float): Boolean? {
+        val a = peer.act ?: return null
+        val pid = store.pageOf(a.optString("pg")) ?: return null
+        if (!view.pageMatrix(pid, m)) return null
+        var anim = false
+        canvas.save()
+        canvas.concat(m)
+        when (a.optString("k")) {
+            "mv" -> {
+                val t = a.optJSONObject("m")
+                if (t != null && peer.mvPage == pid) {
+                    val target = floatArrayOf(t.optDouble("s", 1.0).toFloat(), t.optDouble("ox").toFloat(), t.optDouble("oy").toFloat(), t.optDouble("dx").toFloat(), t.optDouble("dy").toFloat())
+                    for (i in 0 until 5) { peer.mvShown[i] += (target[i] - peer.mvShown[i]) * 0.4f; if (kotlin.math.abs(target[i] - peer.mvShown[i]) > 0.05f) anim = true }
+                    val (sc, ox, oy, dx, dy) = peer.mvShown.toList()
+                    val all = session.content(pid)?.items ?: emptyList()
+                    val moving = all.filter { it.id in peer.mvIds }
+                    val mm = Matrix(m).apply { preTranslate(ox + dx, oy + dy); preScale(sc, sc); preTranslate(-ox, -oy) }
+                    canvas.translate(ox + dx, oy + dy); canvas.scale(sc, sc); canvas.translate(-ox, -oy)
+                    peerRenderer.drawItems(canvas, moving, mm, false, all)
+                }
+            }
+            "sh" -> a.optJSONArray("st")?.let { strokes ->
+                inkPaint.color = PenKind.of(a.optInt("kd")).paintColor(a.optInt("c")); inkPaint.strokeWidth = a.optDouble("sz", 4.0).toFloat(); inkPaint.pathEffect = null
+                for (i in 0 until strokes.length()) {
+                    val pts = strokes.optJSONArray(i) ?: continue
+                    path.rewind()
+                    for (j in 0 until pts.length() / 2) { val x = pts.optDouble(j * 2).toFloat(); val y = pts.optDouble(j * 2 + 1).toFloat(); if (j == 0) path.moveTo(x, y) else path.lineTo(x, y) }
+                    canvas.drawPath(path, inkPaint)
+                }
+            }
+            "cn" -> {
+                inkPaint.color = a.optInt("c", 0xFF5F6368.toInt()); inkPaint.strokeWidth = a.optDouble("s", 3.0).toFloat(); inkPaint.pathEffect = null
+                canvas.drawLine(a.optDouble("ax").toFloat(), a.optDouble("ay").toFloat(), a.optDouble("bx").toFloat(), a.optDouble("by").toFloat(), inkPaint)
+            }
+            "fr" -> {
+                inkPaint.color = peer.color; inkPaint.strokeWidth = 2f / view.zoomScale
+                inkPaint.pathEffect = DashPathEffect(floatArrayOf(6f / view.zoomScale, 4f / view.zoomScale), 0f)
+                val x = a.optDouble("x").toFloat(); val y = a.optDouble("y").toFloat()
+                canvas.drawRect(x, y, x + a.optDouble("w").toFloat(), y + a.optDouble("h").toFloat(), inkPaint)
+                inkPaint.pathEffect = null
+            }
+            "tx" -> {
+                val x = a.optDouble("x").toFloat(); val y = a.optDouble("y").toFloat(); val w = a.optDouble("w", 300.0).toFloat()
+                val v = a.optString("v")
+                val box: RectF
+                if (a.optInt("st") == 1) {
+                    val h = a.optDouble("h", 220.0).toFloat()
+                    peerRenderer.drawSticky(canvas, com.anik.notetaker.ink.StickyItem(-7L, x, y, w, h, a.optInt("c"), a.optDouble("ss", 36.0).toFloat(), v))
+                    box = RectF(x - 3, y - 3, x + w + 3, y + h + 3)
+                } else {
+                    val t = com.anik.notetaker.ink.TextItem(-(v.hashCode().toLong() and 0xFFFFFFF) - 10, x, y, w, v, a.optDouble("s", 26.0).toFloat(), a.optInt("c", 0xFF111111.toInt()), a.optBoolean("b"))
+                    peerRenderer.drawText(canvas, t)
+                    box = RectF(x - 4, y - 2, x + w + 4, y + t.measuredHeight + 2)
+                }
+                inkPaint.color = peer.color; inkPaint.strokeWidth = 2f / view.zoomScale
+                inkPaint.pathEffect = DashPathEffect(floatArrayOf(6f / view.zoomScale, 4f / view.zoomScale), 0f)
+                canvas.drawRect(box, inkPaint); inkPaint.pathEffect = null
+                anim = true
+            }
+        }
+        canvas.restore()
+        return anim
+    }
+
+    private fun drawFloats(canvas: Canvas, d: Float): Boolean {
+        if (floats.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        floats.removeAll { now - it.t0 > 1800 }
+        label.textAlign = Paint.Align.CENTER
+        for (f in floats) {
+            val pid = store.pageOf(f.pageKey) ?: continue
+            if (!view.pageMatrix(pid, m)) continue
+            pt[0] = f.x; pt[1] = f.y; m.mapPoints(pt)
+            val k = (now - f.t0) / 1800f
+            label.textSize = 40f * d; label.alpha = (minOf(1f, (1 - k) * 2) * 255).toInt()
+            canvas.drawText(f.e, pt[0] + kotlin.math.sin(k * 9f) * 12f * d, pt[1] - k * 170f * d, label)
+        }
+        label.alpha = 255; label.textAlign = Paint.Align.LEFT
+        return floats.isNotEmpty()
     }
 
     private fun drawCursor(canvas: Canvas, x: Float, y: Float, color: Int, name: String, d: Float) {

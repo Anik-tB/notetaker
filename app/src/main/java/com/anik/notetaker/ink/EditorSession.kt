@@ -183,7 +183,10 @@ class EditorSession(
         return RectF(all.first().bounds).apply { all.forEach { union(it.bounds) } }
     }
 
-    private fun changed(pageId: Long, area: RectF?, added: List<PageItem>? = null) {
+    private fun changed(pageId: Long, areaIn: RectF?, addedIn: List<PageItem>? = null) {
+        val hasConn = contents[pageId]?.items?.any { it is DataItem && it.kind == "conn" } == true
+        val area = if (hasConn) null else areaIn
+        val added = if (hasConn) null else addedIn
         everChanged = true
         maybeGrow(pageId, added)
         dirty += pageId

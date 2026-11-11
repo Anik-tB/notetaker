@@ -427,6 +427,17 @@
       it.b = { x0: d.x, y0: d.y, x1: d.x + d.w, y1: d.y + Math.max(1, it.lines.length) * d.s * 1.35 };
     } else if (d.t === "img") {
       it.b = { x0: Math.min(d.x0, d.x1), y0: Math.min(d.y0, d.y1), x1: Math.max(d.x0, d.x1), y1: Math.max(d.y0, d.y1) };
+    } else if (d.t === "frame") {
+      it.b = { x0: d.x, y0: d.y - 44, x1: d.x + d.w, y1: d.y + d.h };
+    } else if (d.t === "conn") {
+      const e = it.ends = connEnds(it), pad = (d.s || 3) * 5 + 14;
+      it.b = { x0: Math.min(e.ax, e.bx) - pad, y0: Math.min(e.ay, e.by) - pad, x1: Math.max(e.ax, e.bx) + pad, y1: Math.max(e.ay, e.by) + pad };
+    } else if (d.t === "cmt") {
+      it.b = { x0: d.x, y0: d.y - 44, x1: d.x + 44, y1: d.y };
+    } else if (d.t === "emo") {
+      const h = (d.s || 64) / 2; it.b = { x0: d.x - h, y0: d.y - h, x1: d.x + h, y1: d.y + h };
+    } else if (d.t === "timer" || d.t === "vote" || d.t === "votes") {
+      it.meta = true; it.b = { x0: -1e7, y0: -1e7, x1: -1e7, y1: -1e7 };
     } else if (d.t === "sticky") {
       it.fit = fitSticky(d);
       it.b = { x0: d.x, y0: d.y, x1: d.x + d.w, y1: d.y + d.h + 6 }; // + shadow
@@ -483,6 +494,26 @@
       c.fillStyle = darkPaper && (d.c >>> 0) === 0xFF000000 ? "#fff" : css(d.c);
       c.font = FONT(d); c.textBaseline = "alphabetic";
       it.lines.forEach((ln, i) => c.fillText(ln, d.x, d.y + d.s * (1.0 + i * 1.35)));
+    } else if (d.t === "frame") {
+      c.save();
+      c.fillStyle = css(d.c); c.fillRect(d.x, d.y, d.w, d.h);
+      c.strokeStyle = darkPaper ? "rgba(255,255,255,0.25)" : "rgba(0,0,0,0.16)"; c.lineWidth = 2; c.strokeRect(d.x, d.y, d.w, d.h);
+      c.fillStyle = darkPaper ? "rgba(255,255,255,0.8)" : "rgba(40,44,52,0.75)"; c.font = "600 26px system-ui, -apple-system, Roboto, sans-serif";
+      c.textBaseline = "alphabetic"; c.fillText((d.v || "Frame").slice(0, 80), d.x + 2, d.y - 14);
+      c.restore();
+    } else if (d.t === "conn") {
+      c.save(); drawConnector(c, it.ends || connEnds(it), d.c, d.s, d.ar); c.restore();
+    } else if (d.t === "cmt") {
+      c.save();
+      c.globalAlpha = d.done ? 0.45 : 1;
+      c.fillStyle = css(d.c); c.beginPath(); c.moveTo(d.x, d.y); c.lineTo(d.x, d.y - 22); c.arc(d.x + 22, d.y - 22, 22, Math.PI, Math.PI / 2, false); c.closePath(); c.fill();
+      c.strokeStyle = "#fff"; c.lineWidth = 3; c.stroke();
+      c.fillStyle = "#fff"; c.font = "bold 20px system-ui, sans-serif"; c.textAlign = "center"; c.textBaseline = "middle";
+      c.fillText(d.done ? "✓" : (d.by || "?").charAt(0).toUpperCase(), d.x + 22, d.y - 21);
+      if ((d.r || []).length) { c.fillStyle = "#d93025"; c.beginPath(); c.arc(d.x + 42, d.y - 42, 11, 0, 7); c.fill(); c.fillStyle = "#fff"; c.font = "bold 13px system-ui"; c.fillText(String(d.r.length), d.x + 42, d.y - 41); }
+      c.restore();
+    } else if (d.t === "emo") {
+      c.save(); c.font = EMOJI_FONT(d.s || 64); c.textAlign = "center"; c.textBaseline = "middle"; c.fillText(d.e || "👍", d.x, d.y + (d.s || 64) * 0.05); c.restore();
     } else if (d.t === "sticky") {
       const f = it.fit || (it.fit = fitSticky(d)), r = Math.min(d.w, d.h) * 0.03;
       c.save();
@@ -501,7 +532,8 @@
     }
   }
   // images, then sticky notes, then highlighter, ink and typed text (so you can write on a sticky)
-  const zOrder = it => (it.data.t === "img" ? -2 : it.data.t === "sticky" ? -1 : it.data.t === "ink" ? (it.data.k === K.HIGHLIGHTER ? 0 : 1) : 2);
+  const Z = { frame: -3, img: -2, sticky: -1, conn: 0.5, text: 2, emo: 3, cmt: 4 };
+  const zOrder = it => it.data.t === "ink" ? (it.data.k === K.HIGHLIGHTER ? 0 : 1) : (Z[it.data.t] ?? 2);
   const sorted = list => list.sort((a, b) => zOrder(a) - zOrder(b) || a.n - b.n);
 
   /** Moves/scales item data: x' = ox + (x - ox) * s + dx. Returns new data (same item id is kept by callers). */
@@ -515,6 +547,10 @@
     if (d.t === "text") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), w: r1(d.w * s), s: clamp(r1(d.s * s), 6, 400) });
     if (d.t === "img") return Object.assign({}, d, { x0: X(d.x0), y0: Y(d.y0), x1: X(d.x1), y1: Y(d.y1) });
     if (d.t === "sticky") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), w: r1(Math.max(40, d.w * s)), h: r1(Math.max(40, d.h * s)), s: clamp(r1(d.s * s), 8, 400) });
+    if (d.t === "frame") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), w: r1(Math.max(60, d.w * s)), h: r1(Math.max(60, d.h * s)) });
+    if (d.t === "conn") return Object.assign({}, d, { a: Object.assign({}, d.a, { x: X(d.a.x), y: Y(d.a.y) }), b: Object.assign({}, d.b, { x: X(d.b.x), y: Y(d.b.y) }) });
+    if (d.t === "cmt") return Object.assign({}, d, { x: X(d.x), y: Y(d.y) });
+    if (d.t === "emo") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), s: clamp(r1((d.s || 64) * s), 16, 600) });
     return d;
   }
 
@@ -582,7 +618,7 @@
     else if (!page.bg) drawTemplate(c, page, top, bottom);
     const dark = isDark(page.paper), list = [];
     const editingIds = new Set(); for (const p of peers.values()) if (p.tx && p.tx.id) editingIds.add(p.tx.id);
-    for (const it of pageItems(page.key).values()) if (it.b.y1 >= top && it.b.y0 <= bottom && it.b.x1 >= left - 6 && it.b.x0 <= right + 6 && !it.hidden && !editingIds.has(it.id) && !(skip && skip.has(it.id))) list.push(it);
+    for (const it of pageItems(page.key).values()) if (it.b.y1 >= top && it.b.y0 <= bottom && it.b.x1 >= left - 6 && it.b.x0 <= right + 6 && !it.hidden && !it.meta && !editingIds.has(it.id) && !(skip && skip.has(it.id))) list.push(it);
     for (const it of sorted(list)) drawItem(c, it, dark);
     c.restore();
   }
@@ -700,6 +736,7 @@
       if (!p.mv || p.mv.pg !== key) continue;
       if (!set) set = p.mv.ids; else { set = new Set(set); p.mv.ids.forEach(i => set.add(i)); }
     }
+    if (set) { const all = new Set(set); attachedConns(key, set).forEach(c => all.add(c.id)); return all; }
     return set;
   }
   function addToTiles(it) {
@@ -799,6 +836,27 @@
       } else withPage(local.page, () => { ctx.fillStyle = css(local.c, paintAlpha(local.k)); ctx.fill(inkPath({ k: local.k, s: local.s, p: local.p })); });
     }
     if (shapeDraft) for (const st of shapeDraft.strokes) drawPolyline(shapeDraft.key, shapeDraft.k, shapeDraft.c, shapeDraft.s, st);
+    if (connDraft) withPage(connDraft.key, () => {
+      if (connDraft.target) { const b = connDraft.target.b; ctx.strokeStyle = "#2f6bff"; ctx.lineWidth = 2 / zoom; ctx.setLineDash([5 / zoom, 4 / zoom]); ctx.strokeRect(b.x0 - 8, b.y0 - 8, b.x1 - b.x0 + 16, b.y1 - b.y0 + 16); ctx.setLineDash([]); }
+      drawConnector(ctx, draftConnEnds(connDraft), hexToArgb(penColor), Math.max(2, Math.min(penSize, 8)), 1);
+    });
+    if (frameDraft) withPage(frameDraft.key, () => {
+      const a = frameDraft.a, b = frameDraft.b;
+      ctx.fillStyle = "rgba(255,255,255,0.6)"; ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+      ctx.strokeStyle = "#2f6bff"; ctx.lineWidth = 2 / zoom; ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    });
+    drawVoteBadges();
+    // floating reactions (everyone's), rising and fading out
+    for (let i = floats.length - 1; i >= 0; i--) {
+      const f = floats[i], k = (now - f.t0) / 1800, s = slotOf(f.pg);
+      if (k >= 1 || !s) { floats.splice(i, 1); continue; }
+      const p = toScreen(s, f.x, f.y);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = Math.min(1, (1 - k) * 2);
+      ctx.font = EMOJI_FONT(46); ctx.textAlign = "center"; ctx.fillText(f.e, p.x + Math.sin(k * 9) * 12, p.y - k * 170);
+      ctx.font = "bold 12px system-ui"; ctx.fillStyle = "#666"; if (f.n && f.u !== me.id) ctx.fillText(f.n.split(" ")[0], p.x, p.y - k * 170 + 28);
+      ctx.globalAlpha = 1; ctx.textAlign = "start";
+    }
+    if (floats.length) render();
     // lasso path
     if (lasso && lasso.pts.length > 2) withPage(lasso.key, () => {
       ctx.beginPath(); ctx.moveTo(lasso.pts[0], lasso.pts[1]);
@@ -814,6 +872,7 @@
         ctx.translate(m.ox + m.dx, m.oy + m.dy); ctx.scale(m.s, m.s); ctx.translate(-m.ox, -m.oy);
         for (const it of sorted(sel.items.slice())) drawItem(ctx, it, dark);
       });
+      if (sel.dragging && sel.m) drawMovingConns(sel.key, sel.ids, sel.m);
       const r = selScreenRect();
       if (r) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -854,6 +913,9 @@
         });
       }
       if (peer.sh) for (const st of peer.sh.st || []) drawPolyline(peer.sh.pg, peer.sh.kd, peer.sh.c, peer.sh.sz, st);
+      if (peer.mv) drawMovingConns(peer.mv.pg, peer.mv.ids, peer.mv.shown);
+      if (peer.cn) withPage(peer.cn.pg, () => drawConnector(ctx, { ax: peer.cn.ax, ay: peer.cn.ay, bx: peer.cn.bx, by: peer.cn.by }, peer.cn.c, peer.cn.s, 1));
+      if (peer.fr) withPage(peer.fr.pg, () => { ctx.strokeStyle = css(peer.c); ctx.lineWidth = 2 / zoom; ctx.setLineDash([6 / zoom, 4 / zoom]); ctx.strokeRect(peer.fr.x, peer.fr.y, peer.fr.w, peer.fr.h); });
       if (peer.tx) {
         const t = peer.tx, page = pageByKey(t.pg);
         if (page && t.st) withPage(t.pg, () => { // a sticky being typed on
@@ -912,6 +974,8 @@
     for (const it of put) { const old = m.get(it.id); if (old) { grow(old.b); onlyAdds = false; } m.set(it.id, it); grow(it.b); }
     if (!dirty) return;
     if (onlyAdds) put.forEach(addToTiles); else invalidate(key, dirty.y0, dirty.y1);
+    refreshConnectors(key, new Set([...removeIds, ...put.map(i => i.id)]));
+    if (put.some(i => i.meta) || removeIds.some(id => !/^[0-9]+$/.test(id))) setTimeout(refreshMeta, 0);
     if (sel && sel.key === key && !sel.dragging) {
       const still = sel.items.map(i => m.get(i.id)).filter(Boolean);
       if (still.length) setSelection(key, still); else clearSelection();
@@ -1095,6 +1159,7 @@
       applyRows((p.put || []).map(o => ({ id: o.id, page: p.pg, data: o.data })).concat((p.del || []).map(id => ({ id, page: p.pg, del: true }))));
     } else if (event === "sync") sync();
     else if (event === "bye") { peers.delete(p.u); renderPeople(); render(); }
+    else if (event === "react" && p.e) { floats.push(Object.assign({ t0: performance.now() }, p)); render(); }
     else if (event === "live") onLive(p);
   }
   function onLive(p) {
@@ -1129,6 +1194,8 @@
       if (peer.mv) { const k = peer.mv.pg; peer.mv = null; invalidate(k, -1e9, 1e9); }
     }
     peer.sh = a && a.k === "sh" ? a : null;
+    peer.cn = a && a.k === "cn" ? a : null;
+    peer.fr = a && a.k === "fr" ? a : null;
     const tx = a && a.k === "tx" ? a : null;
     const was = peer.tx && peer.tx.id ? peer.tx : null;
     if (was && (!tx || tx.id !== was.id)) invalidate(was.pg, -1e9, 1e9);   // their edited text box shows again
@@ -1180,7 +1247,7 @@
     for (const [u, p] of peers) {
       if (now - p.seen > 10000) { peers.delete(u); changed = true; if (following === u) following = null; continue; }
       for (const [id, st] of p.strokes) if (st.ended && now - st.ended > 3000) { p.strokes.delete(id); render(); }
-      if ((p.mv || p.sh || p.tx) && now - (p.actAt || 0) > 4000) { onActivity(p, null); render(); }
+      if ((p.mv || p.sh || p.tx || p.cn || p.fr) && now - (p.actAt || 0) > 4000) { onActivity(p, null); render(); }
     }
     if (changed) { renderPeople(); render(); }
     if (!channel || !channel.joined) return;
@@ -1213,6 +1280,8 @@
   const rm = m => ({ s: Math.round(m.s * 1000) / 1000, ox: r1(m.ox), oy: r1(m.oy), dx: r1(m.dx), dy: r1(m.dy) });
   function myActivity() {
     if (sel && sel.dragging && sel.m) return { k: "mv", pg: sel.key, key: sel.dragKey, m: rm(sel.m) };
+    if (connDraft) { const e = draftConnEnds(connDraft); return { k: "cn", pg: connDraft.key, ax: r1(e.ax), ay: r1(e.ay), bx: r1(e.bx), by: r1(e.by), c: hexToArgb(penColor), s: Math.max(2, Math.min(penSize, 8)) }; }
+    if (frameDraft) { const a = frameDraft.a, b = frameDraft.b; return { k: "fr", pg: frameDraft.key, x: r1(Math.min(a.x, b.x)), y: r1(Math.min(a.y, b.y)), w: r1(Math.abs(b.x - a.x)), h: r1(Math.abs(b.y - a.y)) }; }
     if (shapeDraft && shapeDraft.strokes.length) return { k: "sh", pg: shapeDraft.key, kd: shapeDraft.k, c: shapeDraft.c, sz: shapeDraft.s, st: shapeDraft.strokes.map(a => a.map(r1)) };
     if (editing) return { k: "tx", pg: editing.key, x: r1(editing.x), y: r1(editing.y), w: r1(editing.w), s: editing.size, c: editing.color, b: editing.bold, v: ta.value.slice(0, 2000), id: editing.existing ? editing.existing.id : null,
       ...(editing.sticky ? { st: 1, h: r1(editing.h), ss: editing.existing.data.s } : {}) };
@@ -1238,7 +1307,8 @@
     tool = t;
     document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("active", b.dataset.tool === t));
     $("pen-kinds").classList.add("hidden"); $("shape-kinds").classList.add("hidden");
-    canvas.style.cursor = { hand: "grab", text: "text", eraser: "none", lasso: "default", sticky: "copy" }[t] || "crosshair";
+    canvas.style.cursor = { hand: "grab", text: "text", eraser: "none", lasso: "default", sticky: "copy", comment: "copy", emoji: "copy" }[t] || "crosshair";
+    $("more").classList.add("hidden");
     buildPalette(); render();
   }
   function buildPalette() {
@@ -1380,7 +1450,14 @@
     for (const it of pageItems(s.page.key).values()) {
       const b = it.b;
       if (pt.x < b.x0 - r || pt.x > b.x1 + r || pt.y < b.y0 - r || pt.y > b.y1 + r) continue;
-      if (it.data.t !== "ink") { if (it.data.t === "text" || it.data.t === "sticky") hits.push(it); continue; } // images: delete with the lasso
+      if (it.meta) continue;
+      if (it.data.t === "conn") {
+        const e = it.ends || connEnds(it), dx = e.bx - e.ax, dy = e.by - e.ay, L2 = dx * dx + dy * dy || 1;
+        const t = clamp(((pt.x - e.ax) * dx + (pt.y - e.ay) * dy) / L2, 0, 1);
+        if (Math.hypot(pt.x - (e.ax + t * dx), pt.y - (e.ay + t * dy)) <= r + (it.data.s || 3)) hits.push(it);
+        continue;
+      }
+      if (it.data.t !== "ink") { if (it.data.t === "text" || it.data.t === "sticky" || it.data.t === "emo") hits.push(it); continue; } // images, frames, comments: delete with the lasso
       const p = it.data.p, rr = r + it.data.s / 2;
       for (let i = 0; i < p.length; i += 4) if (Math.hypot(p[i] - pt.x, p[i + 1] - pt.y) <= rr) { hits.push(it); break; }
     }
@@ -1405,9 +1482,16 @@
   }
   function finishLasso() {
     const l = lasso; lasso = null;
-    if (!l || l.pts.length < 6) { render(); return; }
+    if (!l) { render(); return; }
+    if (l.pts.length < 6 || Math.hypot(l.pts[l.pts.length - 2] - l.pts[0], l.pts[l.pts.length - 1] - l.pts[1]) < 6 && l.pts.length < 16) {
+      // a click with the lasso selects the thing under it
+      const hit = pickAt(l.slot, { x: l.pts[0], y: l.pts[1] });
+      if (hit) setSelection(l.key, [hit]); else render();
+      return;
+    }
     const hits = [];
     for (const it of pageItems(l.key).values()) {
+      if (it.meta) continue;
       const b = it.b;
       if (pointInPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, l.pts)) { hits.push(it); continue; }
       if (it.data.t === "ink") {
@@ -1457,7 +1541,38 @@
       b.onclick = () => recolorSelection(hexToArgb(c)); box.appendChild(b);
     }
   }
+  /** Topmost item under page point pt (frames only by their title or when nothing else is there). */
+  function pickAt(s, pt) {
+    let best = null, frame = null;
+    for (const it of pageItems(s.page.key).values()) {
+      if (it.meta) continue;
+      const b = it.b, m = 8 / zoom;
+      if (pt.x < b.x0 - m || pt.x > b.x1 + m || pt.y < b.y0 - m || pt.y > b.y1 + m) continue;
+      if (it.data.t === "frame") { if (pt.y < it.data.y || !frame) frame = it; if (pt.y >= it.data.y) continue; return it; }
+      if (it.data.t === "ink") {
+        const p = it.data.p, rr = it.data.s / 2 + 10 / zoom; let near = false;
+        for (let i = 0; i < p.length && !near; i += 4) near = Math.hypot(p[i] - pt.x, p[i + 1] - pt.y) <= rr;
+        if (!near) continue;
+      }
+      if (it.data.t === "conn") {
+        const e = it.ends, dx = e.bx - e.ax, dy = e.by - e.ay, L2 = dx * dx + dy * dy || 1, t = clamp(((pt.x - e.ax) * dx + (pt.y - e.ay) * dy) / L2, 0, 1);
+        if (Math.hypot(pt.x - (e.ax + t * dx), pt.y - (e.ay + t * dy)) > 12 / zoom + (it.data.s || 3)) continue;
+      }
+      if (!best || zOrder(it) > zOrder(best) || (zOrder(it) === zOrder(best) && it.n > best.n)) best = it;
+    }
+    return best || frame;
+  }
   function beginSelDrag(mode, pt) {
+    // Moving a frame takes everything inside it along.
+    if (mode === "move" && sel.items.some(it => it.data.t === "frame")) {
+      for (const f of sel.items.filter(it => it.data.t === "frame")) {
+        const d = f.data;
+        for (const it of pageItems(sel.key).values()) {
+          if (it.meta || sel.ids.has(it.id) || it.data.t === "conn") continue;
+          if (it.b.x0 >= d.x - 2 && it.b.x1 <= d.x + d.w + 2 && it.b.y0 >= d.y - 2 && it.b.y1 <= d.y + d.h + 8) { sel.items.push(it); sel.ids.add(it.id); }
+        }
+      }
+    }
     sel.dragging = true; sel.mode = mode; sel.start = pt; sel.dragKey = randomKey(6);
     sel.m = { s: 1, ox: sel.box.x0, oy: sel.box.y0, dx: 0, dy: 0 };
     invalidate(sel.key, sel.box.y0, sel.box.y1);
@@ -1499,7 +1614,7 @@
   function clipPayload() {
     if (!sel) return null;
     const b = sel.box, cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
-    return { v: 1, items: sel.items.map(it => transformData(it.data, 1, 0, 0, -cx, -cy)) };
+    return { v: 1, items: sel.items.filter(it => !it.meta).map(it => Object.assign(transformData(it.data, 1, 0, 0, -cx, -cy), { _id: it.id })) };
   }
   function clipText(payload) {
     const t = payload.items.filter(d => (d.t === "text" || d.t === "sticky") && d.v).map(d => d.v).join("\n\n");
@@ -1554,12 +1669,27 @@
     const c = p && slotAt(p.x, p.y) === s ? toPage(s, p.x, p.y) : toPage(s, W / 2, H / 2);
     return { s, x: clamp(c.x, 0, s.page.w), y: clamp(c.y, 0, s.page.h) };
   }
+  /** Adds copies of item data (offset by dx, dy) with fresh ids; connectors keep pointing at the copied items. */
+  function pasteItemsAt(s, items, dx, dy) {
+    const ids = new Map();
+    for (const d of items) if (d._id) ids.set(d._id, newId());
+    const list = items.map(d => {
+      const nd = transformData(d, 1, 0, 0, dx, dy);
+      const id = (d._id && ids.get(d._id)) || newId();
+      delete nd._id;
+      if (nd.t === "conn") for (const end of ["a", "b"]) { const e = Object.assign({}, nd[end]); if (e.id) { if (ids.has(e.id)) e.id = ids.get(e.id); else delete e.id; } nd[end] = e; }
+      return makeItem(id, s.page.key, nd);
+    });
+    commit(s.page.key, [], list);
+    list.filter(it => it.data.t === "conn").forEach(measure);
+    refreshConnectors(s.page.key, new Set(list.map(i => i.id)));
+    if (tool !== "lasso") setTool("lasso");
+    setSelection(s.page.key, list);
+    return list;
+  }
   function pasteItems(items, at) {
     const t = pasteTarget(at); if (!t || !items || !items.length) return false;
-    const list = items.map(d => makeItem(newId(), t.s.page.key, transformData(d, 1, 0, 0, t.x, t.y)));
-    commit(t.s.page.key, [], list);
-    if (tool !== "lasso") setTool("lasso");
-    setSelection(t.s.page.key, list);
+    const list = pasteItemsAt(t.s, items, t.x, t.y);
     toast(`Pasted ${list.length} item${list.length > 1 ? "s" : ""}`, 1500);
     return true;
   }
@@ -1660,7 +1790,7 @@
   /** Pen colours recolour ink and text; sticky colours ([sticky]) recolour sticky notes. */
   function recolorSelection(c, sticky) {
     if (!sel) return;
-    const ok = it => sticky ? it.data.t === "sticky" : (it.data.t === "ink" || it.data.t === "text");
+    const ok = it => sticky ? it.data.t === "sticky" : (it.data.t === "ink" || it.data.t === "text" || it.data.t === "conn");
     const changed = sel.items.filter(ok).map(it => makeItem(it.id, it.page, Object.assign({}, it.data, { c })));
     if (!changed.length) return;
     const old = sel.items.filter(ok);
@@ -1786,6 +1916,17 @@
     if (panTool) { panning = { x: e.offsetX, y: e.offsetY }; canvas.style.cursor = "grabbing"; return; }
     if (e.button !== 0 && e.pointerType === "mouse") return;
     const s = slotAt(e.offsetX, e.offsetY);
+    closeThread();
+    if (s && tool !== "eraser") {
+      const pt0 = toPage(s, e.offsetX, e.offsetY), pin = commentAt(s, pt0);
+      if (pin) { openThread(pin); return; }
+      const v = voteState();
+      if (v && v.on) { const stk = stickyAt(s, pt0); if (stk) { toggleVote(stk); return; } }
+    }
+    if (tool === "connector" && s) { startConn(s, e); return; }
+    if (tool === "frame" && s) { const p0 = toPage(s, e.offsetX, e.offsetY); frameDraft = { key: s.page.key, slot: s, a: p0, b: p0 }; return; }
+    if (tool === "comment" && s) { addComment(s, toPage(s, e.offsetX, e.offsetY)); return; }
+    if (tool === "emoji" && s) { stampAt(s, toPage(s, e.offsetX, e.offsetY)); return; }
     if (tool === "text" || tool === "sticky") {
       const hit = s && stickyAt(s, toPage(s, e.offsetX, e.offsetY));
       if (hit) { openSticky(hit); return; }
@@ -1816,6 +1957,8 @@
     const pt = toPage(s, e.offsetX, e.offsetY);
     const st = stickyAt(s, pt);
     if (st) { clearSelection(); if (local) endStroke(true); openSticky(st); return; }
+    const fr0 = [...pageItems(s.page.key).values()].find(it => it.data.t === "frame" && pt.x >= it.data.x && pt.x <= it.data.x + it.data.w && pt.y >= it.data.y - 44 && pt.y < it.data.y);
+    if (fr0) { prompt2("Rename frame", fr0.data.v).then(t => { if (t) renameFrame(fr0, t); }); return; }
     const hit = [...pageItems(s.page.key).values()].reverse().find(it => it.data.t === "text" && pt.x >= it.b.x0 && pt.x <= it.b.x1 && pt.y >= it.b.y0 && pt.y <= it.b.y1);
     if (hit) { clearSelection(); openText(e.offsetX, e.offsetY, hit); }
   });
@@ -1840,6 +1983,8 @@
       return;
     }
     if (shapeDraft) { updateShape(e); return; }
+    if (connDraft) { moveConn(e); return; }
+    if (frameDraft) { const p = toPage(frameDraft.slot, e.offsetX, e.offsetY); frameDraft.b = { x: r1(p.x), y: r1(p.y) }; cur = { pg: frameDraft.key, x: r1(p.x), y: r1(p.y) }; curDirty = true; render(); return; }
     if (lasso) { const p = toPage(lasso.slot, e.offsetX, e.offsetY); lasso.pts.push(p.x, p.y); render(); return; }
     if (sel && sel.dragging) { moveSelDrag(toPage(slotOf(sel.key), e.offsetX, e.offsetY)); return; }
     if (tool === "eraser" && (e.buttons & 1)) eraseAt(e.offsetX, e.offsetY);
@@ -1859,6 +2004,8 @@
     if (panning) { panning = null; canvas.style.cursor = tool === "hand" || spaceDown ? "grab" : canvas.style.cursor; setTool(tool); return; }
     if (local) endStroke(e.type === "pointercancel");
     if (shapeDraft) endShape();
+    if (connDraft) endConn();
+    if (frameDraft) endFrame();
     if (lasso) finishLasso();
     if (sel && sel.dragging) endSelDrag();
     finishErase();
@@ -1912,14 +2059,391 @@
     if (mod && k === "f") { e.preventDefault(); searchDialog(); return; }
     if (mod) return;
     if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); deleteSelection(); return; }
-    if (e.key === "Escape") { clearSelection(); closeContext(); $("menu").classList.add("hidden"); return; }
+    if (e.key === "Escape") { stopPresent(); closeThread(); clearSelection(); closeContext(); $("more").classList.add("hidden"); $("menu").classList.add("hidden"); return; }
     if (e.key === " ") { spaceDown = true; canvas.style.cursor = "grab"; e.preventDefault(); return; }
-    const map = { p: "pen", h: "highlighter", e: "eraser", t: "text", l: "lasso", s: "shape", n: "sticky" };
+    const map = { p: "pen", h: "highlighter", e: "eraser", t: "text", l: "lasso", s: "shape", n: "sticky", c: "connector", f: "frame", m: "comment" };
+    if (presenting && (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === " ")) { e.preventDefault(); present(presenting.i + 1); return; }
+    if (presenting && (e.key === "ArrowLeft" || e.key === "ArrowUp")) { e.preventDefault(); present(presenting.i - 1); return; }
     if (map[k]) setTool(map[k]);
     if (e.key === "PageDown") { scrollTo(camY + H * 0.85); stopFollow(); }
     if (e.key === "PageUp") { scrollTo(camY - H * 0.85); stopFollow(); }
   });
   window.addEventListener("keyup", e => { if (e.key === " ") { spaceDown = false; setTool(tool); } });
+
+  // ================================================================== BOARD OBJECTS
+  // Connectors, frames, comments, emoji, shared timer, voting, templates (Miro-style).
+
+  // ---------------------------------------------------------------- connectors
+  function anchorBox(pageKey, end, xf) {
+    if (!end || !end.id) return null;
+    const t = pageItems(pageKey).get(end.id);
+    if (!t || t.data.t === "conn" || t.meta) return null;
+    let b = t.data.t === "frame" ? { x0: t.data.x, y0: t.data.y, x1: t.data.x + t.data.w, y1: t.data.y + t.data.h } : t.b;
+    if (t.data.t === "sticky") b = { x0: t.data.x, y0: t.data.y, x1: t.data.x + t.data.w, y1: t.data.y + t.data.h };
+    return xf ? xf(end.id, b) : b;
+  }
+  function clipToBox(b, cx, cy, tx, ty) {
+    const dx = tx - cx, dy = ty - cy;
+    if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return [cx, cy];
+    const hw = (b.x1 - b.x0) / 2 + 8, hh = (b.y1 - b.y0) / 2 + 8;
+    const k = Math.min(Math.abs(dx) > 1e-6 ? hw / Math.abs(dx) : Infinity, Math.abs(dy) > 1e-6 ? hh / Math.abs(dy) : Infinity, 1);
+    return [cx + dx * k, cy + dy * k];
+  }
+  /** Where a connector's two ends are now (following the items they're attached to). */
+  function connEnds(it, xf) {
+    const d = it.data, A = anchorBox(it.page, d.a, xf), B = anchorBox(it.page, d.b, xf);
+    const acx = A ? (A.x0 + A.x1) / 2 : d.a.x, acy = A ? (A.y0 + A.y1) / 2 : d.a.y;
+    const bcx = B ? (B.x0 + B.x1) / 2 : d.b.x, bcy = B ? (B.y0 + B.y1) / 2 : d.b.y;
+    const [ax, ay] = A ? clipToBox(A, acx, acy, bcx, bcy) : [acx, acy];
+    const [bx, by] = B ? clipToBox(B, bcx, bcy, acx, acy) : [bcx, bcy];
+    return { ax, ay, bx, by };
+  }
+  function drawConnector(c, e, color, size, arrows) {
+    const s = size || 3, L = Math.max(14, s * 5), ang = Math.atan2(e.by - e.ay, e.bx - e.ax);
+    c.strokeStyle = css(color); c.fillStyle = css(color); c.lineWidth = s; c.lineCap = "round"; c.lineJoin = "round";
+    c.beginPath(); c.moveTo(e.ax, e.ay); c.lineTo(e.bx, e.by); c.stroke();
+    const head = (x, y, a) => { c.beginPath(); c.moveTo(x, y); c.lineTo(x - L * Math.cos(a - 0.4), y - L * Math.sin(a - 0.4)); c.lineTo(x - L * Math.cos(a + 0.4), y - L * Math.sin(a + 0.4)); c.closePath(); c.fill(); };
+    if (arrows !== 0) head(e.bx, e.by, ang);
+    if (arrows === 2) head(e.ax, e.ay, ang + Math.PI);
+  }
+  /** Re-measures connectors attached to [ids] on a page (their ends moved) and repaints them. */
+  function refreshConnectors(key, ids) {
+    if (!ids.size) return;
+    for (const c of pageItems(key).values()) {
+      if (c.data.t !== "conn") continue;
+      if (!ids.has(c.data.a.id) && !ids.has(c.data.b.id) && !ids.has(c.id)) continue;
+      const old = c.b; measure(c);
+      invalidate(key, Math.min(old.y0, c.b.y0), Math.max(old.y1, c.b.y1));
+    }
+  }
+  function attachedConns(key, ids) {
+    const out = [];
+    for (const c of pageItems(key).values()) if (c.data.t === "conn" && (ids.has(c.data.a.id) || ids.has(c.data.b.id)) && !ids.has(c.id)) out.push(c);
+    return out;
+  }
+  /** While items move, connectors attached to them are drawn live here (hidden in the tiles). */
+  function drawMovingConns(key, ids, m) {
+    const page = pageByKey(key); if (!page) return;
+    const X = x => m.ox + (x - m.ox) * m.s + m.dx, Y = y => m.oy + (y - m.oy) * m.s + m.dy;
+    const xf = (id, b) => ids.has(id) ? { x0: X(b.x0), y0: Y(b.y0), x1: X(b.x1), y1: Y(b.y1) } : b;
+    withPage(key, () => { for (const c of attachedConns(key, ids)) drawConnector(ctx, connEnds(c, xf), c.data.c, c.data.s, c.data.ar); });
+  }
+  /** The item a connector end snaps to under page point pt (not ink scribbles inside frames). */
+  function connectTarget(s, pt, except) {
+    let best = null;
+    for (const it of pageItems(s.page.key).values()) {
+      if (it.meta || it.id === except || it.data.t === "conn" || it.data.t === "cmt") continue;
+      const b = it.data.t === "frame" ? { x0: it.data.x, y0: it.data.y - 44, x1: it.data.x + it.data.w, y1: it.data.y + it.data.h } : it.b;
+      if (pt.x < b.x0 - 10 || pt.x > b.x1 + 10 || pt.y < b.y0 - 10 || pt.y > b.y1 + 10) continue;
+      if (!best || zOrder(it) > zOrder(best) || (zOrder(it) === zOrder(best) && it.n > best.n)) best = it;
+    }
+    return best;
+  }
+  let connDraft = null;
+  function startConn(s, e) {
+    const pt = toPage(s, e.offsetX, e.offsetY), hit = connectTarget(s, pt);
+    connDraft = { key: s.page.key, slot: s, a: hit ? { id: hit.id, x: r1(pt.x), y: r1(pt.y) } : { x: r1(pt.x), y: r1(pt.y) }, b: { x: r1(pt.x), y: r1(pt.y) }, target: null };
+  }
+  function moveConn(e) {
+    const pt = toPage(connDraft.slot, e.offsetX, e.offsetY);
+    connDraft.b = { x: r1(pt.x), y: r1(pt.y) };
+    connDraft.target = connectTarget(connDraft.slot, pt, connDraft.a.id) || null;
+    cur = { pg: connDraft.key, x: r1(pt.x), y: r1(pt.y) }; curDirty = true;
+    render();
+  }
+  function endConn() {
+    const d = connDraft; connDraft = null;
+    if (!d) return;
+    const len = Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y);
+    if (len < 20 && !(d.a.id && d.target)) { render(); return; }
+    const b = d.target ? { id: d.target.id, x: d.b.x, y: d.b.y } : d.b;
+    commit(d.key, [], [makeItem(newId(), d.key, { t: "conn", a: d.a, b, c: hexToArgb(penColor), s: Math.max(2, Math.min(penSize, 8)), ar: 1 })]);
+  }
+  function draftConnEnds(d) {
+    const fake = { page: d.key, data: { a: d.a, b: d.target ? { id: d.target.id, x: d.b.x, y: d.b.y } : d.b } };
+    return connEnds(fake);
+  }
+
+  // ---------------------------------------------------------------- frames & present mode
+  let frameDraft = null;
+  function endFrame() {
+    const d = frameDraft; frameDraft = null;
+    if (!d) return;
+    const x = Math.min(d.a.x, d.b.x), y = Math.min(d.a.y, d.b.y), w = Math.abs(d.b.x - d.a.x), h = Math.abs(d.b.y - d.a.y);
+    if (w < 60 || h < 60) { render(); return; }
+    const n = allFrames().length + 1;
+    const it = makeItem(newId(), d.key, { t: "frame", x: r1(x), y: r1(y), w: r1(w), h: r1(h), v: "Frame " + n, c: 0xFFFFFFFF | 0 });
+    commit(d.key, [], [it]);
+    setTool("lasso"); setSelection(d.key, [it]);
+    prompt2("Name this frame", it.data.v).then(t => { if (t && t !== it.data.v) renameFrame(it, t); });
+  }
+  function renameFrame(it, t) {
+    const now = pageItems(it.page).get(it.id); if (!now) return;
+    commit(it.page, [now], [makeItem(now.id, now.page, Object.assign({}, now.data, { v: t.slice(0, 80) }))]);
+  }
+  function allFrames() {
+    const out = [];
+    slots.forEach((s, pi) => { for (const it of pageItems(s.page.key).values()) if (it.data.t === "frame") out.push({ it, pi }); });
+    return out.sort((a, b) => a.pi - b.pi || a.it.data.y - b.it.data.y || a.it.data.x - b.it.data.x);
+  }
+  function zoomToBox(key, x, y, w, h, title) {
+    const s = slotOf(key); if (!s) return;
+    const z = clamp(Math.min((W - 60) / w, (H - (title ? 190 : 140)) / h), 0.02, fitZoom * 8);
+    zoomFactor = z / fitZoom; zoom = z;
+    camX = (s.left + x + w / 2) * zoom - W / 2; camY = (s.top + y + h / 2) * zoom - H / 2 + (title ? 10 : 0);
+    stopFollow(); anim = null; moved();
+  }
+  const zoomToFrame = it => zoomToBox(it.page, it.data.x, it.data.y - 44, it.data.w, it.data.h + 44, true);
+  function framesDialog() {
+    const list = allFrames();
+    modal(`<h3>Frames</h3>${list.length ? "" : `<p>No frames yet. Pick the frame tool (F) and drag a rectangle around part of the board.</p>`}
+      <div class="results">${list.map((f, i) => `<button data-f="${i}"><small>Page ${f.pi + 1}</small>${esc(f.it.data.v || "Frame")}</button>`).join("")}</div>
+      <div class="row end"><button class="link" data-a="close">Close</button>${list.length ? `<button class="primary" data-a="present">▶ Present</button>` : ""}</div>`,
+      (a, close, card, t) => {
+        if (a === "close") return close();
+        if (a === "present") { close(); present(0); return; }
+        if (t.dataset.f) { close(); zoomToFrame(list[Number(t.dataset.f)].it); }
+      });
+  }
+  let presenting = null;
+  function present(i) {
+    const list = allFrames(); if (!list.length) return;
+    i = clamp(i, 0, list.length - 1);
+    presenting = { i, n: list.length };
+    zoomToFrame(list[i].it);
+    $("present-bar").classList.remove("hidden");
+    $("present-label").textContent = `${i + 1} / ${list.length} · ${list[i].it.data.v || "Frame"}`;
+    document.body.classList.add("presenting");
+  }
+  function stopPresent() { presenting = null; $("present-bar").classList.add("hidden"); document.body.classList.remove("presenting"); }
+
+  // ---------------------------------------------------------------- comments
+  function openThread(it, isNew) {
+    const box = $("thread"), s = slotOf(it.page); if (!s) return;
+    const d = it.data, ago2 = t => t ? ago(t) : "";
+    const face = (n, c) => `<span class="avatar mini" style="background:${css(c)}">${esc((n || "?").charAt(0).toUpperCase())}</span>`;
+    box.innerHTML = isNew
+      ? `<div class="th-head">${face(me.name, me.color)}<b>${esc(me.name)}</b></div>
+         <textarea id="th-text" placeholder="Add a comment…"></textarea>
+         <div class="row end"><button class="link" data-th="cancel">Cancel</button><button class="primary" data-th="post">Comment</button></div>`
+      : `<div class="th-head">${face(d.by, d.c)}<b>${esc(d.by || "Someone")}</b><small>${esc(ago2(d.at))}</small>
+           <span class="grow"></span><button class="link" data-th="resolve">${d.done ? "Reopen" : "✓ Resolve"}</button><button class="link danger" data-th="delete">Delete</button></div>
+         <div class="th-body">${esc(d.v || "")}</div>
+         ${(d.r || []).map(r => `<div class="th-reply">${face(r.by, r.c)}<div><b>${esc(r.by)}</b> <small>${esc(ago2(r.at))}</small><div>${esc(r.v)}</div></div></div>`).join("")}
+         <textarea id="th-text" placeholder="Reply…"></textarea>
+         <div class="row end"><button class="link" data-th="cancel">Close</button><button class="primary" data-th="reply">Reply</button></div>`;
+    box.classList.remove("hidden");
+    const p = toScreen(s, d.x + 44, d.y - 44);
+    box.style.left = clamp(p.x + 8, 8, W - box.offsetWidth - 8) + "px";
+    box.style.top = clamp(p.y, 60, H - box.offsetHeight - 70) + "px";
+    const text = $("th-text"); setTimeout(() => text.focus(), 0);
+    text.onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) box.querySelector('[data-th="post"],[data-th="reply"]').click(); if (e.key === "Escape") closeThread(); e.stopPropagation(); };
+    box.onclick = e => {
+      const b = e.target.closest("[data-th]"); if (!b) return;
+      const v = text.value.trim(), now = pageItems(it.page).get(it.id);
+      const save = data => commit(it.page, now ? [now] : [], [makeItem(it.id, it.page, data)]);
+      switch (b.dataset.th) {
+        case "cancel": closeThread(); break;
+        case "post": if (v) save(Object.assign({}, d, { v })); closeThread(); break;
+        case "reply": if (v && now) { save(Object.assign({}, now.data, { r: [...(now.data.r || []), { by: me.name, c: me.color, v, at: Date.now() }] })); openThread(pageItems(it.page).get(it.id)); } break;
+        case "resolve": if (now) save(Object.assign({}, now.data, { done: !now.data.done })); closeThread(); break;
+        case "delete": if (now) commit(it.page, [now], []); closeThread(); break;
+      }
+    };
+  }
+  const closeThread = () => $("thread").classList.add("hidden");
+  function commentAt(s, pt) {
+    return [...pageItems(s.page.key).values()].reverse().find(it => it.data.t === "cmt" && pt.x >= it.b.x0 - 4 && pt.x <= it.b.x1 + 4 && pt.y >= it.b.y0 - 4 && pt.y <= it.b.y1 + 4);
+  }
+  function addComment(s, pt) {
+    const it = makeItem(newId(), s.page.key, { t: "cmt", x: r1(clamp(pt.x, 0, s.page.w - 44)), y: r1(clamp(pt.y, 44, s.page.h)), by: me.name, c: me.color, v: "", r: [], done: false, at: Date.now() });
+    openThread(it, true);
+  }
+
+  // ---------------------------------------------------------------- emoji stamps & floating reactions
+  const REACTIONS = ["👍", "❤️", "😂", "🎉", "🔥", "👏", "😮", "🤔"];
+  const STAMPS = ["👍", "❤️", "⭐", "✅", "❌", "❓", "💡", "🔥", "🎯", "⚠️", "👀", "🙏"];
+  let stampEmoji = store.get("nt.stamp", "👍");
+  const floats = [];
+  function sendReaction(e) {
+    const s = currentSlot(); if (!s) return;
+    const p = pointer.x != null && slotAt(pointer.x, pointer.y) === s ? toPage(s, pointer.x, pointer.y) : toPage(s, W / 2, H * 0.6);
+    const r = { u: me.id, e, pg: s.page.key, x: r1(p.x), y: r1(p.y), n: me.name };
+    floats.push(Object.assign({ t0: performance.now() }, r)); render();
+    channel && channel.send("react", r);
+  }
+  function stampAt(s, pt) {
+    commit(s.page.key, [], [makeItem(newId(), s.page.key, { t: "emo", x: r1(pt.x), y: r1(pt.y), e: stampEmoji, s: 64 })]);
+  }
+  const EMOJI_FONT = s => `${s}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+
+  // ---------------------------------------------------------------- shared timer & voting (board-wide "meta" items)
+  function metaItem(id) { for (const m of items.values()) { const it = m.get(id); if (it) return it; } return null; }
+  function setMeta(id, data) {
+    const old = metaItem(id), key = old ? old.page : (pages[0] && pages[0].key);
+    if (!key) return;
+    commit(key, old ? [old] : [], [makeItem(id, key, data)], false);
+    refreshMeta();
+  }
+  function timerLeft(d) { return !d ? 0 : d.run ? Math.max(0, d.end - Date.now()) : Math.max(0, d.left || 0); }
+  let beepedFor = 0;
+  function beep() {
+    try {
+      const ac = new (window.AudioContext || window.webkitAudioContext)();
+      [0, 0.25, 0.5].forEach(t => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; o.connect(g); g.connect(ac.destination);
+        g.gain.setValueAtTime(0.18, ac.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + t + 0.2); o.start(ac.currentTime + t); o.stop(ac.currentTime + t + 0.22); });
+    } catch { }
+  }
+  function updateTimerPill() {
+    const it = metaItem("timer"), d = it && it.data, pill = $("timer-pill");
+    if (!d || (!d.run && !d.left)) { pill.classList.add("hidden"); return; }
+    const ms = timerLeft(d), sec = Math.ceil(ms / 1000);
+    pill.classList.remove("hidden");
+    pill.classList.toggle("done", ms <= 0); pill.classList.toggle("paused", !d.run);
+    pill.textContent = `⏱ ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}${d.run ? "" : " ⏸"}`;
+    if (d.run && ms <= 0 && beepedFor !== d.end) { beepedFor = d.end; beep(); toast("⏰ Time's up!", 4000); }
+  }
+  function timerDialog() {
+    const it = metaItem("timer"), d = it && it.data, active = d && (d.run || d.left);
+    modal(`<h3>Timer</h3><p>Everyone in the notebook sees the same countdown.</p>
+      <div class="row">${[1, 3, 5, 10, 15, 30].map(m => `<button class="choice" data-min="${m}">${m} min</button>`).join("")}</div>
+      ${active ? `<div class="row"><button class="secondary" data-a="plus">+1 min</button><button class="secondary" data-a="pause">${d.run ? "Pause" : "Resume"}</button><button class="secondary" data-a="stop">Stop</button></div>` : ""}
+      <div class="row end"><button class="link" data-a="close">Close</button></div>`, (a, close, card, t) => {
+      const cur2 = metaItem("timer"), cd = cur2 && cur2.data;
+      if (t.dataset.min) { setMeta("timer", { t: "timer", run: true, end: Date.now() + Number(t.dataset.min) * 60000, left: 0, by: me.name }); close(); }
+      if (a === "plus" && cd) setMeta("timer", cd.run ? Object.assign({}, cd, { end: cd.end + 60000 }) : Object.assign({}, cd, { left: (cd.left || 0) + 60000 }));
+      if (a === "pause" && cd) setMeta("timer", cd.run ? Object.assign({}, cd, { run: false, left: timerLeft(cd) }) : Object.assign({}, cd, { run: true, end: Date.now() + (cd.left || 0), left: 0 }));
+      if (a === "stop") setMeta("timer", { t: "timer", run: false, end: 0, left: 0 });
+      if (a) close();
+    });
+  }
+  setInterval(() => { if (code) updateTimerPill(); }, 250);
+
+  function voteState() { const v = metaItem("vote"); return v ? v.data : null; }
+  function votesOf() { // sticky id -> count (current session only), plus my own list
+    const v = voteState(), counts = new Map(); let mine = [];
+    if (!v) return { counts, mine };
+    for (const m of items.values()) for (const it of m.values()) {
+      if (it.data.t !== "votes" || it.data.sid !== v.sid) continue;
+      if (it.id === "votes-" + me.id) mine = it.data.ids || [];
+      for (const id of it.data.ids || []) counts.set(id, (counts.get(id) || 0) + 1);
+    }
+    return { counts, mine };
+  }
+  function toggleVote(st) {
+    const v = voteState(); if (!v || !v.on) return;
+    const { mine } = votesOf();
+    let ids = mine.slice();
+    if (ids.includes(st.id)) ids.splice(ids.indexOf(st.id), 1);
+    else if (ids.length >= v.per) { toast(`You've used all ${v.per} votes — click a voted note to take one back`, 2500); return; }
+    else ids.push(st.id);
+    setMeta("votes-" + me.id, { t: "votes", sid: v.sid, n: me.name, ids });
+  }
+  function voteDialog() {
+    const v = voteState();
+    if (v && v.on) { endVote(); return; }
+    let per = 3;
+    modal(`<h3>Start voting</h3><p>Everyone votes on sticky notes by clicking them. Results show when you end the vote.</p>
+      <label>Topic</label><input id="vt" placeholder="e.g. Which idea should we do first?">
+      <label>Votes per person</label><div class="row">${[1, 3, 5, 10].map(n => `<button class="choice ${n === per ? "on" : ""}" data-per="${n}">${n}</button>`).join("")}</div>
+      <div class="row end"><button class="link" data-a="close">Cancel</button><button class="primary" data-a="go">Start</button></div>`, (a, close, card, t) => {
+      if (t.dataset.per) { per = Number(t.dataset.per); card.querySelectorAll("[data-per]").forEach(b => b.classList.toggle("on", b === t)); return; }
+      if (a === "go") { setMeta("vote", { t: "vote", on: true, per, sid: randomKey(6), title: $("vt").value.trim().slice(0, 100), by: me.name, res: false }); close(); }
+      if (a === "close") close();
+    });
+  }
+  function endVote() {
+    const v = voteState(); if (!v) return;
+    setMeta("vote", Object.assign({}, v, { on: false, res: true }));
+    showResults();
+  }
+  function showResults() {
+    const v = voteState(), { counts } = votesOf();
+    const rows = [];
+    for (const m of items.values()) for (const it of m.values()) if (it.data.t === "sticky" && counts.get(it.id)) rows.push({ it, n: counts.get(it.id) });
+    rows.sort((a, b) => b.n - a.n);
+    modal(`<h3>Results${v && v.title ? ": " + esc(v.title) : ""}</h3>
+      <div class="results">${rows.length ? rows.map(r => `<button data-key="${r.it.page}" data-id="${r.it.id}"><small>${r.n} vote${r.n > 1 ? "s" : ""}</small>${esc((r.it.data.v || "(empty note)").slice(0, 120))}</button>`).join("") : `<p class="muted">No votes yet.</p>`}</div>
+      <div class="row end"><button class="link" data-a="clear">Hide results</button><button class="primary" data-a="close">Done</button></div>`, (a, close, card, t) => {
+      if (a === "clear") { const cv = voteState(); if (cv) setMeta("vote", Object.assign({}, cv, { res: false })); close(); }
+      if (a === "close") close();
+      if (t.dataset.id) { close(); const it = pageItems(t.dataset.key).get(t.dataset.id); if (it) zoomToBox(it.page, it.b.x0 - 200, it.b.y0 - 200, it.b.x1 - it.b.x0 + 400, it.b.y1 - it.b.y0 + 400); }
+    });
+  }
+  function refreshMeta() {
+    const v = voteState(), banner = $("vote-banner");
+    if (v && v.on) {
+      const { mine } = votesOf();
+      banner.classList.remove("hidden");
+      banner.querySelector("span").textContent = `🗳 ${v.title ? v.title + " — " : ""}click sticky notes to vote · ${v.per - mine.length} of ${v.per} left`;
+    } else banner.classList.add("hidden");
+    updateTimerPill(); render();
+  }
+  function drawVoteBadges() {
+    const v = voteState(); if (!v || (!v.on && !v.res)) return;
+    const { counts, mine } = votesOf();
+    for (const s of slots) for (const it of pageItems(s.page.key).values()) {
+      if (it.data.t !== "sticky") continue;
+      const n = v.on ? mine.filter(id => id === it.id).length : counts.get(it.id) || 0;
+      if (!n && !v.on) continue;
+      const p = toScreen(s, it.data.x + it.data.w, it.data.y);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (v.on && !n) { ctx.globalAlpha = 0.35; }
+      ctx.beginPath(); ctx.arc(p.x - 4, p.y + 4, 14, 0, 7); ctx.fillStyle = v.on ? css(me.color) : "#2f6bff"; ctx.fill();
+      ctx.fillStyle = "#fff"; ctx.font = "bold 13px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(v.on ? (n ? "✓" : "+") : String(n), p.x - 4, p.y + 5); ctx.globalAlpha = 1; ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+    }
+  }
+
+  // ---------------------------------------------------------------- templates
+  const SY = STICKY_COLORS;
+  const st = (_id, x, y, v, c = SY[0], w = 220, h = 220) => ({ _id, t: "sticky", x, y, w, h, c, s: Math.round(w / 6), v });
+  const fr = (_id, x, y, w, h, v) => ({ _id, t: "frame", x, y, w, h, v, c: 0xFFFFFFFF | 0 });
+  const cn = (a, b, ar = 1) => ({ t: "conn", a: { id: a, x: 0, y: 0 }, b: { id: b, x: 0, y: 0 }, c: 0xFF5F6368 | 0, s: 3, ar });
+  const TEMPLATES_BOARD = {
+    "Kanban board": () => [fr("f1", 0, 0, 560, 1000, "To do"), fr("f2", 620, 0, 560, 1000, "Doing"), fr("f3", 1240, 0, 560, 1000, "Done"),
+      st("a", 40, 40, "Task 1", SY[0], 230, 160), st("b", 290, 40, "Task 2", SY[0], 230, 160), st("c", 660, 40, "In progress", SY[4], 230, 160), st("d", 1280, 40, "Finished", SY[3], 230, 160)],
+    "Mind map": () => {
+      const out = [st("c", -150, -150, "Main idea", SY[4], 300, 300)];
+      const ideas = ["Idea", "Question", "Example", "Fact", "Link", "Next step"];
+      ideas.forEach((v, i) => { const a = i / ideas.length * Math.PI * 2, x = Math.cos(a) * 620 - 110, y = Math.sin(a) * 460 - 110; out.push(st("n" + i, x, y, v, SY[i % 6])); out.push(cn("c", "n" + i, 0)); });
+      return out;
+    },
+    "Brainstorm": () => {
+      const out = [fr("f", 0, 0, 1460, 1000, "Brainstorm")];
+      for (let i = 0; i < 8; i++) out.push(st("s" + i, 50 + (i % 4) * 350, 60 + Math.floor(i / 4) * 460, "", SY[i % 5], 300, 300));
+      return out;
+    },
+    "Retrospective": () => [fr("f1", 0, 0, 560, 900, "😊 Went well"), fr("f2", 620, 0, 560, 900, "🤔 To improve"), fr("f3", 1240, 0, 560, 900, "🚀 Actions"),
+      st("a", 40, 40, "", SY[3]), st("b", 660, 40, "", SY[2]), st("c", 1280, 40, "", SY[4])],
+    "SWOT analysis": () => [fr("s", 0, 0, 760, 600, "💪 Strengths"), fr("w", 820, 0, 760, 600, "⚠️ Weaknesses"), fr("o", 0, 680, 760, 600, "🌱 Opportunities"), fr("t", 820, 680, 760, 600, "⛈ Threats"),
+      st("a", 40, 40, "", SY[3]), st("b", 860, 40, "", SY[2]), st("c", 40, 720, "", SY[4]), st("d", 860, 720, "", SY[1])],
+    "Flowchart": () => [st("s", 0, 0, "Start", SY[3], 240, 140), st("p", 0, 260, "Do something", SY[4], 240, 140), st("q", 0, 520, "Decision?", SY[0], 240, 140),
+      st("y", -340, 780, "Yes → …", SY[3], 240, 140), st("n", 340, 780, "No → …", SY[2], 240, 140), st("e", 0, 1040, "End", SY[5], 240, 140),
+      cn("s", "p"), cn("p", "q"), cn("q", "y"), cn("q", "n"), cn("y", "e"), cn("n", "e")],
+    "Weekly planner": () => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].flatMap((d, i) => [fr("d" + i, (i % 4) * 420, Math.floor(i / 4) * 640, 380, 580, d), st("t" + i, (i % 4) * 420 + 40, Math.floor(i / 4) * 640 + 40, "", SY[i % 6], 300, 200)]),
+  };
+  function templatesDialog() {
+    modal(`<h3>Templates</h3><p>Adds a ready-made layout in the middle of your view. Everything is editable.</p>
+      <div class="row">${Object.keys(TEMPLATES_BOARD).map(k => `<button class="choice" data-tplb="${esc(k)}">${esc(k)}</button>`).join("")}</div>
+      <div class="row end"><button class="link" data-a="close">Close</button></div>`, (a, close, card, t) => {
+      if (a === "close") return close();
+      if (t.dataset.tplb) { close(); insertTemplate(TEMPLATES_BOARD[t.dataset.tplb]()); }
+    });
+  }
+  /** Places a template: scaled to fit a normal page, centred on the view (infinite canvases keep full size). */
+  function insertTemplate(list) {
+    const s = currentSlot(); if (!s) return;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const d of list) if (d.t !== "conn") { const h = d.t === "frame" ? 44 : 0; x0 = Math.min(x0, d.x); y0 = Math.min(y0, d.y - h); x1 = Math.max(x1, d.x + d.w); y1 = Math.max(y1, d.y + d.h); }
+    const page = s.page, k = page.inf ? 1 : Math.min(1, (page.w - 80) / (x1 - x0), (page.h - 80) / (y1 - y0));
+    const c = toPage(s, W / 2, H / 2);
+    const w = (x1 - x0) * k, h = (y1 - y0) * k;
+    const left = clamp(c.x - w / 2, 40, Math.max(40, page.w - w - 40)), top = clamp(c.y - h / 2, 40 + 44 * k, Math.max(40, page.h - h - 40));
+    const scaled = list.map(d => { const nd = transformData(d, k, x0, y0, left - x0, top - y0); return nd.t === "sticky" ? Object.assign(nd, { s: Math.round(nd.w / 6) }) : nd; });
+    pasteItemsAt(s, scaled, 0, 0);
+    if (!page.inf) zoomToBox(page.key, left - 40, top - 80, w + 80, h + 120);
+  }
 
   // ================================================================== MENU ACTIONS
 
@@ -1972,9 +2496,10 @@
       let n = 0;
       slots.forEach((s, i) => {
         for (const it of pageItems(s.page.key).values()) {
-          if ((it.data.t !== "text" && it.data.t !== "sticky") || !String(it.data.v || "").toLowerCase().includes(v) || n > 60) continue;
+          const hay = it.data.t === "cmt" ? [it.data.v, ...(it.data.r || []).map(r => r.v)].join(" ") : it.data.v;
+          if (!["text", "sticky", "frame", "cmt"].includes(it.data.t) || !String(hay || "").toLowerCase().includes(v) || n > 60) continue;
           n++;
-          const text = String(it.data.v), at = text.toLowerCase().indexOf(v);
+          const text = String(hay || ""), at = text.toLowerCase().indexOf(v);
           const snippet = (at > 30 ? "…" : "") + text.slice(Math.max(0, at - 30), at + v.length + 50);
           res.insertAdjacentHTML("beforeend", `<button data-key="${s.page.key}" data-id="${it.id}"><small>Page ${i + 1}</small>${esc(snippet)}</button>`);
         }
@@ -2099,6 +2624,24 @@
     ({ delete: deleteSelection, duplicate: duplicateSelection, copy: () => copySelection(false), cut: cutSelection, image: copySelectionImage })[b.dataset.sel]();
   }));
   $("undo").onclick = undo; $("redo").onclick = redo;
+  $("more-btn").onclick = e => { e.stopPropagation(); $("more").classList.toggle("hidden"); };
+  $("more").innerHTML = `<div class="more-sec">Send a reaction (floats up for everyone)</div><div class="emojis">${REACTIONS.map(x => `<button data-react="${x}">${x}</button>`).join("")}</div>
+    <div class="more-sec">Stamp on the board</div><div class="emojis">${STAMPS.map(x => `<button data-stamp="${x}">${x}</button>`).join("")}</div><hr>
+    <button data-mact="templates">🧩 Templates…</button><button data-mact="frames">🖼 Frames &amp; present…</button>
+    <button data-mact="timer">⏱ Timer…</button><button data-mact="vote">🗳 Voting…</button>`;
+  $("more").addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.react) { sendReaction(b.dataset.react); return; }
+    $("more").classList.add("hidden");
+    if (b.dataset.stamp) { stampEmoji = b.dataset.stamp; store.set("nt.stamp", stampEmoji); setTool("emoji"); toast(`Click the board to stamp ${stampEmoji} — Esc or another tool to stop`, 2500); return; }
+    ({ templates: templatesDialog, frames: framesDialog, timer: timerDialog, vote: voteDialog })[b.dataset.mact]();
+  });
+  document.addEventListener("click", e => { if (!e.target.closest("#more") && !e.target.closest("#more-btn")) $("more").classList.add("hidden"); });
+  $("timer-pill").onclick = timerDialog;
+  $("vote-end").onclick = endVote;
+  $("present-prev").onclick = () => presenting && present(presenting.i - 1);
+  $("present-next").onclick = () => presenting && present(presenting.i + 1);
+  $("present-stop").onclick = stopPresent;
   $("paste-btn").onclick = () => paste();
   $("zoom-in").onclick = () => { zoomAround(W / 2, H / 2, 1.25); moved(); };
   $("zoom-out").onclick = () => { zoomAround(W / 2, H / 2, 0.8); moved(); };
