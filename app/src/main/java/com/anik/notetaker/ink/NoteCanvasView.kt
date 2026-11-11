@@ -173,8 +173,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
      */
     private class Tile {
         val node = RenderNode("tile")
+        /** False when the band's content changed; also drops the deep-zoom vector copy. */
         var valid = false
+            set(v) { field = v; if (!v) vecValid = false }
         var scale = 0f
+        /**
+         * Deep zoom only: the same band without a GPU layer, so it is drawn as crisp vectors.
+         * Used when the view is at rest; while it moves the (capped-resolution) [node] texture is
+         * shown instead, which keeps pinch and pan at full frame rate at any zoom.
+         */
+        val vec = RenderNode("tile-vec")
+        var vecValid = false
+        var vecScale = 0f
         var lastFrame = 0L
         /** Strokes added since [node] was recorded: drawn on a light overlay until merged. */
         val pending = ArrayList<PageItem>()
@@ -195,7 +205,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
 
         fun discard() {
-            tiles.values.forEach { it.node.discardDisplayList(); it.overlay.discardDisplayList() }
+            tiles.values.forEach { it.node.discardDisplayList(); it.vec.discardDisplayList(); it.overlay.discardDisplayList() }
             tiles.clear()
         }
     }
@@ -404,10 +414,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             for (item in added) {
                 val b = item.bounds
                 for ((i, t) in n.tiles) {
-                    if ((i + 1) * TILE >= b.top - 4f && i * TILE <= b.bottom + 4f && t.valid) {
-                        t.pending += item
-                        t.overlayValid = false
-                        if (t.pending.size > 60) t.valid = false
+                    if ((i + 1) * TILE >= b.top - 4f && i * TILE <= b.bottom + 4f) {
+                        if (t.valid) {
+                            t.pending += item
+                            t.overlayValid = false
+                            if (t.pending.size > 60) t.valid = false
+                        } else t.vecValid = false
                     }
                 }
             }
@@ -482,6 +494,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val sel = selection
             val viewTop = camY / zoom
             val viewBottom = (camY + height) / zoom
+            val moving = gesturing || !scroller.isFinished
+            var newBudget = 2
+            var resBudget = 1
+            var deferred = false
             for (slot in visibleSlots()) {
                 val page = slot.page
                 val n = nodes.getOrPut(page.id) {
@@ -502,24 +518,56 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 // Bands of this page that are on screen.
                 val first = (((viewTop - slot.top) / TILE).toInt()).coerceAtLeast(0)
                 val last = (((viewBottom - slot.top) / TILE).toInt()).coerceAtMost(((page.height - 1) / TILE).toInt())
+                // Texture resolution for this page's bands (capped), and whether we are zoomed past it.
+                val target = layerScale(page)
+                val useVec = !moving && zoom > target * 1.02f
                 for (i in first..last) {
                     val t = n.tiles.getOrPut(i) { Tile() }
-                    // Re-render a band if it changed, or (once zooming stops) if its resolution is off.
-                    // hasDisplayList(): the renderer frees a band's drawing when it leaves the screen.
-                    val stale = !t.valid || !t.node.hasDisplayList() || (!gesturing && abs(t.scale / zoom - 1f) > 0.02f)
-                    if (stale && (content != null || hasBg)) recordTile(t, i, page, content, hasBg)
-                    if (t.scale <= 0f) continue
+                    val canRecord = content != null || hasBg
+                    val bandX = slot.left * zoom - camX
+                    val bandY = (slot.top + i * TILE) * zoom - camY
+                    var drawVec = false
+                    if (useVec) {
+                        // At rest and zoomed in deep: crisp vectors.
+                        val r = if (t.vecScale > 0f) zoom / t.vecScale else 0f
+                        if ((!t.vecValid || !t.vec.hasDisplayList() || r > 1.5f || r < 0.67f) && canRecord) recordVec(t, i, page, content, hasBg)
+                        drawVec = t.vecValid && t.vec.hasDisplayList()
+                    }
+                    if (!drawVec) {
+                        // Re-render a band if it changed, or (once zooming stops) if its resolution is off.
+                        // hasDisplayList(): the renderer frees a band's drawing when it leaves the screen.
+                        val has = t.scale > 0f && t.node.hasDisplayList()
+                        val resStale = !gesturing && abs(t.scale / target - 1f) > 0.02f
+                        if ((!t.valid || !has || resStale) && canRecord) {
+                            // Spread the work over frames so a pinch never stalls: a few newly revealed
+                            // bands per frame while moving, one re-sharpened band per frame afterwards.
+                            val allowed = when {
+                                !has -> !moving || newBudget-- > 0
+                                !t.valid -> true
+                                else -> resBudget-- > 0
+                            }
+                            if (allowed) recordTile(t, i, page, content, hasBg, target) else deferred = true
+                        }
+                        if (t.scale <= 0f || !t.node.hasDisplayList()) {
+                            // Not ready this frame: show the vector copy if there is one.
+                            if (t.vecValid && t.vec.hasDisplayList()) drawVec = true else continue
+                        }
+                    }
                     t.lastFrame = frame
                     canvas.save()
-                    canvas.translate(slot.left * zoom - camX, (slot.top + i * TILE) * zoom - camY)
-                    val k = zoom / t.scale
+                    canvas.translate(bandX, bandY)
+                    val k = if (drawVec) zoom / t.vecScale else zoom / t.scale
                     canvas.scale(k, k)
-                    canvas.drawRenderNode(t.node)
-                    if (t.pending.isNotEmpty()) {
-                        if (!t.overlayValid || !t.overlay.hasDisplayList()) recordOverlay(t, i, page)
-                        canvas.drawRenderNode(t.overlay)
-                    }
+                    canvas.drawRenderNode(if (drawVec) t.vec else t.node)
                     canvas.restore()
+                    if (t.pending.isNotEmpty() && t.scale > 0f) {
+                        if (!t.overlayValid || !t.overlay.hasDisplayList()) recordOverlay(t, i, page)
+                        canvas.save()
+                        canvas.translate(bandX, bandY)
+                        canvas.scale(zoom / t.scale, zoom / t.scale)
+                        canvas.drawRenderNode(t.overlay)
+                        canvas.restore()
+                    }
                 }
 
                 if (sel != null && sel.pageId == page.id) {
@@ -532,6 +580,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 }
             }
             drawOverlays(canvas)
+            if (deferred) postInvalidateOnAnimation()
             if (frame % 60 == 0L) releaseOffscreenTiles()
         }
     }
@@ -567,7 +616,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val it = n.tiles.entries.iterator()
             while (it.hasNext()) {
                 val e = it.next()
-                if (frame - e.value.lastFrame > 120) { e.value.node.discardDisplayList(); e.value.overlay.discardDisplayList(); it.remove() }
+                if (frame - e.value.lastFrame > 120) { e.value.node.discardDisplayList(); e.value.vec.discardDisplayList(); e.value.overlay.discardDisplayList(); it.remove() }
             }
         }
     }
@@ -600,18 +649,38 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         return n.bg ?: PdfSource.anyCached(file, page.pdfPage)?.also { n.bg = it }
     }
 
-    /** Records one band: template (if no background) + the items crossing it, at the current zoom. */
-    private fun recordTile(t: Tile, index: Int, page: Page, content: PageContent?, hasBg: Boolean) {
+    /** Resolution of a page's band textures: the current zoom, capped so a band always fits a GPU layer. */
+    private fun layerScale(page: Page): Float = min(zoom, (MAX_LAYER_PX - 8) / max(page.width, TILE + 8f))
+
+    /** Records one band as a GPU texture: template (if no background) + the items crossing it. */
+    private fun recordTile(t: Tile, index: Int, page: Page, content: PageContent?, hasBg: Boolean, scale: Float) {
+        recordBand(t.node, scale, true, index, page, content, hasBg, null)
+        t.valid = true
+        t.scale = scale
+        t.pending.clear()
+        t.overlay.discardDisplayList()
+    }
+
+    /** Records the crisp (no texture) copy of a band, shown at rest when zoomed past the texture cap. */
+    private fun recordVec(t: Tile, index: Int, page: Page, content: PageContent?, hasBg: Boolean) {
+        // Strokes still on the overlay are drawn by it; if the texture is stale it will be redone
+        // from scratch anyway, so the overlay can go.
+        val skip = if (t.valid && t.pending.isNotEmpty()) t.pending.mapTo(HashSet()) { it.id } else null
+        if (!t.valid) { t.pending.clear(); t.overlay.discardDisplayList() }
+        recordBand(t.vec, zoom, false, index, page, content, hasBg, skip)
+        t.vecValid = true
+        t.vecScale = zoom
+    }
+
+    private fun recordBand(node: RenderNode, scale: Float, layer: Boolean, index: Int, page: Page, content: PageContent?, hasBg: Boolean, skip: Set<Long>?) {
         val top = index * TILE
         val bottom = min(top + TILE, page.height)
-        val scale = zoom
         val bleed = 2f / scale // 2 px overlap so neighbouring bands never show a hairline gap
         val wPx = ceil(page.width * scale).toInt().coerceAtLeast(1)
         val hPx = ceil((bottom - top + bleed) * scale).toInt().coerceAtLeast(1)
-        t.node.setPosition(0, 0, wPx, hPx)
-        // GPU-cache the band as a texture unless it would be huge (deep zoom: draw vectors instead).
-        t.node.setUseCompositingLayer(wPx <= MAX_LAYER_PX && hPx <= MAX_LAYER_PX, null)
-        val c = t.node.beginRecording(wPx, hPx)
+        node.setPosition(0, 0, wPx, hPx)
+        node.setUseCompositingLayer(layer, null)
+        val c = node.beginRecording(wPx, hPx)
         c.scale(scale, scale)
         c.translate(0f, -top)
         c.clipRect(0f, top, page.width, bottom + bleed)
@@ -621,17 +690,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val selIds = if (sel != null && sel.pageId == page.id) sel.items.mapTo(HashSet()) { it.id } else null
             val hidden = remoteHidden[page.id]
             val items = content.items.filter { item ->
-                (selIds == null || item.id !in selIds) && (hidden == null || item.id !in hidden) &&
+                (selIds == null || item.id !in selIds) && (hidden == null || item.id !in hidden) && (skip == null || item.id !in skip) &&
                     ((item is DataItem && item.kind == "conn") || item.bounds.let { it.bottom >= top - 4f && it.top <= bottom + 4f })
             }
             m2.setScale(scale, scale)
             renderer.drawItems(c, items, m2, PaperColors.isDark(page.paperColor), content.items)
         }
-        t.node.endRecording()
-        t.valid = true
-        t.scale = scale
-        t.pending.clear()
-        t.overlay.discardDisplayList()
+        node.endRecording()
     }
 
     private fun recordSelection(page: Page) {
@@ -1674,7 +1739,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         private const val HOLD_MS = 650L
         /** Band height in page units (~0.3 of an A4 page). */
         const val TILE = 512f
-        /** Largest band texture; beyond this (deep zoom) bands are drawn as vectors. */
+        /** Largest band texture; zoomed in past this, bands are drawn as vectors once the view is at rest. */
         private const val MAX_LAYER_PX = 4096
 
         /** Shared between notebooks so you can copy from one and paste into another. */
