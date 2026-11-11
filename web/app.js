@@ -41,7 +41,9 @@
   const ALPHA = "abcdefghjkmnpqrstuvwxyz23456789";
   const randomKey = n => { const a = new Uint32Array(n); crypto.getRandomValues(a); return [...a].map(v => ALPHA[v % ALPHA.length]).join(""); };
   let idSeq = 0;
-  const newId = () => String(idSeq = Math.max(idSeq + 1, Date.now() * 1000));
+  // time-ordered ids (z-order) with a random part, so two people creating something in the same
+  // millisecond (browser or pad) don't get the same id
+  const newId = () => String(idSeq = Math.max(idSeq + 1, Date.now() * 1000 + Math.floor(Math.random() * 1000)));
   const hashColor = s => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) | 0; return PEER_COLORS[(h & 0x7fffffff) % PEER_COLORS.length]; };
   const css = (argb, alpha) => {
     const c = argb >>> 0;
@@ -410,7 +412,9 @@
   function modal(html, onAction) {
     const m = $("modal"), card = $("modal-card");
     card.innerHTML = html; m.classList.remove("hidden");
-    const close = () => { m.classList.add("hidden"); card.innerHTML = ""; m.onclick = null; };
+    const onKey = e => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+    const close = () => { m.classList.add("hidden"); card.innerHTML = ""; m.onclick = null; document.removeEventListener("keydown", onKey, true); };
+    document.addEventListener("keydown", onKey, true);
     m.onclick = e => {
       if (e.target === m) return close();
       const t = e.target.closest("button"); if (!t) return;
@@ -845,6 +849,10 @@
   let desk = "#e9eaed";
 
   function draw(now) {
+    const tDraw = performance.now();
+    try { drawFrame(now); } finally { if (window.__nt) (window.__drawMs || (window.__drawMs = [])).push(performance.now() - tDraw); }
+  }
+  function drawFrame(now) {
     pending = false; frame++;
     if (anim) {
       const k = Math.min(1, (now - anim.t0) / 380), e = 1 - Math.pow(1 - k, 3);
@@ -1086,9 +1094,9 @@
       const m = pageItems(key), rem = [], put = [];
       for (const r of list) {
         const id = String(r.id);
-        if (outbox.has(id)) continue;
+        if (outbox.has(id)) { recheck = true; continue; } // ours is newer here; confirm with the server after saving
         if (r.del) { rem.push(id); continue; }
-        if (pushed.has(id) && m.has(id)) continue;
+        if (pushed.has(id) && m.has(id) && JSON.stringify(m.get(id).data) === JSON.stringify(r.data)) continue; // our own echo
         if (!r.data) continue;
         put.push(makeItem(id, key, r.data));
         for (const p of peers.values()) {
@@ -1137,7 +1145,7 @@
   function redo() { const a = redoStack.pop(); if (!a) return; undoStack.push(a); commit(a.key, a.removed, a.added, false); }
   function updateUndo() { $("undo").disabled = !undoStack.length; $("redo").disabled = !redoStack.length; }
 
-  let flushTimer = 0, flushing = false, hintAfter = false;
+  let flushTimer = 0, flushing = false, hintAfter = false, recheck = false;
   const saveOutbox = () => { if (code) store.set("nt.outbox." + code, [...outbox]); };
   function scheduleFlush(hint, delay = 250) {
     if (hint) hintAfter = true;
@@ -1160,9 +1168,11 @@
       for (const [id, v] of snap) if (outbox.get(id) === v) outbox.delete(id);
       saveOutbox();
       if (hintAfter) { hintAfter = false; channel && channel.send("sync", { u: me.id }); }
+      // Someone changed the same item while ours was unsaved: take whatever the server kept (last write wins).
+      if (recheck && !outbox.size) { recheck = false; setTimeout(sync, 300); }
     } catch (e) {
       console.warn("flush failed", e);
-      flushing = false; scheduleFlush(false, 4000); return;
+      flushing = false; scheduleFlush(false, 2500); return;
     }
     flushing = false;
   }
@@ -1904,7 +1914,8 @@
     ta.value = d.v || "";
     ta.classList.remove("hidden");
     invalidate(it.page, it.b.y0, it.b.y1); it.hidden = true;
-    setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
+    ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length);
+    setTimeout(() => { if (editing && document.activeElement !== ta) ta.focus({ preventScroll: true }); }, 0);
   }
   function addSticky(x, y) {
     const s = slotAt(x, y); if (!s) return;
@@ -1930,11 +1941,13 @@
     ta.value = d ? d.v : "";
     ta.classList.remove("hidden");
     if (hit) { invalidate(s.page.key, hit.b.y0, hit.b.y1); hit.hidden = true; }
-    setTimeout(() => ta.focus(), 0);
+    ta.focus({ preventScroll: true });
+    setTimeout(() => { if (editing && document.activeElement !== ta) ta.focus({ preventScroll: true }); }, 0);
   }
   function closeText(save) {
     if (!editing) return;
     const e = editing; editing = null;
+    ta.blur(); // give the keyboard back to the board (shortcuts)
     ta.classList.add("hidden"); ta.classList.remove("sticky"); ta.style.padding = "0";
     if (e.existing) { e.existing.hidden = false; invalidate(e.key, e.existing.b.y0, e.existing.b.y1); render(); }
     if (!save) { render(); return; }
@@ -1954,7 +1967,7 @@
   ta.addEventListener("keydown", e => {
     if (e.key === "Escape" || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) { e.preventDefault(); closeText(true); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b" && editing) { e.preventDefault(); editing.bold = !editing.bold; ta.style.fontWeight = editing.bold ? "700" : "400"; }
-    e.stopPropagation();
+    if (editing) e.stopPropagation(); else ta.blur();
   });
   ta.addEventListener("input", () => { if (editing && editing.sticky) return; ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; });
   ta.addEventListener("blur", () => closeText(true));
@@ -2017,6 +2030,7 @@
     if (tool === "comment" && s) { addComment(s, toPage(s, e.offsetX, e.offsetY)); return; }
     if (tool === "emoji" && s) { stampAt(s, toPage(s, e.offsetX, e.offsetY)); return; }
     if (tool === "text" || tool === "sticky") {
+      e.preventDefault(); // keep keyboard focus in the editor that opens now
       const hit = s && stickyAt(s, toPage(s, e.offsetX, e.offsetY));
       if (hit) { openSticky(hit); return; }
       if (tool === "sticky") { addSticky(e.offsetX, e.offsetY); return; }
@@ -2117,7 +2131,7 @@
     if (pdf) importPdf(pdf); else f.filter(x => x.type.startsWith("image/")).forEach(x => insertImageFile(x, { x: e.offsetX, y: e.offsetY }));
   });
   // Keyboard copy/cut/paste go through the browser's clipboard events (works in every browser).
-  const typing = e => !code || editing || ["INPUT", "TEXTAREA"].includes((e.target.tagName || "")) || !$("modal").classList.contains("hidden");
+  const typing = e => !code || editing || e.target.tagName === "INPUT" || (e.target.tagName === "TEXTAREA" && e.target !== ta) || !$("modal").classList.contains("hidden");
   function onCopy(e, cut) {
     if (typing(e) || !sel) return;
     const payload = clipPayload(), text = clipText(payload);
@@ -2139,7 +2153,9 @@
   });
 
   window.addEventListener("keydown", e => {
-    if (!code || editing || e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || !$("modal").classList.contains("hidden")) return;
+    if (editing && e.key === "Escape") { e.preventDefault(); closeText(true); return; }
+    const field = e.target.tagName === "INPUT" || (e.target.tagName === "TEXTAREA" && e.target !== ta);
+    if (!code || editing || field || !$("modal").classList.contains("hidden")) return;
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (mod && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && k === "y") { e.preventDefault(); redo(); return; }
@@ -2790,6 +2806,13 @@
     const d = $("status-dot"); d.className = "dot " + s;
     d.title = s === "live" ? "Live" : s === "connecting" ? "Connecting…" : "Offline — changes are kept and sent when you're back";
   }
+
+  // Test hook for the local QA suite only (never on the real site).
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__nt = {
+    count: t => { let n = 0; for (const m of items.values()) for (const it of m.values()) if (!t || it.data.t === t) n++; return n; },
+    texts: () => { const o = []; for (const m of items.values()) for (const it of m.values()) if (it.data.v != null) o.push(it.data.v); return o; },
+    state: () => ({ pages: pages.length, outbox: outbox.size, peers: peers.size, live: !!(channel && channel.joined), tool, undo: undoStack.length }),
+  };
 
   // ================================================================== START
 

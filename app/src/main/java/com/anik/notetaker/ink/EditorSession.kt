@@ -185,8 +185,10 @@ class EditorSession(
 
     private fun changed(pageId: Long, areaIn: RectF?, addedIn: List<PageItem>? = null) {
         val hasConn = contents[pageId]?.items?.any { it is DataItem && it.kind == "conn" } == true
-        val area = if (hasConn) null else areaIn
-        val added = if (hasConn) null else addedIn
+        // Connectors follow the items they join: repaint the whole page when such items change.
+        // New ink can't be attached yet, so writing keeps the fast incremental path.
+        val area = if (hasConn && addedIn == null) null else areaIn
+        val added = addedIn
         everChanged = true
         maybeGrow(pageId, added)
         dirty += pageId

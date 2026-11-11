@@ -368,7 +368,7 @@ class CollabSession(
             }
             for (r in list) {
                 val id = r.optString("id").toLongOrNull() ?: continue
-                if (store.outbox.containsKey(id)) continue // our newer change wins
+                if (store.outbox.containsKey(id)) { recheck = true; continue } // ours is newer here; confirm after saving
                 if (r.optBoolean("del")) { remove += id; continue }
                 if (pushedIds.containsKey(id) && existing?.contains(id) == true) continue // our own echo
                 val data = r.optJSONObject("data") ?: continue
@@ -409,6 +409,8 @@ class CollabSession(
     }
 
     private var hintAfterFlush = false
+    /** A collaborator changed an item while ours was unsaved: re-read the server's version after saving. */
+    private var recheck = false
 
     private fun scheduleFlush(hint: Boolean = false, delayMs: Long = 250) {
         if (hint) hintAfterFlush = true
@@ -455,6 +457,11 @@ class CollabSession(
         for ((id, v) in snapshot) if (store.outbox[id] == v) store.outbox.remove(id)
         store.save()
         if (hintAfterFlush) { hintAfterFlush = false; channel.send("sync", JSONObject().put("u", me.id)) }
+        if (recheck && store.outbox.isEmpty()) {
+            recheck = false
+            pushedIds.clear() // re-read even our own items: the server's copy may be the collaborator's
+            main.postDelayed({ requestSync() }, 300)
+        }
     }
 
     private fun JSONArray.clear() { while (length() > 0) remove(length() - 1) }

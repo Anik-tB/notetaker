@@ -49,7 +49,8 @@ enum class PenKind(val label: String, val defaultSize: Float, val minSize: Float
     }
 }
 
-private val idSource = AtomicLong(System.currentTimeMillis() * 1000)
+// Random low digits: a collaborator creating something in the same millisecond won't get the same id.
+private val idSource = AtomicLong(System.currentTimeMillis() * 1000 + (0 until 1000).random())
 
 /** Monotonic ids: list order by id == z-order, so undo can re-insert items where they were. */
 fun newItemId(): Long = idSource.incrementAndGet()
