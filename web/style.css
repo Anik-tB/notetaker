@@ -430,3 +430,11 @@ body.presenting #toolbar:hover, body.presenting #pager:hover { opacity: 1; }
   #history .tool, #pager .tool { width: 36px; height: 36px; }
   .zoom-label { min-width: 44px; height: 32px; padding: 0 4px; }
 }
+/* top bar: every piece is exactly the same height and radius */
+#top .right { align-items: center; }
+#top .pill { height: 48px; min-height: 48px; padding: 4px; border-radius: 14px; }
+#top .pill .tool { width: 40px; height: 40px; }
+#top #title-pill { padding: 4px 14px 4px 4px; }
+#top #people { padding: 4px 8px; }
+.share-btn { height: 48px; border-radius: 14px; padding: 0 18px; border: 1px solid transparent; }
+@media (max-width: 760px) { .share-btn { width: 48px; padding: 0; } }
