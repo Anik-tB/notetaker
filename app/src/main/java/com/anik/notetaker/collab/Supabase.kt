@@ -35,6 +35,11 @@ object Supabase {
 
     val legacyJwt get() = CollabConfig.SUPABASE_KEY.startsWith("eyJ")
 
+    private suspend fun authorize(b: Request.Builder) {
+        val t = Account.accessToken() ?: if (legacyJwt) CollabConfig.SUPABASE_KEY else null
+        if (t != null) b.header("Authorization", "Bearer $t")
+    }
+
     const val BUCKET = "nt-files"
 
     /** Uploads a file to the public nt-files bucket; returns its public URL. */
@@ -42,7 +47,7 @@ object Supabase {
         val base = CollabConfig.SUPABASE_URL.trimEnd('/')
         val b = Request.Builder().url("$base/storage/v1/object/$BUCKET/$path")
             .header("apikey", CollabConfig.SUPABASE_KEY).header("x-upsert", "false")
-        if (legacyJwt) b.header("Authorization", "Bearer ${CollabConfig.SUPABASE_KEY}")
+        authorize(b)
         val req = b.post(bytes.toRequestBody(contentType.toMediaType())).build()
         http.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw IOException("upload: HTTP ${r.code} ${r.body?.string()}")
@@ -62,8 +67,9 @@ object Supabase {
         val b = Request.Builder()
             .url("${CollabConfig.SUPABASE_URL.trimEnd('/')}/rest/v1/rpc/$fn")
             .header("apikey", CollabConfig.SUPABASE_KEY)
-        // New "sb_publishable_…" keys go only in `apikey`; legacy JWT anon keys also as Bearer.
-        if (!legacyJwt) b.header("Content-Profile", "public") else b.header("Authorization", "Bearer ${CollabConfig.SUPABASE_KEY}")
+        // Signed in: the user's token. Otherwise new "sb_publishable_…" keys go only in `apikey`
+        // (legacy JWT anon keys also as Bearer).
+        authorize(b)
         val req = b.post(args.toString().toRequestBody(JSON)).build()
         http.newCall(req).execute().use { r ->
             val body = r.body?.string().orEmpty()
@@ -117,7 +123,7 @@ class RealtimeChannel(
             .put("postgres_changes", org.json.JSONArray())
             .put("private", false)
         val join = JSONObject().put("config", config)
-        if (Supabase.legacyJwt) join.put("access_token", CollabConfig.SUPABASE_KEY)
+        (Account.cachedToken() ?: CollabConfig.SUPABASE_KEY.takeIf { Supabase.legacyJwt })?.let { join.put("access_token", it) }
         rawSend(fullTopic, "phx_join", join, joinRef, ref = joinRef)
         lastReply = System.currentTimeMillis()
         main.removeCallbacks(heartbeat)

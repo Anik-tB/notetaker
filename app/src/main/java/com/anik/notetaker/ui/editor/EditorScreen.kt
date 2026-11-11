@@ -152,8 +152,10 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     fun startCollab(store: CollabStore) {
         collab?.close()
+        val account = com.anik.notetaker.collab.Account.user.value
         collab = CollabSession(repo, notebookId, session, view, store,
-            CollabSession.Me(prefs.collabId, prefs.collabName, CollabSession.colorFor(prefs.collabId))).also { it.start() }
+            CollabSession.Me(prefs.collabId, account?.name ?: prefs.collabName, CollabSession.colorFor(prefs.collabId), account?.avatar ?: "")
+        ).also { it.start() }
     }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_LONG).show()

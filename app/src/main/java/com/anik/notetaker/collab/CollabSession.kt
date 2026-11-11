@@ -53,7 +53,7 @@ class CollabSession(
     val store: CollabStore,
     private val me: Me,
 ) {
-    data class Me(val id: String, val name: String, val color: Int)
+    data class Me(val id: String, val name: String, val color: Int, val avatar: String = "")
     data class PeerInfo(val id: String, val name: String, val color: Int, val pageId: Long?)
     enum class Status { CONNECTING, LIVE, OFFLINE, MISSING }
 
@@ -139,7 +139,13 @@ class CollabSession(
         }
     }
 
+    private var joinedAccount = false
+
     private suspend fun sync() {
+        // Signed in: remember this notebook under the Google account ("My notebooks" on web and pad).
+        if (!joinedAccount && Account.user.value != null) {
+            runCatching { Supabase.rpc("nt_join", JSONObject().put("p_code", store.code)) }.onSuccess { joinedAccount = true }
+        }
         if (!store.uploaded) uploadEverything()
         val since = store.since?.let { runCatching { OffsetDateTime.parse(it).minusSeconds(10).toString() }.getOrNull() }
         val raw = Supabase.rpc("nt_state", JSONObject().put("p_code", store.code).put("p_since", since ?: JSONObject.NULL))
@@ -628,6 +634,7 @@ class CollabSession(
         val keepAlive = now - lastSent > 3000
         if (!force && !strokeNews && !curDirty && vpStr == lastVp && !keepAlive) return
         val msg = JSONObject().put("u", me.id).put("n", displayName).put("c", me.color)
+        if (me.avatar.isNotBlank()) msg.put("a", me.avatar)
         if (vp != null) msg.put("vp", vp)
         if (curDirty && curKey != null) msg.put("cur", JSONObject().put("pg", curKey).put("x", curX.toDouble()).put("y", curY.toDouble()))
         if (s != null && strokeNews) {
@@ -754,6 +761,15 @@ class CollabSession(
             val code = CollabStore.newCode()
             Supabase.rpc("nt_create_board", JSONObject().put("p_code", code).put("p_title", title))
             return CollabStore.create(repo.notebookDir(notebookId), code)
+        }
+
+        /** The local notebook already linked to [code], if any (not in the trash). */
+        suspend fun localNotebook(repo: Repository, code: String): Long? = withContext(Dispatchers.IO) {
+            repo.root.listFiles()?.firstNotNullOfOrNull { dir ->
+                val id = dir.name.toLongOrNull() ?: return@firstNotNullOfOrNull null
+                if (CollabStore.load(dir)?.code != code) return@firstNotNullOfOrNull null
+                repo.dao.notebook(id)?.takeIf { !it.trashed }?.id
+            }
         }
 
         /** Joins a board: new local notebook that fills itself on first sync. Returns its id. */

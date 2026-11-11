@@ -18,3 +18,6 @@
 -dontwarn java.lang.reflect.AnnotatedParameterizedType
 -dontwarn java.lang.reflect.AnnotatedType
 -dontwarn com.github.victools.**
+# Credential Manager (Google sign-in)
+-if class androidx.credentials.CredentialManager
+-keep class androidx.credentials.playservices.** { *; }

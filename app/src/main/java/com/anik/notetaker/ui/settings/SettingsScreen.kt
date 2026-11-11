@@ -126,6 +126,38 @@ fun SettingsScreen(onBack: () -> Unit, onThemeChanged: (Int) -> Unit) {
             }
             busy?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
 
+            if (com.anik.notetaker.collab.Account.available) Section("Account (live collaboration)") {
+                val account = com.anik.notetaker.collab.Account
+                val user by account.user.collectAsState()
+                val activity = androidx.activity.compose.LocalActivity.current
+                var signing by remember { mutableStateOf(false) }
+                val u = user
+                if (u == null) {
+                    Text("Sign in with Google to see your shared notebooks (also the ones made on the website) and show your name to collaborators.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    androidx.compose.material3.Button(enabled = !signing && activity != null, onClick = {
+                        signing = true
+                        scope.launch {
+                            runCatching { account.signIn(activity!!) }
+                                .onSuccess { Toast.makeText(context, "Signed in as ${account.user.value?.name}", Toast.LENGTH_SHORT).show() }
+                                .onFailure { e ->
+                                    if (e !is androidx.credentials.exceptions.GetCredentialCancellationException)
+                                        Toast.makeText(context, "Sign-in failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                }
+                            signing = false
+                        }
+                    }) { Text(if (signing) "Signing in…" else "Sign in with Google") }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(u.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(u.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        androidx.compose.material3.TextButton(onClick = { account.signOut() }) { Text("Sign out") }
+                    }
+                }
+            }
+
             Section("Pen & touch") {
                 Toggle("Draw with finger", "Off = palm rejection: fingers only scroll and zoom, the pen writes.", tools.fingerDrawing) {
                     setTools { t -> t.copy(fingerDrawing = it) }

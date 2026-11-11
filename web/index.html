@@ -58,6 +58,9 @@
   </header>
 
   <div id="menu" class="popover hidden">
+    <button data-act="paste">Paste</button>
+    <button data-act="select-all">Select everything on this page</button>
+    <hr>
     <button data-act="add-page">Add page</button>
     <button data-act="page-style">Page template &amp; paper…</button>
     <button data-act="delete-page" class="danger">Delete this page</button>
@@ -88,6 +91,7 @@
     <span class="sep"></span>
     <button id="undo" class="tool" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg></button>
     <button id="redo" class="tool" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg></button>
+    <button id="paste-btn" class="tool" title="Paste (Ctrl+V) — also text and images from other apps"><svg viewBox="0 0 24 24"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4.5V3h6v1.5"/><path d="M9 11h6M9 15h4"/></svg></button>
   </nav>
 
   <div id="pager" class="pill">
@@ -116,9 +120,12 @@
     <button data-sel="duplicate" class="tool small" title="Duplicate (Ctrl+D)">Duplicate</button>
     <button data-sel="copy" class="tool small" title="Copy (Ctrl+C)">Copy</button>
     <button data-sel="cut" class="tool small" title="Cut (Ctrl+X)">Cut</button>
+    <button data-sel="image" class="tool small" title="Copy as a picture, to paste into other apps">Copy image</button>
     <span class="sep"></span>
     <div id="sel-colors"></div>
   </div>
+
+  <div id="ctx" class="popover ctx hidden"></div>
 
   <textarea id="text-input" class="hidden" placeholder="Type…"></textarea>
   <input id="file-image" type="file" accept="image/*" class="hidden">

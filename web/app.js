@@ -1316,24 +1316,175 @@
     const copies = sel.items.map(it => makeItem(newId(), sel.key, transformData(it.data, 1, 0, 0, 30, 30)));
     commit(sel.key, [], copies); setSelection(sel.key, copies);
   }
-  function copySelection() {
-    if (!sel) return;
-    const b = sel.box;
-    store.set("nt.clip", { items: sel.items.map(it => transformData(it.data, 1, 0, 0, -(b.x0 + b.x1) / 2, -(b.y0 + b.y1) / 2)) });
-    toast(`Copied ${sel.items.length} item${sel.items.length > 1 ? "s" : ""}`, 1500);
+  // ---------------------------------------------------------------- clipboard
+  // Copied items go to the system clipboard as HTML carrying the items (so they paste into another
+  // tab, window or notebook) plus plain text (so typed text pastes into other apps), and to
+  // localStorage as a fallback. Paste accepts our items, images and plain text from anywhere.
+
+  const CLIP_ATTR = "data-notetaker-clip";
+  const b64e = s => btoa(unescape(encodeURIComponent(s)));
+  const b64d = s => decodeURIComponent(escape(atob(s)));
+  function clipPayload() {
+    if (!sel) return null;
+    const b = sel.box, cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+    return { v: 1, items: sel.items.map(it => transformData(it.data, 1, 0, 0, -cx, -cy)) };
   }
-  function cutSelection() { copySelection(); deleteSelection(); }
-  function paste() {
-    const clip = store.get("nt.clip", null); if (!clip || !clip.items || !clip.items.length) return false;
-    const s = currentSlot(); if (!s) return false;
-    const c = pointer.x != null && slotAt(pointer.x, pointer.y) === s ? toPage(s, pointer.x, pointer.y) : toPage(s, W / 2, H / 2);
-    const cx = clamp(c.x, 0, s.page.w), cy = clamp(c.y, 0, s.page.h);
-    const list = clip.items.map(d => makeItem(newId(), s.page.key, transformData(d, 1, 0, 0, cx, cy)));
-    commit(s.page.key, [], list);
+  function clipText(payload) {
+    const t = payload.items.filter(d => d.t === "text").map(d => d.v).join("\n\n");
+    return t || `${payload.items.length} item${payload.items.length > 1 ? "s" : ""} from NoteTaker`;
+  }
+  const clipHtml = (payload, text) => `<span ${CLIP_ATTR}="${b64e(JSON.stringify(payload))}">${esc(text)}</span>`;
+  function remember(payload) { store.set("nt.clip", payload); store.set("nt.clipText", clipText(payload)); }
+  function copiedToast(n, cut) { toast(`${cut ? "Cut" : "Copied"} ${n} item${n > 1 ? "s" : ""} — paste with Ctrl+V, right-click or the paste button`, 2200); }
+
+  /** Copy/Cut buttons (no keyboard event): async clipboard API, localStorage as fallback. */
+  async function copySelection(cut) {
+    const payload = clipPayload(); if (!payload) return;
+    remember(payload);
+    const text = clipText(payload);
+    try {
+      await navigator.clipboard.write([new ClipboardItem({
+        "text/html": new Blob([clipHtml(payload, text)], { type: "text/html" }),
+        "text/plain": new Blob([text], { type: "text/plain" }),
+      })]);
+    } catch { try { await navigator.clipboard.writeText(text); } catch { /* localStorage still has it */ } }
+    copiedToast(payload.items.length, cut);
+    if (cut) deleteSelection();
+  }
+  const cutSelection = () => copySelection(true);
+
+  async function copySelectionImage() {
+    if (!sel) return;
+    const page = pageByKey(sel.key), b = sel.box, pad = 12, scale = 2;
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round((b.x1 - b.x0 + pad * 2) * scale)); c.height = Math.max(1, Math.round((b.y1 - b.y0 + pad * 2) * scale));
+    const g = c.getContext("2d");
+    g.fillStyle = css(page.paper); g.fillRect(0, 0, c.width, c.height);
+    g.setTransform(scale, 0, 0, scale, -(b.x0 - pad) * scale, -(b.y0 - pad) * scale);
+    const list = sorted(sel.items.slice()), dark = isDark(page.paper);
+    // Start the write right away (still inside the click) and hand it the picture as a promise.
+    const blob = (async () => {
+      await imagesReady(list.filter(it => it.data.t === "img").map(it => it.data.u));
+      for (const it of list) drawItem(g, it, dark);
+      return new Promise(r => c.toBlob(r, "image/png"));
+    })();
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      toast("Copied as a picture — paste it into chat, docs or another app", 2500);
+    } catch (e) { toast("This browser didn't allow copying a picture: " + e.message, 4000); }
+  }
+
+  /** Where pasted things go: [at] (screen point), else the mouse, else the middle of the view. */
+  function pasteTarget(at) {
+    const p = at || (pointer.x != null ? pointer : null);
+    const s = (p && slotAt(p.x, p.y)) || currentSlot();
+    if (!s) return null;
+    const c = p && slotAt(p.x, p.y) === s ? toPage(s, p.x, p.y) : toPage(s, W / 2, H / 2);
+    return { s, x: clamp(c.x, 0, s.page.w), y: clamp(c.y, 0, s.page.h) };
+  }
+  function pasteItems(items, at) {
+    const t = pasteTarget(at); if (!t || !items || !items.length) return false;
+    const list = items.map(d => makeItem(newId(), t.s.page.key, transformData(d, 1, 0, 0, t.x, t.y)));
+    commit(t.s.page.key, [], list);
     if (tool !== "lasso") setTool("lasso");
-    setSelection(s.page.key, list);
+    setSelection(t.s.page.key, list);
+    toast(`Pasted ${list.length} item${list.length > 1 ? "s" : ""}`, 1500);
     return true;
   }
+  function pasteText(text, at) {
+    const t = pasteTarget(at); if (!t) return false;
+    const page = t.s.page, size = textSize;
+    measureCtx.font = FONT({ s: size, b: false });
+    const longest = Math.max(...text.split("\n").map(l => measureCtx.measureText(l).width));
+    const w = clamp(longest + 8, 160, page.w - 80);
+    const x = clamp(t.x - w / 2, 40, Math.max(40, page.w - w - 40));
+    const it = makeItem(newId(), page.key, { t: "text", x: r1(x), y: r1(clamp(t.y - size, 0, page.h - size)), w: r1(w), s: size, c: hexToArgb(penColor), b: false, v: text.slice(0, 20000) });
+    commit(page.key, [], [it]);
+    if (tool !== "lasso") setTool("lasso");
+    setSelection(page.key, [it]);
+    toast("Pasted text — double-click it to edit", 1800);
+    return true;
+  }
+  /** Decides what a clipboard holds: our items, an image, or plain text. */
+  function pasteData({ html, text, image }, at) {
+    const m = html && html.match(new RegExp(CLIP_ATTR + '="([^"]+)"'));
+    if (m) { try { const p = JSON.parse(b64d(m[1])); if (p && p.items) return pasteItems(p.items, at); } catch { } }
+    if (image) { insertImageFile(image, at); return true; }
+    const local = store.get("nt.clip", null);
+    if (text && text.trim()) {
+      // Some apps keep only the text; if it's what we copied, paste the real items.
+      if (local && text === store.get("nt.clipText", null)) return pasteItems(local.items, at);
+      return pasteText(text.replace(/\s+$/, ""), at);
+    }
+    if (local) return pasteItems(local.items, at);
+    toast("Nothing to paste — copy something first", 2000);
+    return false;
+  }
+  /** Paste button / menu: reads the system clipboard (asks permission once), else our own copy. */
+  async function paste(at) {
+    try {
+      const items = await navigator.clipboard.read();
+      const data = {};
+      for (const ci of items) {
+        if (ci.types.includes("text/html") && !data.html) data.html = await (await ci.getType("text/html")).text();
+        if (ci.types.includes("text/plain") && !data.text) data.text = await (await ci.getType("text/plain")).text();
+        const imgType = ci.types.find(t => t.startsWith("image/"));
+        if (imgType && !data.image) { const b = await ci.getType(imgType); data.image = new File([b], "pasted." + imgType.split("/")[1], { type: imgType }); }
+      }
+      return pasteData(data, at);
+    } catch {
+      const local = store.get("nt.clip", null);
+      if (local) return pasteItems(local.items, at);
+      toast("Allow clipboard access, or press Ctrl+V to paste", 3000);
+      return false;
+    }
+  }
+  function selectAllOnPage() {
+    const s = currentSlot(); if (!s) return;
+    const list = [...pageItems(s.page.key).values()];
+    if (!list.length) { toast("This page is empty", 1500); return; }
+    setTool("lasso"); setSelection(s.page.key, list);
+  }
+
+  // right-click / long-press menu
+  function openContext(x, y) {
+    const box = $("ctx");
+    const has = !!sel, local = !!store.get("nt.clip", null);
+    const row = (act, label, key, cls) => `<button data-ctx="${act}" class="${cls || ""}">${label}${key ? `<span class="key">${key}</span>` : ""}</button>`;
+    box.innerHTML = row("paste", "Paste here", "Ctrl+V") +
+      (has ? row("copy", "Copy", "Ctrl+C") + row("cut", "Cut", "Ctrl+X") + row("duplicate", "Duplicate", "Ctrl+D") +
+        row("image", "Copy as picture") + row("delete", "Delete", "Del", "danger") : "") +
+      `<hr>` + row("select-all", "Select everything on this page", "Ctrl+A") + (local && !has ? "" : "");
+    box.classList.remove("hidden");
+    const bw = box.offsetWidth, bh = box.offsetHeight;
+    box.style.left = clamp(x, 8, W - bw - 8) + "px"; box.style.top = clamp(y, 8, H - bh - 8) + "px";
+    box.dataset.x = x; box.dataset.y = y;
+  }
+  const closeContext = () => $("ctx").classList.add("hidden");
+  $("ctx").addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    const box = $("ctx"), at = { x: Number(box.dataset.x), y: Number(box.dataset.y) };
+    closeContext();
+    ({ paste: () => paste(at), copy: () => copySelection(false), cut: cutSelection, duplicate: duplicateSelection,
+      image: copySelectionImage, delete: deleteSelection, "select-all": selectAllOnPage })[b.dataset.ctx]();
+  });
+  canvas.addEventListener("contextmenu", e => {
+    e.preventDefault();
+    // Right-click inside a selection keeps it; elsewhere it just offers paste.
+    const r = selScreenRect();
+    if (sel && r && !(e.offsetX >= r.x && e.offsetX <= r.x + r.w && e.offsetY >= r.y && e.offsetY <= r.y + r.h)) clearSelection();
+    openContext(e.offsetX, e.offsetY);
+  });
+  // long press (finger) opens the same menu
+  let pressTimer = 0, pressAt = null;
+  canvas.addEventListener("pointerdown", e => {
+    clearTimeout(pressTimer); closeContext();
+    if (e.pointerType !== "touch" || !(tool === "lasso" || tool === "hand" || sawPen)) return;
+    pressAt = { x: e.offsetX, y: e.offsetY };
+    pressTimer = setTimeout(() => { if (pressAt && touches.size <= 1) { panning = null; lasso = null; if (sel && sel.dragging) { sel.m = { s: 1, ox: 0, oy: 0, dx: 0, dy: 0 }; endSelDrag(); } openContext(pressAt.x, pressAt.y); render(); } }, 550);
+  }, true);
+  canvas.addEventListener("pointermove", e => { if (pressAt && Math.hypot(e.offsetX - pressAt.x, e.offsetY - pressAt.y) > 10) { clearTimeout(pressTimer); pressAt = null; } }, true);
+  canvas.addEventListener("pointerup", () => { clearTimeout(pressTimer); pressAt = null; }, true);
   function recolorSelection(c) {
     if (!sel) return;
     const changed = sel.items.filter(it => it.data.t !== "img").map(it => makeItem(it.id, it.page, Object.assign({}, it.data, { c })));
@@ -1517,10 +1668,26 @@
     const pdf = f.find(x => x.type === "application/pdf");
     if (pdf) importPdf(pdf); else f.filter(x => x.type.startsWith("image/")).forEach(x => insertImageFile(x, { x: e.offsetX, y: e.offsetY }));
   });
+  // Keyboard copy/cut/paste go through the browser's clipboard events (works in every browser).
+  const typing = e => !code || editing || ["INPUT", "TEXTAREA"].includes((e.target.tagName || "")) || !$("modal").classList.contains("hidden");
+  function onCopy(e, cut) {
+    if (typing(e) || !sel) return;
+    const payload = clipPayload(), text = clipText(payload);
+    e.preventDefault();
+    e.clipboardData.setData("text/html", clipHtml(payload, text));
+    e.clipboardData.setData("text/plain", text);
+    remember(payload);
+    copiedToast(payload.items.length, cut);
+    if (cut) deleteSelection();
+  }
+  window.addEventListener("copy", e => onCopy(e, false));
+  window.addEventListener("cut", e => onCopy(e, true));
   window.addEventListener("paste", e => {
-    if (!code || editing || e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
-    const file = [...(e.clipboardData ? e.clipboardData.files : [])].find(f => f.type.startsWith("image/"));
-    if (file) { e.preventDefault(); insertImageFile(file); }
+    if (typing(e)) return;
+    e.preventDefault();
+    const cd = e.clipboardData;
+    const image = cd ? [...cd.files].find(f => f.type.startsWith("image/")) : null;
+    pasteData({ html: cd ? cd.getData("text/html") : "", text: cd ? cd.getData("text/plain") : "", image });
   });
 
   window.addEventListener("keydown", e => {
@@ -1528,14 +1695,12 @@
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (mod && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && k === "y") { e.preventDefault(); redo(); return; }
-    if (mod && k === "c" && sel) { e.preventDefault(); copySelection(); return; }
-    if (mod && k === "x" && sel) { e.preventDefault(); cutSelection(); return; }
     if (mod && k === "d" && sel) { e.preventDefault(); duplicateSelection(); return; }
-    if (mod && k === "v") { if (paste()) e.preventDefault(); return; }
+    if (mod && k === "a") { e.preventDefault(); selectAllOnPage(); return; }
     if (mod && k === "f") { e.preventDefault(); searchDialog(); return; }
     if (mod) return;
     if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); deleteSelection(); return; }
-    if (e.key === "Escape") { clearSelection(); $("menu").classList.add("hidden"); return; }
+    if (e.key === "Escape") { clearSelection(); closeContext(); $("menu").classList.add("hidden"); return; }
     if (e.key === " ") { spaceDown = true; canvas.style.cursor = "grab"; e.preventDefault(); return; }
     const map = { p: "pen", h: "highlighter", e: "eraser", t: "text", l: "lasso", s: "shape" };
     if (map[k]) setTool(map[k]);
@@ -1719,9 +1884,10 @@
   }));
   markKinds();
   document.querySelectorAll("[data-sel]").forEach(b => b.addEventListener("click", () => {
-    ({ delete: deleteSelection, duplicate: duplicateSelection, copy: copySelection, cut: cutSelection })[b.dataset.sel]();
+    ({ delete: deleteSelection, duplicate: duplicateSelection, copy: () => copySelection(false), cut: cutSelection, image: copySelectionImage })[b.dataset.sel]();
   }));
   $("undo").onclick = undo; $("redo").onclick = redo;
+  $("paste-btn").onclick = () => paste();
   $("zoom-in").onclick = () => { zoomAround(W / 2, H / 2, 1.25); moved(); };
   $("zoom-out").onclick = () => { zoomAround(W / 2, H / 2, 0.8); moved(); };
   $("page-label").onclick = () => { zoomFactor = 1; updateFit(); moved(); };
@@ -1744,6 +1910,7 @@
       "add-page": addPage, "page-style": pageStyleDialog, "delete-page": deletePage,
       image: () => $("file-image").click(), "import-pdf": () => $("file-pdf").click(),
       pdf: exportPdf, png: exportPng, search: searchDialog, rename: renameBoard,
+      paste: () => paste(), "select-all": selectAllOnPage,
     })[a.dataset.act]();
   });
   window.addEventListener("resize", () => { if (code) resize(); });

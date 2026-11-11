@@ -400,7 +400,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                         addMenu = false; imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                     AddItem("Scan document", "Camera scanner with auto-crop", Icons.Default.DocumentScanner) { addMenu = false; startScan() }
-                    AddItem("Join shared notebook", "Write live with someone, from a code or link", Icons.Default.Groups) { addMenu = false; showJoin = true }
+                    AddItem("Shared notebooks", "Your shared notebooks, or join with a code", Icons.Default.Groups) { addMenu = false; showJoin = true }
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
                     AddItem("Folder", "Group notebooks", Icons.Default.CreateNewFolder) { addMenu = false; showNewFolder = true }
                 }
@@ -415,17 +415,15 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
             onOpen(id, null)
         }
     }
-    if (showJoin) TextPromptDialog("Join shared notebook", "", label = "Code or link", onDismiss = { showJoin = false }) { input ->
+    if (showJoin) SharedNotebooksDialog(onDismiss = { showJoin = false }) { code ->
         showJoin = false
-        val code = com.anik.notetaker.collab.CollabStore.parseCode(input)
-        when {
-            !com.anik.notetaker.collab.Supabase.configured -> Toast.makeText(context, "Live collaboration isn't set up in this build", Toast.LENGTH_LONG).show()
-            code == null -> Toast.makeText(context, "That doesn't look like a share code", Toast.LENGTH_LONG).show()
-            else -> scope.launch {
-                runCatching { com.anik.notetaker.collab.CollabSession.join(repo, code) }
-                    .onSuccess { onOpen(it, null) }
-                    .onFailure { Toast.makeText(context, "Couldn't join: ${it.message}", Toast.LENGTH_LONG).show() }
-            }
+        scope.launch {
+            // Already on this pad → open it; otherwise make a local copy that fills itself live.
+            runCatching {
+                com.anik.notetaker.collab.CollabSession.localNotebook(repo, code)
+                    ?: com.anik.notetaker.collab.CollabSession.join(repo, code)
+            }.onSuccess { onOpen(it, null) }
+                .onFailure { Toast.makeText(context, "Couldn't open: ${it.message}", Toast.LENGTH_LONG).show() }
         }
     }
     if (showNewFolder) TextPromptDialog("New folder", "", onDismiss = { showNewFolder = false }) { name ->

@@ -27,6 +27,7 @@ class NoteApp : Application() {
         instance = this
         repo = Repository(this, NoteDatabase.create(this))
         prefs = Prefs(getSharedPreferences("settings", Context.MODE_PRIVATE))
+        com.anik.notetaker.collab.Account.init(this)
         // Daily automatic backup, a few seconds after start so it never slows the launch.
         appScope.launch {
             kotlinx.coroutines.delay(8000)
