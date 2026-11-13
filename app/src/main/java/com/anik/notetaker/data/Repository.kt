@@ -42,6 +42,7 @@ class Repository(private val context: Context, val db: NoteDatabase) {
     fun folders(): Flow<List<Folder>> = dao.folders()
     fun pagesFlow(notebookId: Long) = dao.pagesFlow(notebookId)
     fun pageCounts() = dao.pageCounts()
+    fun notebooksWithDocuments() = dao.notebooksWithDocuments()
 
     suspend fun setBookmarked(page: Page, on: Boolean) = dao.setBookmarked(page.id, on)
     suspend fun setLocked(nb: Notebook, locked: Boolean) = dao.updateNotebook(nb.copy(locked = locked))

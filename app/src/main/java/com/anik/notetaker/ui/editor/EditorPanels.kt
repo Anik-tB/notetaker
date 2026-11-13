@@ -222,10 +222,24 @@ private val TEXT_SIZES = floatArrayOf(14f, 18f, 22f, 28f, 36f, 48f, 64f, 80f, 96
 fun TextFormatBar(
     state: com.anik.notetaker.ink.NoteCanvasView.TextEditState,
     onSize: (Float) -> Unit, onBold: (Boolean) -> Unit, onColor: (Int) -> Unit,
-    onDelete: () -> Unit, onDone: () -> Unit,
+    onDelete: () -> Unit, onDone: () -> Unit, onFont: (Int) -> Unit = {},
 ) {
     Surface(shape = RoundedCornerShape(18.dp), tonalElevation = 4.dp, shadowElevation = 4.dp) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Hand-drawn (Excalidraw) font ⇄ clean font
+            Row(Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(3.dp)) {
+                listOf(com.anik.notetaker.ink.Fonts.HAND to "Hand", com.anik.notetaker.ink.Fonts.SANS to "Clean").forEach { (f, label) ->
+                    val on = state.font == f
+                    Box(
+                        Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) MaterialTheme.colorScheme.surface else Color.Transparent)
+                            .clickable { onFont(f) }.padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(label, fontFamily = if (f == com.anik.notetaker.ink.Fonts.HAND) com.anik.notetaker.ui.HandFont else null,
+                            fontSize = if (f == com.anik.notetaker.ink.Fonts.HAND) 17.sp else 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
+            Spacer(Modifier.width(4.dp))
             IconButton(onClick = { onSize(TEXT_SIZES.lastOrNull { it < state.size - 0.5f } ?: TEXT_SIZES.first()) }) {
                 Text("A", fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
@@ -263,7 +277,10 @@ fun ConvertTextDialog(initial: String, onDismiss: () -> Unit, onCopy: (String) -
             Column {
                 Text("Fix anything that was misread, then replace the ink or copy the text.", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp))
+                OutlinedTextField(text, { text = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                    textStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = com.anik.notetaker.ui.HandFont))
+                Text("“Replace” puts it on the page in the Excalidraw hand-drawn font.", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
             }
         },
         confirmButton = { TextButton(onClick = { onReplace(text) }, enabled = text.isNotBlank()) { Text("Replace ink") } },

@@ -4,6 +4,7 @@ import androidx.ink.brush.InputToolType
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.StrokeInput
 import com.anik.notetaker.ink.DataItem
+import com.anik.notetaker.ink.Fonts
 import com.anik.notetaker.ink.ImageItem
 import com.anik.notetaker.ink.InkItem
 import com.anik.notetaker.ink.PageItem
@@ -35,6 +36,7 @@ object Wire {
         is StickyItem -> JSONObject().put("t", "sticky")
             .put("x", r1(item.x)).put("y", r1(item.y)).put("w", r1(item.w)).put("h", r1(item.h))
             .put("c", item.color).put("s", r1(item.fontSize)).put("v", item.text)
+            .apply { if (item.font != Fonts.SANS) put("f", item.font) }
         is InkItem -> JSONObject().apply {
             put("t", "ink")
             put("k", item.kind.ordinal)
@@ -56,6 +58,7 @@ object Wire {
             put("x", r1(item.x)); put("y", r1(item.y)); put("w", r1(item.width))
             put("s", r1(item.fontSize)); put("c", item.color); put("b", item.bold)
             put("v", item.text)
+            if (item.font != Fonts.SANS) put("f", item.font)
         }
         else -> null
     }
@@ -73,6 +76,7 @@ object Wire {
                 id, data.optDouble("x").toFloat(), data.optDouble("y").toFloat(),
                 data.optDouble("w", 220.0).toFloat().coerceAtLeast(40f), data.optDouble("h", 220.0).toFloat().coerceAtLeast(40f),
                 data.optInt("c", StickyItem.COLORS[0]), data.optDouble("s", 36.0).toFloat().coerceIn(8f, 400f), data.optString("v"),
+                data.optInt("f", Fonts.SANS),
             )
             "ink" -> {
                 val p = data.getJSONArray("p")
@@ -100,6 +104,7 @@ object Wire {
                 fontSize = data.optDouble("s", 26.0).toFloat().coerceIn(6f, 400f),
                 color = data.optInt("c", 0xFF111111.toInt()),
                 bold = data.optBoolean("b"),
+                font = data.optInt("f", Fonts.SANS),
             )
             else -> null
         }

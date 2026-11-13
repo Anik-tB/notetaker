@@ -27,7 +27,7 @@ object Exporter {
 
     /**
      * Writes the notebook as a PDF. Ink and text stay vector (sharp at any zoom); PDF/image
-     * page backgrounds are embedded at 200 dpi.
+     * page backgrounds are embedded at 150 dpi (print quality, and much faster than 200).
      */
     suspend fun notebookToPdf(
         context: Context,
@@ -46,7 +46,7 @@ object Exporter {
             pages.forEachIndexed { i, page ->
                 progress(i + 1, pages.size)
                 val items = repo.loadContent(notebook.id, page.id).snapshot()
-                val bg = session.backgroundForExport(page, (page.width * 200f / 150f).toInt())
+                val bg = session.backgroundForExport(page, page.width.toInt())
                 // Infinite pages: trim the empty paper below the last item, then cut into A4-shaped sheets.
                 val usedHeight = if (page.infinite) {
                     val bottom = items.maxOfOrNull { it.bounds.bottom } ?: 0f
@@ -62,6 +62,7 @@ object Exporter {
                     ItemRenderer.renderPage(p.canvas, page, items, bg, PT_PER_UNIT, renderer)
                     doc.finishPage(p)
                 }
+                kotlinx.coroutines.yield()
             }
             out.outputStream().use { doc.writeTo(it) }
         } finally {

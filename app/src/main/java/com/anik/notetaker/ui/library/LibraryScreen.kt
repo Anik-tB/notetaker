@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -98,6 +99,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.anik.notetaker.NoteApp
 import com.anik.notetaker.data.AutoBackup
 import com.anik.notetaker.data.CoverColors
@@ -124,6 +126,40 @@ private sealed interface Filter {
     data class InFolder(val folder: Folder) : Filter
 }
 
+private enum class Kind(val label: String) { All("All"), Notes("Notebooks"), Docs("PDFs & scans"), Shared("Shared live"), Locked("Locked") }
+
+@Composable
+private fun KindChips(selected: Kind, counts: Map<Kind, Int>, onPick: (Kind) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+        Kind.entries.forEach { k ->
+            val n = counts[k] ?: 0
+            if (k != Kind.All && n == 0 && k != selected) return@forEach
+            val on = k == selected
+            Surface(
+                onClick = { onPick(k) }, shape = CircleShape,
+                color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = if (on) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
+            ) {
+                Text("${k.label}  $n", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+            }
+        }
+    }
+}
+
+/** "Today", "Yesterday", "This week", "This month", "Earlier". */
+private fun whenGroup(t: Long): String {
+    val c = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }
+    val today = c.timeInMillis
+    val day = 86_400_000L
+    return when {
+        t >= today -> "Today"
+        t >= today - day -> "Yesterday"
+        t >= today - 6 * day -> "This week"
+        t >= today - 30 * day -> "This month"
+        else -> "Earlier"
+    }
+}
+
 private data class HitRow(val notebook: Notebook, val pageId: Long, val pageNumber: Int, val snippet: String)
 
 @Composable
@@ -148,11 +184,18 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     var sortMenu by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<String?>(null) }
     var hits by remember { mutableStateOf<List<HitRow>>(emptyList()) }
+    var scanned by remember { mutableStateOf<List<android.net.Uri>?>(null) }
     var listView by remember { mutableStateOf(app.prefs.libraryList) }
     val pageCounts by repo.pageCounts().collectAsState(initial = emptyList()).let { st ->
         androidx.compose.runtime.derivedStateOf { st.value.associate { it.notebookId to it.count } }
     }
     val backupStatus by AutoBackup.status.collectAsState()
+    val docIds by repo.notebooksWithDocuments().collectAsState(initial = emptyList())
+    var kind by remember { mutableStateOf(Kind.All) }
+    // Notebooks shared live (they have a collab.json next to their pages).
+    val sharedIds by produceState(emptySet<Long>(), notebooks.size) {
+        value = withContext(Dispatchers.IO) { notebooks.filter { com.anik.notetaker.collab.CollabStore.file(repo.notebookDir(it.id)).exists() }.mapTo(HashSet()) { it.id } }
+    }
     LaunchedEffect(Unit) { AutoBackup.refresh(app.prefs) }
 
     /** Opens a notebook; locked ones ask for fingerprint / face / PIN first. */
@@ -184,9 +227,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         val result = GmsDocumentScanningResult.fromActivityResultIntent(res.data)
         val uris = result?.pages?.map { it.imageUri }.orEmpty()
-        if (uris.isNotEmpty()) importing("Saving scan…") {
-            repo.importImagesAsPages(uris, currentFolderId, title = "Scan " + java.text.DateFormat.getDateInstance().format(java.util.Date()))
-        }
+        if (uris.isNotEmpty()) scanned = uris
     }
 
     fun startScan() {
@@ -220,6 +261,15 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         Filter.Trash -> trashed
         is Filter.InFolder -> notebooks.filter { it.folderId == f.folder.id }
     }.let { list ->
+        val docs = docIds.toHashSet()
+        when (if (filter == Filter.Trash) Kind.All else kind) {
+            Kind.All -> list
+            Kind.Notes -> list.filter { it.id !in docs }
+            Kind.Docs -> list.filter { it.id in docs }
+            Kind.Shared -> list.filter { it.id in sharedIds }
+            Kind.Locked -> list.filter { it.locked }
+        }
+    }.let { list ->
         when (sort) {
             1 -> list.sortedBy { it.title.lowercase() }
             2 -> list.sortedByDescending { it.createdAt }
@@ -232,12 +282,12 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         Column(Modifier.width(250.dp).fillMaxHeight().padding(start = 14.dp, top = 14.dp, bottom = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp, top = 6.dp, bottom = 22.dp)) {
                 Box(
-                    Modifier.size(38.dp).clip(RoundedCornerShape(12.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFF0D84FF), Color(0xFF6A5BFF)))),
+                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFFC026D3)))),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Default.Edit, null, tint = Color.White, modifier = Modifier.size(20.dp)) }
+                ) { Icon(androidx.compose.ui.res.painterResource(com.anik.notetaker.R.drawable.ic_launcher_fg), null, tint = Color.Unspecified, modifier = Modifier.requiredSize(66.dp)) }
                 Spacer(Modifier.width(12.dp))
-                Text("NoteTaker", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("NoteTaker", fontFamily = com.anik.notetaker.ui.HandFont, fontSize = 28.sp)
             }
             NavItem("All notes", Icons.Default.AutoStories, filter == Filter.All, count = notebooks.size) { filter = Filter.All; query = "" }
             NavItem("Favorites", Icons.Default.Star, filter == Filter.Favorites, count = notebooks.count { it.favorite }) { filter = Filter.Favorites; query = "" }
@@ -351,9 +401,18 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                         }
                                     }
                                 }
-                                if (shown.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "all-title") {
-                                    SectionTitle("All notebooks", "${shown.size}")
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "all-title") {
+                                    SectionTitle("All notebooks", "${notebooks.size}")
                                 }
+                            }
+                            if (filter != Filter.Trash && notebooks.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "kinds") {
+                                KindChips(kind, counts = mapOf(
+                                    Kind.All to notebooks.size,
+                                    Kind.Notes to notebooks.count { it.id !in docIds },
+                                    Kind.Docs to notebooks.count { it.id in docIds },
+                                    Kind.Shared to sharedIds.size,
+                                    Kind.Locked to notebooks.count { it.locked },
+                                )) { kind = it }
                             }
                             if (filter == Filter.Trash && trashed.isNotEmpty()) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "trash-bar") {
@@ -369,10 +428,18 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                     Box(Modifier.fillMaxWidth().height(420.dp)) { EmptyState(filter == Filter.Trash) { showNew = true } }
                                 }
                             }
-                            items(shown, key = { it.id }) { nb ->
-                                val count = pageCounts[nb.id] ?: 0
-                                if (listView) NotebookRow(nb, count, folders, onOpen = { if (!nb.trashed) open(nb, null) }, onProgress = { progress = it })
-                                else NotebookCard(nb, count, folders, onOpen = { if (!nb.trashed) open(nb, null) }, onProgress = { progress = it })
+                            // Recently edited first → grouped by when (Today, Yesterday, This week…).
+                            val groups = if (sort == 0 && filter != Filter.Trash) shown.groupBy { whenGroup(it.updatedAt) } else mapOf("" to shown)
+                            groups.forEach { (label, list) ->
+                                if (label.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "g-$label") {
+                                    Text(label.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
+                                }
+                                items(list, key = { it.id }) { nb ->
+                                    val count = pageCounts[nb.id] ?: 0
+                                    if (listView) NotebookRow(nb, count, folders, onOpen = { if (!nb.trashed) open(nb, null) }, onProgress = { progress = it })
+                                    else NotebookCard(nb, count, folders, onOpen = { if (!nb.trashed) open(nb, null) }, onProgress = { progress = it })
+                                }
                             }
                         }
                     }
@@ -408,6 +475,22 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         }
     }
 
+    scanned?.let { uris ->
+        com.anik.notetaker.ui.ScanReviewDialog(uris, saveLabel = "Save as notebook", allowPdf = true, onDismiss = { scanned = null }) { pages, pdf ->
+            scanned = null
+            progress = "Saving scan…"
+            scope.launch {
+                runCatching {
+                    val id = repo.importImagesAsPages(pages, currentFolderId, title = "Scan " + java.text.DateFormat.getDateInstance().format(java.util.Date()))
+                    if (pdf) {
+                        val nb = repo.dao.notebook(id)
+                        if (nb != null) Exporter.share(context, Exporter.notebookToPdf(context, repo, nb) { i, n -> progress = "Making PDF — page $i of $n" }, "application/pdf")
+                    } else onOpen(id, null)
+                }.onFailure { Toast.makeText(context, "Scan failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                progress = null
+            }
+        }
+    }
     if (showNew) NewNotebookDialog(onDismiss = { showNew = false }) { spec ->
         showNew = false
         scope.launch {
@@ -634,7 +717,7 @@ private fun NotebookMenu(
                             setMenuState(false)
                             onProgress("Exporting PDF…")
                             scope.launch {
-                                runCatching { Exporter.notebookToPdf(context, repo, nb) }
+                                runCatching { Exporter.notebookToPdf(context, repo, nb) { i, n -> onProgress("Exporting “${nb.title}” — page $i of $n") } }
                                     .onSuccess { Exporter.share(context, it, "application/pdf") }
                                     .onFailure { Toast.makeText(context, "Export failed: ${it.message}", Toast.LENGTH_LONG).show() }
                                 onProgress(null)

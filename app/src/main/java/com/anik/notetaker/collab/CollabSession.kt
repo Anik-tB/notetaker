@@ -98,6 +98,24 @@ class CollabSession(
         channel.connect()
         main.post(ticker)
         requestSync()
+        // Network back (Wi-Fi ↔ mobile, airplane mode off): reconnect right away.
+        runCatching {
+            val cm = view.context.getSystemService(android.net.ConnectivityManager::class.java)
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { main.postDelayed({ if (!closed) { channel.check(); requestSync() } }, 400) }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            netCallback = cb
+        }
+    }
+
+    private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
+    /** The app came back to the foreground: make sure we're really connected and catch up. */
+    fun onResume() {
+        if (closed || !Supabase.configured) return
+        channel.check()
+        requestSync()
     }
 
     fun close() {
@@ -106,6 +124,8 @@ class CollabSession(
         if (channel.isConnected) channel.send("bye", JSONObject().put("u", me.id))
         channel.close()
         main.removeCallbacksAndMessages(null)
+        netCallback?.let { cb -> runCatching { view.context.getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
+        netCallback = null
         session.onLocalEdit = null
         view.liveSink = null
         view.peerOverlay = null
@@ -221,8 +241,14 @@ class CollabSession(
         store.urlOf(src)?.let { return it }
         val f = repo.imageFile(notebookId, item.file)
         if (!f.exists()) return null
-        val bmp = withContext(Dispatchers.IO) { EditorSession.decodeSampled(f, 2000) }
-        return uploadJpeg(src, jpeg(bmp))
+        val shown = _progress.value == null
+        if (shown) _progress.value = "Sending image to collaborators…"
+        try {
+            val bmp = withContext(Dispatchers.IO) { EditorSession.decodeSampled(f, 2000) }
+            return uploadJpeg(src, jpeg(bmp))
+        } finally {
+            if (shown) _progress.value = null
+        }
     }
 
     /** Uploads a page's PDF/scan background once (as an image the web app can show). */
@@ -685,6 +711,8 @@ class CollabSession(
         val strokeNews = s != null && (s.pts.size > s.sent || s.ended)
         val keepAlive = now - lastSent > 3000
         if (!force && !strokeNews && !curDirty && vpStr == lastVp && !keepAlive) return
+        // ≤ ~15 messages/s while drawing, ≤ 10/s for cursor moves: busy sockets get rate-limited (lag, drops).
+        if (!force && s?.ended != true && now - lastSent < (if (strokeNews) 66L else 100L)) return
         val msg = JSONObject().put("u", me.id).put("n", displayName).put("c", me.color)
         if (me.avatar.isNotBlank()) msg.put("a", me.avatar)
         if (vp != null) msg.put("vp", vp)
@@ -831,10 +859,10 @@ class CollabSession(
                 val box: RectF
                 if (a.optInt("st") == 1) {
                     val h = a.optDouble("h", 220.0).toFloat()
-                    peerRenderer.drawSticky(canvas, com.anik.notetaker.ink.StickyItem(-7L, x, y, w, h, a.optInt("c"), a.optDouble("ss", 36.0).toFloat(), v))
+                    peerRenderer.drawSticky(canvas, com.anik.notetaker.ink.StickyItem(-7L, x, y, w, h, a.optInt("c"), a.optDouble("ss", 36.0).toFloat(), v, a.optInt("f", 0)))
                     box = RectF(x - 3, y - 3, x + w + 3, y + h + 3)
                 } else {
-                    val t = com.anik.notetaker.ink.TextItem(-(v.hashCode().toLong() and 0xFFFFFFF) - 10, x, y, w, v, a.optDouble("s", 26.0).toFloat(), a.optInt("c", 0xFF111111.toInt()), a.optBoolean("b"))
+                    val t = com.anik.notetaker.ink.TextItem(-(v.hashCode().toLong() and 0xFFFFFFF) - 10, x, y, w, v, a.optDouble("s", 26.0).toFloat(), a.optInt("c", 0xFF111111.toInt()), a.optBoolean("b"), a.optInt("f", 0))
                     peerRenderer.drawText(canvas, t)
                     box = RectF(x - 4, y - 2, x + w + 4, y + t.measuredHeight + 2)
                 }

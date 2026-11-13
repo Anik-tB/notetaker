@@ -32,6 +32,9 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkRemove
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DocumentScanner
@@ -138,6 +141,9 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var pickColor by remember { mutableStateOf(false) }
     var convertText by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
+    var scanned by remember { mutableStateOf<List<android.net.Uri>?>(null) }
+    /** 0…1 when the busy job knows how far it is (PDF export), else null (spinner bar). */
+    var busyFrac by remember { mutableStateOf<Float?>(null) }
     var readOnly by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
     var pendingScrollTo by remember { mutableStateOf(startPageId) }
@@ -173,6 +179,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         view.session = session
         view.tools = tools
         view.keepScreenOn = prefs.keepScreenOn
+        view.textFont = prefs.textFont
         view.listener = object : NoteCanvasView.Listener {
             override fun onCurrentPage(index: Int) { pageIndex = index }
             override fun onSelection(info: NoteCanvasView.SelectionInfo?) { selection = info; if (info != null) pasteAt = null }
@@ -225,7 +232,15 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     // Save whenever the app goes to the background.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) app.appScope.launch { session.saveNow() } }
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_PAUSE -> app.appScope.launch { session.saveNow() }
+                Lifecycle.Event.ON_STOP -> view.onHostStop()
+                // Back from another app: fresh ink layer + repaint (no dark screen), reconnect sharing.
+                Lifecycle.Event.ON_START -> { view.onHostStart(); collab?.onResume() }
+                else -> Unit
+            }
+        }
         lifecycle.addObserver(obs)
         onDispose { lifecycle.removeObserver(obs) }
     }
@@ -271,12 +286,15 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
+        busy = "Adding image…"; busyFrac = null
         scope.launch {
-            val r = repo.importImageFile(notebookId, uri) ?: return@launch toast("Couldn't read that image")
-            val bmp = withContext(Dispatchers.IO) { EditorSession.decodeSampled(repo.imageFile(notebookId, r.first), 2600) }
-                ?: return@launch toast("Couldn't read that image")
-            view.insertImage(r.first, bmp)
-            tools = tools.copy(tool = Tool.LASSO)
+            try {
+                val r = repo.importImageFile(notebookId, uri) ?: return@launch toast("Couldn't read that image")
+                val bmp = withContext(Dispatchers.IO) { EditorSession.decodeSampled(repo.imageFile(notebookId, r.first), 2600) }
+                    ?: return@launch toast("Couldn't read that image")
+                view.insertImage(r.first, bmp)
+                tools = tools.copy(tool = Tool.LASSO)
+            } finally { busy = null }
         }
     }
     val pdfInsert = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -298,24 +316,20 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     }
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         val uris = GmsDocumentScanningResult.fromActivityResultIntent(res.data)?.pages?.map { it.imageUri }.orEmpty()
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        busy = "Adding scanned pages…"
-        scope.launch {
-            repo.importImagesAsPages(uris, null, intoNotebook = notebookId, atPosition = pageIndex + 1)
-            busy = null
-        }
+        if (uris.isNotEmpty()) scanned = uris
     }
     val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val nb = notebook
         if (uri == null || nb == null) return@rememberLauncherForActivityResult
-        busy = "Exporting PDF…"
+        busy = "Exporting PDF…"; busyFrac = 0f
         scope.launch {
             session.saveNow()
             runCatching {
-                val f = Exporter.notebookToPdf(context, repo, nb) { i, n -> busy = "Exporting page $i of $n…" }
+                val f = Exporter.notebookToPdf(context, repo, nb) { i, n -> busy = "Exporting PDF — page $i of $n (you can keep writing)"; busyFrac = (i - 1f) / n }
+                busy = "Saving PDF…"; busyFrac = 1f
                 Exporter.copyTo(context, f, uri)
             }.onSuccess { toast("PDF saved") }.onFailure { toast("Export failed: ${it.message}") }
-            busy = null
+            busy = null; busyFrac = null
         }
     }
 
@@ -336,13 +350,13 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     fun sharePdf() {
         val nb = notebook ?: return
-        busy = "Exporting PDF…"
+        busy = "Exporting PDF…"; busyFrac = 0f
         scope.launch {
             session.saveNow()
-            runCatching { Exporter.notebookToPdf(context, repo, nb) { i, n -> busy = "Exporting page $i of $n…" } }
+            runCatching { Exporter.notebookToPdf(context, repo, nb) { i, n -> busy = "Exporting PDF — page $i of $n (you can keep writing)"; busyFrac = (i - 1f) / n } }
                 .onSuccess { Exporter.share(context, it, "application/pdf") }
                 .onFailure { toast("Export failed: ${it.message}") }
-            busy = null
+            busy = null; busyFrac = null
         }
     }
 
@@ -408,41 +422,52 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 Box {
                     IconButton(onClick = { moreMenu = true }) { MoreIcon() }
                     DropdownMenu(moreMenu, { moreMenu = false }) {
-                        MoreMenuItem("Add page after this", Icons.Default.Add) { moreMenu = false; addPageAfter(null) }
                         val cur = session.pages.getOrNull(pageIndex)
+                        MenuSection("Page ${pageIndex + 1}")
+                        MoreMenuItem("Add page after this", Icons.Default.Add) { moreMenu = false; addPageAfter(null) }
+                        MoreMenuItem("Duplicate this page", Icons.Default.ContentCopy) {
+                            moreMenu = false; cur?.let { p -> scope.launch { session.saveNow(); pendingScrollTo = repo.duplicatePage(p).id } }
+                        }
                         MoreMenuItem(if (cur?.bookmarked == true) "Remove bookmark" else "Bookmark this page",
                             if (cur?.bookmarked == true) Icons.Default.BookmarkRemove else Icons.Default.BookmarkAdd) {
                             moreMenu = false
                             cur?.let { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } }
                         }
-                        MoreMenuItem("Add sticky note", Icons.Default.StickyNote2) {
+                        MoreMenuItem("Template & paper…", Icons.Default.Wallpaper) { moreMenu = false; styleFor = cur }
+                        MoreMenuItem("All pages…", Icons.Default.GridView) { moreMenu = false; showPages = true; showAi = false }
+                        MoreMenuItem("Clear this page", Icons.Default.Clear) { moreMenu = false; cur?.let { session.clearPage(it.id) } }
+                        MoreMenuItem("Delete this page", Icons.Default.Delete, danger = true) {
+                            moreMenu = false
+                            if ((pages?.size ?: 0) <= 1) toast("A notebook needs at least one page") else deleteFor = cur
+                        }
+                        HorizontalDivider()
+                        MenuSection("Insert")
+                        MoreMenuItem("Sticky note", Icons.Default.StickyNote2) {
                             moreMenu = false; view.insertSticky(com.anik.notetaker.ink.StickyItem.COLORS[0])
                         }
-                        MoreMenuItem("Page template & paper…", Icons.Default.Wallpaper) { moreMenu = false; styleFor = session.pages.getOrNull(pageIndex) }
-                        MoreMenuItem("Insert PDF pages…", Icons.Default.PictureAsPdf) { moreMenu = false; pdfInsert.launch(arrayOf("application/pdf")) }
-                        MoreMenuItem("Insert images as pages…", Icons.Default.Image) {
+                        MoreMenuItem("Scan document…", Icons.Default.DocumentScanner) { moreMenu = false; startScan() }
+                        MoreMenuItem("PDF pages…", Icons.Default.PictureAsPdf) { moreMenu = false; pdfInsert.launch(arrayOf("application/pdf")) }
+                        MoreMenuItem("Images as pages…", Icons.Default.Image) {
                             moreMenu = false; imagesAsPages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
-                        MoreMenuItem("Scan pages with camera…", Icons.Default.DocumentScanner) { moreMenu = false; startScan() }
                         HorizontalDivider()
+                        MenuSection("Share & export")
+                        MoreMenuItem(if (collab == null) "Collaborate live…" else "Shared live · invite…", Icons.Default.Groups) {
+                            moreMenu = false; showCollab = true
+                        }
                         MoreMenuItem("Share as PDF", Icons.Default.Share) { moreMenu = false; sharePdf() }
                         MoreMenuItem("Save PDF to device…", Icons.Default.Download) {
                             moreMenu = false; savePdf.launch((notebook?.title ?: "notes") + ".pdf")
                         }
                         MoreMenuItem("Share this page as image", Icons.Default.Image) { moreMenu = false; sharePagePng() }
-                        MoreMenuItem(if (collab == null) "Collaborate live…" else "Shared live · invite…", Icons.Default.Groups) {
-                            moreMenu = false; showCollab = true
-                        }
                         HorizontalDivider()
+                        MenuSection("View")
                         MoreMenuItem(if (tools.tool == Tool.LASER) "Laser pointer: on" else "Laser pointer (presenting)", Icons.Default.FlashOn) {
                             moreMenu = false
                             tools = tools.copy(tool = if (tools.tool == Tool.LASER) Tool.PEN else Tool.LASER)
                         }
                         MoreMenuItem(if (readOnly) "Turn off read-only" else "Read-only mode", if (readOnly) Icons.Default.LockOpen else Icons.Default.Lock) {
                             moreMenu = false; readOnly = !readOnly
-                        }
-                        MoreMenuItem("Clear this page", Icons.Default.Clear) {
-                            moreMenu = false; session.pages.getOrNull(pageIndex)?.let { session.clearPage(it.id) }
                         }
                         MoreMenuItem("Settings", Icons.Default.Settings) { moreMenu = false; onSettings() }
                     }
@@ -459,7 +484,9 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             busy?.let {
                 Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                     Column {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        val f = busyFrac
+                        if (f != null) LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth())
+                        else LinearProgressIndicator(Modifier.fillMaxWidth())
                         Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
                     }
                 }
@@ -517,6 +544,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                         onColor = { view.setTextEditStyle(color = it) },
                         onDelete = { view.finishTextEdit(delete = true) },
                         onDone = { view.finishTextEdit() },
+                        onFont = { f -> view.setTextEditStyle(font = f); prefs.textFont = f },
                     )
                 }
             }
@@ -536,7 +564,12 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     pages.orEmpty().withIndex().filter { it.value.bookmarked }.take(12).forEach { (i, _) ->
                         MoreMenuItem("Bookmark · page ${i + 1}", Icons.Default.Bookmark) { zoomMenu = false; view.scrollToPage(i, smooth = true) }
                     }
+                    MoreMenuItem("All pages…", Icons.Default.GridView) { zoomMenu = false; showPages = true; showAi = false }
                     MoreMenuItem("Add page after this", Icons.Default.Add) { zoomMenu = false; addPageAfter(null) }
+                    MoreMenuItem("Delete this page", Icons.Default.Delete, danger = true) {
+                        zoomMenu = false
+                        if ((pages?.size ?: 0) <= 1) toast("A notebook needs at least one page") else deleteFor = session.pages.getOrNull(pageIndex)
+                    }
                     HorizontalDivider()
                     listOf(100 to "Fit width", 150 to "150%", 200 to "200%", 300 to "300%", 60 to "Overview").forEach { (p, label) ->
                         MoreMenuItem(label) { zoomMenu = false; view.setZoomPercent(p) }
@@ -583,6 +616,18 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     // ----------------------------------------------------------------------- dialogs
 
+    scanned?.let { uris ->
+        com.anik.notetaker.ui.ScanReviewDialog(uris, saveLabel = "Add ${uris.size} page" + (if (uris.size == 1) "" else "s"), allowPdf = false,
+            onDismiss = { scanned = null }) { pages, _ ->
+            scanned = null
+            busy = "Adding scanned pages…"; busyFrac = null
+            scope.launch {
+                runCatching { repo.importImagesAsPages(pages, null, intoNotebook = notebookId, atPosition = pageIndex + 1) }
+                    .onFailure { toast("Couldn't add the scan: ${it.message}") }
+                busy = null
+            }
+        }
+    }
     convertText?.let { initial ->
         ConvertTextDialog(initial, onDismiss = { convertText = null },
             onCopy = { copyToClipboard(it); toast("Copied"); convertText = null },
@@ -598,9 +643,11 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         }
     }
     deleteFor?.let { page ->
-        ConfirmDialog("Delete page ${page.position + 1}?", "Everything on this page will be deleted.", onDismiss = { deleteFor = null }) {
+        val number = (pages?.indexOfFirst { it.id == page.id } ?: -1).let { if (it >= 0) it + 1 else page.position + 1 }
+        ConfirmDialog("Delete page $number?", "Everything on this page will be deleted.", onDismiss = { deleteFor = null }) {
+            deleteFor = null
             session.forgetPage(page.id)
-            scope.launch { repo.deletePage(page) }
+            scope.launch { repo.deletePage(page); toast("Page $number deleted") }
         }
     }
     stickyEdit?.let { (pageId, item) ->

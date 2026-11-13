@@ -49,8 +49,8 @@ class PageContent(items: List<PageItem> = emptyList()) {
 
     companion object {
         private const val MAGIC = 0x4E545047 // "NTPG"
-        /** 2: sticky notes section after images. 3: board objects (JSON) after stickies. */
-        private const val VERSION = 3
+        /** 2: sticky notes section after images. 3: board objects (JSON) after stickies. 4: fonts of text/stickies. */
+        private const val VERSION = 4
 
         fun read(file: File): PageContent {
             if (!file.exists() || file.length() == 0L) return PageContent()
@@ -104,6 +104,19 @@ class PageContent(items: List<PageItem> = emptyList()) {
                         val id = input.readLong()
                         val bytes = ByteArray(input.readInt()).also { input.readFully(it) }
                         runCatching { items += DataItem(id, org.json.JSONObject(String(bytes, Charsets.UTF_8))) }
+                    }
+                }
+                if (version >= 4) {
+                    // (id, font) for text boxes and sticky notes not in the default font
+                    val fonts = HashMap<Long, Int>()
+                    repeat(input.readInt()) { fonts[input.readLong()] = input.readInt() }
+                    if (fonts.isNotEmpty()) for (i in items.indices) {
+                        val f = fonts[items[i].id] ?: continue
+                        when (val it = items[i]) {
+                            is TextItem -> items[i] = TextItem(it.id, it.x, it.y, it.width, it.text, it.fontSize, it.color, it.bold, f)
+                            is StickyItem -> items[i] = StickyItem(it.id, it.x, it.y, it.w, it.h, it.color, it.fontSize, it.text, f)
+                            else -> Unit
+                        }
                     }
                 }
                 return PageContent(items)
@@ -162,6 +175,9 @@ class PageContent(items: List<PageItem> = emptyList()) {
                         val bytes = o.data.toString().toByteArray(Charsets.UTF_8)
                         out.writeInt(bytes.size); out.write(bytes)
                     }
+                    val fonted = texts.filter { it.font != Fonts.SANS }.map { it.id to it.font } + stickies.filter { it.font != Fonts.SANS }.map { it.id to it.font }
+                    out.writeInt(fonted.size)
+                    for ((id, f) in fonted) { out.writeLong(id); out.writeInt(f) }
                     out.flush()
                 }
                 fos.fd.sync()

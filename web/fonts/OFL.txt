@@ -1,0 +1,3 @@
+Excalifont — Copyright (c) Excalidraw (https://github.com/excalidraw/excalidraw).
+Licensed under the SIL Open Font License, Version 1.1 — https://openfontlicense.org
+The font is used unmodified (woff2 here; converted to TTF for the Android app).

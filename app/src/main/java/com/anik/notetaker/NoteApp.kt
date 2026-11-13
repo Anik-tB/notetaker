@@ -98,6 +98,11 @@ class Prefs(private val sp: SharedPreferences) {
         get() = sp.getBoolean("recEnabled", true)
         set(v) = sp.edit { putBoolean("recEnabled", v) }
 
+    /** Font for new text and sticky notes: 1 = hand-drawn (Excalifont), 0 = clean. */
+    var textFont: Int
+        get() = sp.getInt("textFont", 1)
+        set(v) = sp.edit { putInt("textFont", v) }
+
     var keepScreenOn: Boolean
         get() = sp.getBoolean("keepScreenOn", true)
         set(v) = sp.edit { putBoolean("keepScreenOn", v) }

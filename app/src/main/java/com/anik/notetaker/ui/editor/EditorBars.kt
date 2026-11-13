@@ -355,8 +355,19 @@ fun SelectionBar(
 }
 
 @Composable
-fun MoreMenuItem(text: String, icon: ImageVector? = null, onClick: () -> Unit) {
-    DropdownMenuItem(text = { Text(text) }, leadingIcon = icon?.let { { Icon(it, null) } }, onClick = onClick)
+fun MoreMenuItem(text: String, icon: ImageVector? = null, danger: Boolean = false, onClick: () -> Unit) {
+    val c = if (danger) androidx.compose.material3.MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified
+    DropdownMenuItem(text = { Text(text, color = c) }, leadingIcon = icon?.let { { Icon(it, null, tint = if (danger) c else androidx.compose.material3.LocalContentColor.current) } }, onClick = onClick)
+}
+
+/** Small grey heading that groups menu items (Page, Insert, Share & export…). */
+@Composable
+fun MenuSection(text: String) {
+    Text(
+        text.uppercase(), style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = androidx.compose.ui.Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp, end = 16.dp),
+    )
 }
 
 @Composable

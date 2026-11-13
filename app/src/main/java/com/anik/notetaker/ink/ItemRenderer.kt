@@ -15,6 +15,23 @@ import com.anik.notetaker.data.Page
 import com.anik.notetaker.data.PaperColors
 import com.anik.notetaker.data.Template
 
+/** Text fonts shared by the web and the pad. */
+object Fonts {
+    const val SANS = 0
+    const val HAND = 1
+
+    /** Excalifont — Excalidraw's hand-drawn font (SIL OFL 1.1), res/font/excalifont.ttf. */
+    val hand: Typeface by lazy {
+        runCatching { com.anik.notetaker.NoteApp.instance.resources.getFont(com.anik.notetaker.R.font.excalifont) }.getOrDefault(Typeface.DEFAULT)
+    }
+
+    fun typeface(font: Int, bold: Boolean = false): Typeface = when {
+        font == HAND -> hand
+        bold -> Typeface.DEFAULT_BOLD
+        else -> Typeface.DEFAULT
+    }
+}
+
 /**
  * Draws page items in page coordinates. Not thread-safe: use one instance per thread
  * (the UI thread has its own; exports/thumbnails create their own).
@@ -25,7 +42,7 @@ class ItemRenderer {
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val scratch = Matrix()
     /** A laid-out text box, with what it was laid out from (an edited box keeps its id). */
-    private class CachedLayout(val text: String, val size: Float, val width: Int, val color: Int, val bold: Boolean, val layout: StaticLayout)
+    private class CachedLayout(val text: String, val size: Float, val width: Int, val color: Int, val bold: Boolean, val font: Int, val layout: StaticLayout)
     private val layouts = HashMap<Long, CachedLayout>()
 
     /**
@@ -158,11 +175,12 @@ class ItemRenderer {
 
     /** Largest font (≤ fontSize) at which the text fits the note, like the web app's fitSticky. */
     private fun stickyLayout(item: StickyItem, pad: Float): StaticLayout {
-        val sig = arrayOf<Any>(item.text, item.w, item.h, item.fontSize, item.color).contentHashCode()
+        val sig = arrayOf<Any>(item.text, item.w, item.h, item.fontSize, item.color, item.font).contentHashCode()
         stickyLayouts[item.id]?.let { (s, l) -> if (s == sig) return l }
         val width = (item.w - pad * 2).toInt().coerceAtLeast(10)
         val maxH = item.h - pad * 2
         stickyPaint.color = if (PaperColors.isDark(item.color)) 0xFFFFFFFF.toInt() else 0xFF1D1F24.toInt()
+        stickyPaint.typeface = Fonts.typeface(item.font)
         var size = item.fontSize.coerceAtLeast(8f)
         var layout: StaticLayout
         while (true) {
@@ -195,7 +213,7 @@ class ItemRenderer {
         val key = item.id * 2 + if (darkPaper) 1 else 0
         val w = item.width.toInt().coerceAtLeast(20)
         layouts[key]?.let { c ->
-            if (c.text == item.text && c.size == item.fontSize && c.width == w && c.color == item.color && c.bold == item.bold) {
+            if (c.text == item.text && c.size == item.fontSize && c.width == w && c.color == item.color && c.bold == item.bold && c.font == item.font) {
                 item.measuredHeight = c.layout.height.toFloat()
                 return c.layout
             }
@@ -203,14 +221,14 @@ class ItemRenderer {
         textPaint.textSize = item.fontSize
         // Black text on dark paper would vanish: flip pure black to white there.
         textPaint.color = if (darkPaper && item.color == 0xFF000000.toInt()) 0xFFFFFFFF.toInt() else item.color
-        textPaint.typeface = if (item.bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        textPaint.typeface = Fonts.typeface(item.font, item.bold)
         val l = StaticLayout.Builder.obtain(item.text, 0, item.text.length, textPaint, w)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setLineSpacing(0f, 1.15f)
             .build()
         item.measuredHeight = l.height.toFloat()
         if (layouts.size > 400) layouts.clear()
-        layouts[key] = CachedLayout(item.text, item.fontSize, w, item.color, item.bold, l)
+        layouts[key] = CachedLayout(item.text, item.fontSize, w, item.color, item.bold, item.font, l)
         return l
     }
 

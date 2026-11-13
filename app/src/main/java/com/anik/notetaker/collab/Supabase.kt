@@ -4,6 +4,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -89,6 +91,8 @@ class RealtimeChannel(
     private val onStatus: (connected: Boolean) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
+    private var opening = false
     private var ws: WebSocket? = null
     private var ref = 0
     private var joinRef = ""
@@ -101,6 +105,18 @@ class RealtimeChannel(
     val isConnected get() = joined
 
     fun connect() {
+        if (closed || ws != null || opening) return
+        // A login token that expired while the app was in the background makes the server refuse
+        // the join (and the channel would sit there "connecting" forever): refresh it first.
+        opening = true
+        scope.launch {
+            runCatching { Account.accessToken() }
+            opening = false
+            open()
+        }
+    }
+
+    private fun open() {
         if (closed || ws != null) return
         val base = CollabConfig.SUPABASE_URL.trimEnd('/').replaceFirst("https://", "wss://")
         val url = "$base/realtime/v1/websocket?apikey=${CollabConfig.SUPABASE_KEY}&vsn=1.0.0"
@@ -158,6 +174,12 @@ class RealtimeChannel(
                         onStatus(true)
                     } else {
                         Log.w("NoteTaker", "realtime join refused: $payload")
+                        // Usually an expired token: refresh and start over.
+                        val dead = ws
+                        scope.launch {
+                            runCatching { Account.accessToken() }
+                            if (ws === dead) { dead?.cancel(); dropped() }
+                        }
                     }
                 }
             }
@@ -199,8 +221,44 @@ class RealtimeChannel(
         main.postDelayed({ connect() }, delay)
     }
 
+    /**
+     * Back in the foreground / network changed: a socket that looks open may be dead (the OS
+     * drops them in the background). Reconnect now if so, instead of waiting for timeouts.
+     */
+    fun check() {
+        if (closed) return
+        val w = ws
+        val now = System.currentTimeMillis()
+        when {
+            w == null -> { if (!opening) { main.removeCallbacksAndMessages(null); attempts = 0; connect() } }
+            joined && now - lastReply > 30_000 -> restart()
+            !joined && now - lastReply > 8_000 -> restart()
+            else -> {
+                // Ping; no answer within 5 s = dead socket.
+                val before = lastReply
+                rawSend("phoenix", "heartbeat", JSONObject(), null)
+                main.postDelayed({ if (ws === w && lastReply == before) restart() }, 5_000)
+            }
+        }
+    }
+
+    private fun restart() {
+        if (closed) return
+        Log.w("NoteTaker", "realtime: reconnecting")
+        val w = ws
+        ws = null
+        w?.cancel()
+        val was = joined
+        joined = false
+        main.removeCallbacksAndMessages(null)
+        if (was) onStatus(false)
+        attempts = 0
+        connect()
+    }
+
     fun close() {
         closed = true
+        scope.cancel()
         main.removeCallbacksAndMessages(null)
         if (joined) rawSend(fullTopic, "phx_leave", JSONObject(), joinRef)
         ws?.close(1000, "bye")
@@ -209,12 +267,7 @@ class RealtimeChannel(
     }
 
     /** Called when the network comes back: reconnect now instead of waiting for the backoff. */
-    fun nudge() {
-        if (closed || ws != null) return
-        main.removeCallbacksAndMessages(null)
-        attempts = 0
-        connect()
-    }
+    fun nudge() = check()
 
     companion object {
         const val HEARTBEAT_MS = 25_000L

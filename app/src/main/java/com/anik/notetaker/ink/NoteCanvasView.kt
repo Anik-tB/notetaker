@@ -158,7 +158,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val renderer = ItemRenderer()
 
     private val surface = Surface(context)
-    private val inProgress = InProgressStrokesView(context)
+    private var inProgress = newInProgressView()
+
+    private fun newInProgressView() = InProgressStrokesView(context).also { v ->
+        v.isClickable = false
+        v.isFocusable = false
+        v.addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
+            override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) = onStrokesDone(strokes)
+        })
+    }
     private val predictor = MotionEventPredictor.newInstance(this)
 
     // ------------------------------------------------------------------ layout & camera
@@ -194,6 +202,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         var overlayValid = false
     }
 
+    /** Tiles of one page, keyed by row * [COLS] + column. */
     private class Nodes {
         val tiles = HashMap<Int, Tile>()
         var templateKey = ""
@@ -203,7 +212,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         fun invalidateAll() = tiles.values.forEach { it.valid = false }
 
         fun invalidate(top: Float, bottom: Float) {
-            for ((i, t) in tiles) if ((i + 1) * TILE >= top && i * TILE <= bottom) t.valid = false
+            for ((k, t) in tiles) { val i = k / COLS; if ((i + 1) * TILE >= top && i * TILE <= bottom) t.valid = false }
         }
 
         fun discard() {
@@ -238,11 +247,6 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     init {
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(inProgress, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        inProgress.isClickable = false
-        inProgress.isFocusable = false
-        inProgress.addFinishedStrokesListener(object : InProgressStrokesFinishedListener {
-            override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) = onStrokesDone(strokes)
-        })
         isFocusable = true
         isFocusableInTouchMode = true
     }
@@ -250,6 +254,37 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         inProgress.eagerInit()
+    }
+
+    private var stopped = false
+
+    /** The app went to the background. */
+    fun onHostStop() {
+        stopped = true
+        strokeId?.let { inProgress.cancelStroke(it, null); strokeMeta.remove(it) }
+        strokeId = null
+        if (mode != Mode.NONE) { liveSink?.strokeEnd(); mode = Mode.NONE; activePointer = -1 }
+        scroller.forceFinished(true)
+        gesturing = false
+    }
+
+    /**
+     * Back in the foreground. The wet-ink layer is a front-buffered surface that can come back
+     * black and cover the whole page ("dark screen"): replace it with a fresh one, and repaint
+     * every cached tile (the GPU may have dropped them while we were away).
+     */
+    fun onHostStart() {
+        if (stopped) {
+            stopped = false
+            val old = inProgress
+            inProgress = newInProgressView()
+            removeView(old)
+            addView(inProgress, indexOfChild(surface) + 1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            inProgress.eagerInit()
+        }
+        nodes.values.forEach { it.invalidateAll(); it.tiles.values.forEach { t -> t.node.discardDisplayList(); t.vec.discardDisplayList(); t.scale = 0f } }
+        selValid = false
+        surface.invalidate()
     }
 
     /** Call when the editor closes. */
@@ -418,8 +453,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             // already written); put the stroke on the band's overlay and merge when writing pauses.
             for (item in added) {
                 val b = item.bounds
-                for ((i, t) in n.tiles) {
-                    if ((i + 1) * TILE >= b.top - 4f && i * TILE <= b.bottom + 4f) {
+                for ((k, t) in n.tiles) {
+                    val i = k / COLS
+                    val j = k % COLS
+                    if ((i + 1) * TILE >= b.top - 4f && i * TILE <= b.bottom + 4f && (j + 1) * TILE_W >= b.left - 4f && j * TILE_W <= b.right + 4f) {
                         if (t.valid) {
                             t.pending += item
                             t.overlayValid = false
@@ -519,22 +556,29 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 canvas.restore()
 
                 val content = s.ensureLoaded(page.id)
-                // Bands of this page that are on screen.
+                // Tiles of this page that are on screen (rows and columns, so a canvas that grew
+                // wide only renders what you see, at full resolution).
                 val first = (((viewTop - slot.top) / TILE).toInt()).coerceAtLeast(0)
                 val last = (((viewBottom - slot.top) / TILE).toInt()).coerceAtMost(((page.height - 1) / TILE).toInt())
-                // Texture resolution for this page's bands (capped), and whether we are zoomed past it.
+                val viewLeft = camX / zoom
+                val viewRight = (camX + width) / zoom
+                val c0 = (((viewLeft - slot.left) / TILE_W).toInt()).coerceAtLeast(0)
+                val c1 = (((viewRight - slot.left) / TILE_W).toInt()).coerceAtMost(((page.width - 1) / TILE_W).toInt())
+                // Texture resolution for this page's tiles (capped), and whether we are zoomed past it.
                 val target = layerScale(page)
                 val useVec = !moving && zoom > target * 1.02f
-                for (i in first..last) {
-                    val t = n.tiles.getOrPut(i) { Tile() }
+                for (i in first..last) for (j in c0..c1) {
+                    val t = n.tiles.getOrPut(i * COLS + j) { Tile() }
                     val canRecord = content != null || hasBg
-                    val bandX = slot.left * zoom - camX
+                    val bandX = (slot.left + j * TILE_W) * zoom - camX
                     val bandY = (slot.top + i * TILE) * zoom - camY
                     var drawVec = false
                     if (useVec) {
                         // At rest and zoomed in deep: crisp vectors.
                         val r = if (t.vecScale > 0f) zoom / t.vecScale else 0f
-                        if ((!t.vecValid || !t.vec.hasDisplayList() || r > 1.5f || r < 0.67f) && canRecord) recordVec(t, i, page, content, hasBg)
+                        if ((!t.vecValid || !t.vec.hasDisplayList() || r > 1.5f || r < 0.67f) && canRecord) {
+                            if (resBudget-- > 0 || !t.vec.hasDisplayList() && newBudget-- > 0) recordVec(t, i, j, page, content, hasBg) else deferred = true
+                        }
                         drawVec = t.vecValid && t.vec.hasDisplayList()
                     }
                     if (!drawVec) {
@@ -550,7 +594,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                                 !t.valid -> true
                                 else -> resBudget-- > 0
                             }
-                            if (allowed) recordTile(t, i, page, content, hasBg, target) else deferred = true
+                            if (allowed) recordTile(t, i, j, page, content, hasBg, target) else deferred = true
                         }
                         if (t.scale <= 0f || !t.node.hasDisplayList()) {
                             // Not ready this frame: show the vector copy if there is one.
@@ -565,7 +609,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     canvas.drawRenderNode(if (drawVec) t.vec else t.node)
                     canvas.restore()
                     if (t.pending.isNotEmpty() && t.scale > 0f) {
-                        if (!t.overlayValid || !t.overlay.hasDisplayList()) recordOverlay(t, i, page)
+                        if (!t.overlayValid || !t.overlay.hasDisplayList()) recordOverlay(t, i, j, page)
                         canvas.save()
                         canvas.translate(bandX, bandY)
                         canvas.scale(zoom / t.scale, zoom / t.scale)
@@ -599,16 +643,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
     private fun mergeOverlaysRef(): Runnable = mergeOverlays
 
-    private fun recordOverlay(t: Tile, index: Int, page: Page) {
+    private fun recordOverlay(t: Tile, index: Int, col: Int, page: Page) {
         val top = index * TILE
         val bottom = min(top + TILE, page.height)
-        val wPx = ceil(page.width * t.scale).toInt().coerceAtLeast(1)
+        val left = col * TILE_W
+        val right = min(left + TILE_W, page.width)
+        val wPx = ceil((right - left + 2f / t.scale) * t.scale).toInt().coerceAtLeast(1)
         val hPx = ceil((bottom - top + 2f / t.scale) * t.scale).toInt().coerceAtLeast(1)
         t.overlay.setPosition(0, 0, wPx, hPx)
         val c = t.overlay.beginRecording(wPx, hPx)
         c.scale(t.scale, t.scale)
-        c.translate(0f, -top)
-        c.clipRect(0f, top, page.width, bottom + 2f / t.scale)
+        c.translate(-left, -top)
+        c.clipRect(left, top, right + 2f / t.scale, bottom + 2f / t.scale)
         m2.setScale(t.scale, t.scale)
         renderer.drawItems(c, t.pending, m2, PaperColors.isDark(page.paperColor))
         t.overlay.endRecording()
@@ -655,11 +701,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     /** Resolution of a page's band textures: the current zoom, capped so a band always fits a GPU layer. */
-    private fun layerScale(page: Page): Float = min(zoom, (MAX_LAYER_PX - 8) / max(page.width, TILE + 8f))
+    @Suppress("UNUSED_PARAMETER")
+    private fun layerScale(page: Page): Float = min(zoom, (MAX_LAYER_PX - 8) / (max(TILE_W, TILE) + 8f))
 
     /** Records one band as a GPU texture: template (if no background) + the items crossing it. */
-    private fun recordTile(t: Tile, index: Int, page: Page, content: PageContent?, hasBg: Boolean, scale: Float) {
-        recordBand(t.node, scale, true, index, page, content, hasBg, null)
+    private fun recordTile(t: Tile, index: Int, col: Int, page: Page, content: PageContent?, hasBg: Boolean, scale: Float) {
+        recordBand(t.node, scale, true, index, col, page, content, hasBg, null)
         t.valid = true
         t.scale = scale
         t.pending.clear()
@@ -667,28 +714,30 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     /** Records the crisp (no texture) copy of a band, shown at rest when zoomed past the texture cap. */
-    private fun recordVec(t: Tile, index: Int, page: Page, content: PageContent?, hasBg: Boolean) {
+    private fun recordVec(t: Tile, index: Int, col: Int, page: Page, content: PageContent?, hasBg: Boolean) {
         // Strokes still on the overlay are drawn by it; if the texture is stale it will be redone
         // from scratch anyway, so the overlay can go.
         val skip = if (t.valid && t.pending.isNotEmpty()) t.pending.mapTo(HashSet()) { it.id } else null
         if (!t.valid) { t.pending.clear(); t.overlay.discardDisplayList() }
-        recordBand(t.vec, zoom, false, index, page, content, hasBg, skip)
+        recordBand(t.vec, zoom, false, index, col, page, content, hasBg, skip)
         t.vecValid = true
         t.vecScale = zoom
     }
 
-    private fun recordBand(node: RenderNode, scale: Float, layer: Boolean, index: Int, page: Page, content: PageContent?, hasBg: Boolean, skip: Set<Long>?) {
+    private fun recordBand(node: RenderNode, scale: Float, layer: Boolean, index: Int, col: Int, page: Page, content: PageContent?, hasBg: Boolean, skip: Set<Long>?) {
         val top = index * TILE
         val bottom = min(top + TILE, page.height)
-        val bleed = 2f / scale // 2 px overlap so neighbouring bands never show a hairline gap
-        val wPx = ceil(page.width * scale).toInt().coerceAtLeast(1)
+        val left = col * TILE_W
+        val right = min(left + TILE_W, page.width)
+        val bleed = 2f / scale // 2 px overlap so neighbouring tiles never show a hairline gap
+        val wPx = ceil((right - left + bleed) * scale).toInt().coerceAtLeast(1)
         val hPx = ceil((bottom - top + bleed) * scale).toInt().coerceAtLeast(1)
         node.setPosition(0, 0, wPx, hPx)
         node.setUseCompositingLayer(layer, null)
         val c = node.beginRecording(wPx, hPx)
         c.scale(scale, scale)
-        c.translate(0f, -top)
-        c.clipRect(0f, top, page.width, bottom + bleed)
+        c.translate(-left, -top)
+        c.clipRect(left, top, right + bleed, bottom + bleed)
         if (!hasBg) Templates.draw(c, Template.of(page.template), page.paperColor, page.width, page.height, top, bottom + bleed)
         if (content != null) {
             val sel = selection
@@ -697,7 +746,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val editing = textEdit?.existing?.id // drawn by the on-page editor while it is being typed in
             val items = content.items.filter { item ->
                 (selIds == null || item.id !in selIds) && (hidden == null || item.id !in hidden) && (skip == null || item.id !in skip) && item.id != editing &&
-                    ((item is DataItem && item.kind == "conn") || item.bounds.let { it.bottom >= top - 4f && it.top <= bottom + 4f })
+                    ((item is DataItem && item.kind == "conn") || item.bounds.let { it.bottom >= top - 4f && it.top <= bottom + 4f && it.right >= left - 4f && it.left <= right + 4f })
             }
             m2.setScale(scale, scale)
             renderer.drawItems(c, items, m2, PaperColors.isDark(page.paperColor), content.items)
@@ -1488,7 +1537,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val recolored = sel.items.map {
             when (it) {
                 is InkItem -> InkItem(it.id, it.kind, color, it.stroke.copy(it.kind.brush(color, it.size)))
-                is TextItem -> TextItem(it.id, it.x, it.y, it.width, it.text, it.fontSize, color, it.bold)
+                is TextItem -> TextItem(it.id, it.x, it.y, it.width, it.text, it.fontSize, color, it.bold, it.font)
                 else -> it
             }
         }
@@ -1532,9 +1581,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (ink.isEmpty()) return
         val b = RectF(ink.first().bounds).apply { ink.forEach { union(it.bounds) } }
         val lines = text.lines().size.coerceAtLeast(1)
-        val font = (b.height() / lines * 0.62f).coerceIn(18f, 90f)
-        val color = ink.first().color
-        val item = TextItem(newItemId(), b.left, b.top, max(b.width() * 1.1f, 160f), text, font, color)
+        val size = (b.height() / lines * 0.62f).coerceIn(18f, 120f)
+        // The most used ink colour; the text is set in the hand-drawn (Excalidraw) font.
+        val color = ink.groupingBy { it.color }.eachCount().maxByOrNull { it.value }?.key ?: ink.first().color
+        val page = slotById(sel.pageId)?.page
+        val maxW = page?.let { (it.width - b.left - 10f).coerceAtLeast(120f) } ?: (b.width() * 1.5f)
+        val w = max(b.width(), fitTextWidth(text, size, false, maxW, Fonts.HAND)).coerceAtMost(maxW)
+        val item = TextItem(newItemId(), b.left, b.top, w, text, size, color, false, Fonts.HAND)
         session?.apply(EditAction(sel.pageId, ink, listOf(item)))
         select(sel.pageId, sel.items.filter { it !is InkItem } + item)
     }
@@ -1555,9 +1608,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     // ---- typing straight on the page
 
     /** What the format bar shows for the text box being typed in. */
-    data class TextEditState(val size: Float, val bold: Boolean, val color: Int, val existing: Boolean)
+    data class TextEditState(val size: Float, val bold: Boolean, val color: Int, val existing: Boolean, val font: Int = Fonts.SANS)
 
-    private class TextEdit(val pageId: Long, val x: Float, val y: Float, val existing: TextItem?, var size: Float, var bold: Boolean, var color: Int)
+    private class TextEdit(val pageId: Long, val x: Float, val y: Float, val existing: TextItem?, var size: Float, var bold: Boolean, var color: Int, var font: Int)
 
     private var textEdit: TextEdit? = null
     private var textEditor: android.widget.EditText? = null
@@ -1565,6 +1618,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val editorPad = (6f * density).toInt()
     private var lastTextSize = 28f
     private var lastTextColor = 0xFF111111.toInt()
+    /** Font for new text boxes and sticky notes (the hand-drawn one unless switched). */
+    var textFont = Fonts.HAND
     private val fitPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
 
     val isEditingText get() = textEdit != null
@@ -1577,6 +1632,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val te = TextEdit(
             pageId, existing?.x ?: x, existing?.y ?: y, existing,
             existing?.fontSize ?: lastTextSize, existing?.bold ?: false, existing?.color ?: lastTextColor,
+            existing?.font ?: textFont,
         )
         textEdit = te
         val ed = textEditor ?: android.widget.EditText(context).also { v ->
@@ -1611,7 +1667,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         ed.requestFocus()
         ed.post { imm().showSoftInput(ed, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
         postDelayed({ keepTextEditorVisible() }, 350)
-        listener?.onTextEditing(TextEditState(te.size, te.bold, te.color, existing != null))
+        listener?.onTextEditing(TextEditState(te.size, te.bold, te.color, existing != null, te.font))
         surface.invalidate()
     }
 
@@ -1623,7 +1679,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val dark = PaperColors.isDark(page.paperColor)
         ed.setTextColor(if (dark && te.color == 0xFF000000.toInt()) 0xFFFFFFFF.toInt() else te.color)
         ed.setHintTextColor(if (dark) 0x80FFFFFF.toInt() else 0x66000000)
-        ed.typeface = if (te.bold) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        ed.typeface = Fonts.typeface(te.font, te.bold)
         ed.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, te.size * zoom)
         ed.minWidth = (te.size * zoom * 3f).toInt() + editorPad * 2
         ed.maxWidth = (textMaxWidth(page, te.x) * zoom).toInt() + editorPad * 2
@@ -1659,9 +1715,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private fun textMaxWidth(page: Page, x: Float) = (page.width - x - 40f).coerceAtLeast(200f)
 
     /** Width that hugs the text (so its frame and tap area match what you see), wrapping at [maxW]. */
-    private fun fitTextWidth(text: String, size: Float, bold: Boolean, maxW: Float): Float {
+    private fun fitTextWidth(text: String, size: Float, bold: Boolean, maxW: Float, font: Int = Fonts.SANS): Float {
         fitPaint.textSize = size
-        fitPaint.typeface = if (bold) android.graphics.Typeface.DEFAULT_BOLD else android.graphics.Typeface.DEFAULT
+        fitPaint.typeface = Fonts.typeface(font, bold)
         val l = android.text.StaticLayout.Builder.obtain(text, 0, text.length, fitPaint, maxW.toInt().coerceAtLeast(20))
             .setLineSpacing(0f, 1.15f).build()
         var w = 0f
@@ -1670,13 +1726,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     /** Format bar: change the size, weight or colour of the text being typed. */
-    fun setTextEditStyle(size: Float? = null, bold: Boolean? = null, color: Int? = null) {
+    fun setTextEditStyle(size: Float? = null, bold: Boolean? = null, color: Int? = null, font: Int? = null) {
         val te = textEdit ?: return
+        font?.let { te.font = it; textFont = it }
         size?.let { te.size = it.coerceIn(8f, 400f) }
         bold?.let { te.bold = it }
         color?.let { te.color = it }
         styleTextEditor()
-        listener?.onTextEditing(TextEditState(te.size, te.bold, te.color, te.existing != null))
+        listener?.onTextEditing(TextEditState(te.size, te.bold, te.color, te.existing != null, te.font))
         post { keepTextEditorVisible() }
     }
 
@@ -1698,11 +1755,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             if (text.isBlank()) {
                 if (ex != null) s.apply(EditAction(page.id, listOf(ex), emptyList()))
             } else {
-                val w = fitTextWidth(text, te.size, te.bold, textMaxWidth(page, te.x))
+                val w = fitTextWidth(text, te.size, te.bold, textMaxWidth(page, te.x), te.font)
                 if (ex == null) {
-                    s.apply(EditAction(page.id, emptyList(), listOf(TextItem(newItemId(), te.x, te.y, w, text, te.size, te.color, te.bold))))
-                } else if (ex.text != text || ex.fontSize != te.size || ex.color != te.color || ex.bold != te.bold || ex.width != w) {
-                    s.apply(EditAction(page.id, listOf(ex), listOf(TextItem(ex.id, ex.x, ex.y, w, text, te.size, te.color, te.bold))))
+                    s.apply(EditAction(page.id, emptyList(), listOf(TextItem(newItemId(), te.x, te.y, w, text, te.size, te.color, te.bold, te.font))))
+                } else if (ex.text != text || ex.fontSize != te.size || ex.color != te.color || ex.bold != te.bold || ex.width != w || ex.font != te.font) {
+                    s.apply(EditAction(page.id, listOf(ex), listOf(TextItem(ex.id, ex.x, ex.y, w, text, te.size, te.color, te.bold, te.font))))
                 }
             }
             // The box was hidden from the page while it was being typed in.
@@ -1721,7 +1778,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val p = toPage(slot, 48f * density, 48f * density)
         val x = p.x.coerceIn(40f, slot.page.width * 0.5f)
         val y = p.y.coerceIn(40f, slot.page.height - 100f)
-        val item = TextItem(newItemId(), x, y, (slot.page.width - x - 60f).coerceAtLeast(300f), text, size, color)
+        val item = TextItem(newItemId(), x, y, (slot.page.width - x - 60f).coerceAtLeast(300f), text, size, color, false, textFont)
         session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
         select(slot.page.id, listOf(item))
     }
@@ -1732,7 +1789,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val c = toPage(slot, width / 2f, height / 2f)
         val x = (c.x - size / 2).coerceIn(0f, (slot.page.width - size).coerceAtLeast(0f))
         val y = (c.y - size / 2).coerceIn(0f, (slot.page.height - size).coerceAtLeast(0f))
-        val item = StickyItem(newItemId(), x, y, size, size, color, size / 6f, "")
+        val item = StickyItem(newItemId(), x, y, size, size, color, size / 6f, "", textFont)
         session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
         listener?.onStickyEdit(slot.page.id, item)
     }
@@ -1940,8 +1997,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     companion object {
         private const val HOLD_MS = 650L
-        /** Band height in page units (~0.3 of an A4 page). */
+        /** Tile height in page units (~0.3 of an A4 page). */
         const val TILE = 512f
+        /** Tile width: a normal page is one column; a wide infinite canvas gets more. */
+        const val TILE_W = 1280f
+        private const val COLS = 4096
         /** Largest band texture; zoomed in past this, bands are drawn as vectors once the view is at rest. */
         private const val MAX_LAYER_PX = 4096
 

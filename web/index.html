@@ -8,14 +8,15 @@
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f6bff'/%3E%3Cpath d='M9 22l3-1 10-10-2-2-10 10z' fill='white'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="preload" href="fonts/Excalifont-Regular.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 <body>
 
 <!-- ============================================================ home -->
 <main id="home" class="hidden">
   <header class="topbar">
-    <div class="brand"><span class="logo"><svg viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18z"/></svg></span>NoteTaker Live</div>
+    <div class="brand"><span class="logo"><svg viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f46e5"/><stop offset="1" stop-color="#c026d3"/></linearGradient></defs><rect width="48" height="48" rx="13" fill="url(#lg)"/><path d="M12.5 34c0-9.5 2-18.5 6.5-18.5S23.5 24 23.5 34c0-11 3-19.5 7.5-19.5s4.5 8.5 4.5 15c0 5 2.5 6.5 5 3" fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="38" cy="13" r="3.4" fill="#fbbf24"/></svg></span><span class="wordmark">NoteTaker</span><span class="live-tag">live</span></div>
     <div class="spacer"></div>
     <div id="account"></div>
   </header>
@@ -56,7 +57,9 @@
       <h2>Your notebooks</h2><div class="spacer"></div>
       <div class="search"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="nb-search" placeholder="Search notebooks"></div>
       <div class="seg" id="nb-sort"><button data-sort="recent" class="on">Recent</button><button data-sort="name">A–Z</button></div>
+      <div class="seg" id="nb-view"><button data-view="grid" class="on" title="Grid" aria-label="Grid view"><svg class="i" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg></button><button data-view="list" title="List" aria-label="List view"><svg class="i" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button></div>
     </div>
+    <div class="chips" id="nb-filter"><button data-f="all" class="on">All</button><button data-f="shared">Shared with people</button><button data-f="solo">Only me</button></div>
     <div id="nb-list" class="grid"></div>
     <div id="nb-empty" class="empty hidden"><b>No notebooks yet</b>Create one, or join a friend's with their code. Notebooks shared from the pad appear here too.</div>
   </section>
@@ -81,17 +84,20 @@
   </header>
 
   <div id="menu" class="popover hidden">
-    <div class="menu-sec">Edit</div>
-    <button data-act="paste"><svg viewBox="0 0 24 24"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4.5V3h6v1.5"/></svg>Paste<span class="key">Ctrl V</span></button>
-    <button data-act="select-all"><svg viewBox="0 0 24 24"><path d="M4 4h4M4 4v4M20 4h-4M20 4v4M4 20h4M4 20v-4M20 20h-4M20 20v-4"/></svg>Select all on page<span class="key">Ctrl A</span></button>
-    <button data-act="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Search<span class="key">Ctrl F</span></button>
     <div class="menu-sec">Pages</div>
+    <button data-act="pages"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="9" rx="1.5"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/></svg>All pages…<span class="key">G</span></button>
     <button data-act="add-page"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add page</button>
+    <button data-act="dup-page"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 00-2-2H6a2 2 0 00-2 2v11a2 2 0 002 2h2"/></svg>Duplicate this page</button>
     <button data-act="page-style"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Template &amp; paper…</button>
     <button data-act="delete-page" class="danger"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Delete this page</button>
     <div class="menu-sec">Insert</div>
     <button data-act="image"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>Image…</button>
+    <button data-act="scan"><svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M4 12h16"/></svg>Scan document…</button>
     <button data-act="import-pdf"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/></svg>PDF pages…</button>
+    <div class="menu-sec">Edit</div>
+    <button data-act="paste"><svg viewBox="0 0 24 24"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4.5V3h6v1.5"/></svg>Paste<span class="key">Ctrl V</span></button>
+    <button data-act="select-all"><svg viewBox="0 0 24 24"><path d="M4 4h4M4 4v4M20 4h-4M20 4v4M4 20h4M4 20v-4M20 20h-4M20 20v-4"/></svg>Select all on page<span class="key">Ctrl A</span></button>
+    <button data-act="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Search<span class="key">Ctrl F</span></button>
     <div class="menu-sec">Export</div>
     <button data-act="pdf"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Download PDF</button>
     <button data-act="png"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Download page as PNG</button>
@@ -123,6 +129,9 @@
     <div id="pen-kinds" class="kinds">
       <button data-kind="0">Fountain</button><button data-kind="1">Ballpoint</button><button data-kind="2">Pencil</button><button data-kind="3">Marker</button><button data-kind="5">Dashed</button>
     </div>
+    <div id="font-kinds" class="kinds">
+      <button data-font="1" class="hand-font" title="Excalidraw handwriting font">Hand</button><button data-font="0" title="Clean sans-serif font">Clean</button>
+    </div>
     <div id="shape-kinds" class="kinds">
       <button data-shape="line">Line</button><button data-shape="arrow">Arrow</button><button data-shape="rect">Rectangle</button><button data-shape="ellipse">Ellipse</button><button data-shape="triangle">Triangle</button>
     </div>
@@ -142,10 +151,16 @@
     <button id="zoom-label" class="zoom-label" data-tip="Fit to screen" data-key="">100%</button>
     <button id="zoom-in" class="tool" data-tip="Zoom in" data-key="Ctrl +" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     <span class="vsep"></span>
-    <button id="page-label" class="zoom-label" data-tip="Go to page" data-key="">1 / 1</button>
+    <button id="page-label" class="zoom-label" data-tip="All pages" data-key="G">1 / 1</button>
+    <button id="page-add" class="tool" data-tip="Add page" data-key="" aria-label="Add page"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M12 9v6M9 12h6"/></svg></button>
   </div>
 
   <div id="loading" class="loading hidden"><div class="spinner"></div><p>Opening notebook…</p></div>
+  <aside id="pages-panel" class="pages-panel hidden" aria-label="Pages">
+    <div class="pp-head"><b>Pages</b><span id="pp-count" class="muted"></span><span class="spacer"></span>
+      <button id="pp-add" class="primary small">+ Add page</button><button id="pp-close" class="tool" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div id="pp-list" class="pp-list"></div>
+  </aside>
 
   <div id="selbar" class="pill hidden">
     <button data-sel="delete" class="tool small" title="Delete (Del)">Delete</button>
@@ -153,6 +168,8 @@
     <button data-sel="copy" class="tool small" title="Copy (Ctrl+C)">Copy</button>
     <button data-sel="cut" class="tool small" title="Cut (Ctrl+X)">Cut</button>
     <button data-sel="image" class="tool small" title="Copy as a picture, to paste into other apps">Copy image</button>
+    <button data-sel="totext" class="tool small ink-only" title="Turn your handwriting into typed text (Excalidraw font)">✍ To text</button>
+    <button data-sel="font" class="tool small text-only" title="Switch between the hand-drawn and clean font">Aa Font</button>
     <span class="sep"></span>
     <div id="sel-colors"></div>
     <span class="sep sticky-only"></span>
@@ -169,10 +186,12 @@
   <textarea id="text-input" class="hidden" placeholder="Type…"></textarea>
   <input id="file-image" type="file" accept="image/*" class="hidden">
   <input id="file-pdf" type="file" accept="application/pdf" class="hidden">
+  <input id="file-scan" type="file" accept="image/*" capture="environment" multiple class="hidden">
 </div>
 
 <div id="modal" class="sheet modal hidden"><div class="card" id="modal-card"></div></div>
 <div id="toast" class="hidden"></div>
+<div id="tasks"></div>
 
 <script src="config.js"></script>
 <script src="app.js"></script>

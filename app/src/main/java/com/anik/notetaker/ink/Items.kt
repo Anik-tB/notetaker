@@ -114,6 +114,8 @@ class TextItem(
     val fontSize: Float,
     val color: Int,
     val bold: Boolean = false,
+    /** [Fonts.HAND] = Excalifont (Excalidraw's hand-drawn font), [Fonts.SANS] = clean. Web key "f". */
+    val font: Int = Fonts.SANS,
 ) : PageItem() {
     /** Height is measured when laid out; cached here by the renderer. */
     @Volatile var measuredHeight: Float = fontSize * 1.4f
@@ -126,14 +128,14 @@ class TextItem(
         val s = matrixScale(m)
         return TextItem(
             if (keepId) id else newItemId(), pts[0], pts[1], width * s, text,
-            (fontSize * s).coerceIn(6f, 400f), color, bold,
+            (fontSize * s).coerceIn(6f, 400f), color, bold, font,
         )
     }
 
     fun copy(
         text: String = this.text, fontSize: Float = this.fontSize, color: Int = this.color,
-        bold: Boolean = this.bold, width: Float = this.width,
-    ) = TextItem(newItemId(), x, y, width, text, fontSize, color, bold)
+        bold: Boolean = this.bold, width: Float = this.width, font: Int = this.font,
+    ) = TextItem(newItemId(), x, y, width, text, fontSize, color, bold, font)
 }
 
 class ImageItem(
@@ -164,6 +166,7 @@ class StickyItem(
     /** Largest font size; the text shrinks below this when it doesn't fit. */
     val fontSize: Float,
     val text: String,
+    val font: Int = Fonts.SANS,
 ) : PageItem() {
     override val bounds: RectF get() = RectF(x, y, x + w, y + h + 6f)
 
@@ -172,10 +175,10 @@ class StickyItem(
         m.mapPoints(pts)
         val s = matrixScale(m)
         return StickyItem(if (keepId) id else newItemId(), pts[0], pts[1], (w * s).coerceAtLeast(40f), (h * s).coerceAtLeast(40f),
-            color, (fontSize * s).coerceIn(8f, 400f), text)
+            color, (fontSize * s).coerceIn(8f, 400f), text, font)
     }
 
-    fun copy(text: String = this.text, color: Int = this.color) = StickyItem(id, x, y, w, h, color, fontSize, text)
+    fun copy(text: String = this.text, color: Int = this.color, font: Int = this.font) = StickyItem(id, x, y, w, h, color, fontSize, text, font)
 
     companion object {
         val COLORS = intArrayOf(

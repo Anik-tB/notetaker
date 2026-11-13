@@ -72,6 +72,10 @@ interface NoteDao {
     @Query("SELECT notebookId, COUNT(*) AS count FROM pages GROUP BY notebookId")
     fun pageCounts(): Flow<List<PageCount>>
 
+    /** Notebooks that have PDF or scanned/image pages. */
+    @Query("SELECT DISTINCT notebookId FROM pages WHERE pdfFile IS NOT NULL OR imageFile IS NOT NULL")
+    fun notebooksWithDocuments(): Flow<List<Long>>
+
     @Query("UPDATE pages SET bookmarked = :on WHERE id = :pageId")
     suspend fun setBookmarked(pageId: Long, on: Boolean)
 

@@ -50,7 +50,9 @@ fun StickyDialog(item: StickyItem, onSave: (text: String, color: Int) -> Unit, o
                 TextField(
                     text, { text = it.take(2000) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp).focusRequester(focus),
-                    textStyle = MaterialTheme.typography.titleMedium.copy(color = ink, textAlign = TextAlign.Center, fontSize = 20.sp),
+                    textStyle = MaterialTheme.typography.titleMedium.copy(color = ink, textAlign = TextAlign.Center,
+                        fontSize = if (item.font == com.anik.notetaker.ink.Fonts.HAND) 24.sp else 20.sp,
+                        fontFamily = if (item.font == com.anik.notetaker.ink.Fonts.HAND) com.anik.notetaker.ui.HandFont else null),
                     placeholder = { Text("Write something…", color = ink.copy(alpha = 0.5f)) },
                     shape = RoundedCornerShape(10.dp),
                     colors = TextFieldDefaults.colors(
