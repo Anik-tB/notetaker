@@ -20,6 +20,29 @@ cd ~/Projects/NoteTaker
 echo 'export PATH="$HOME/Android/Sdk/platform-tools:$PATH"' >> ~/.bashrc && source ~/.bashrc
 ```
 
+### Quick update: put the latest build on the pad
+
+After a push to `main`, wait for the cloud build, then install it. Plug in the pad (USB debugging on) and run:
+
+```bash
+cd ~/Projects/NoteTaker
+
+# wait for the newest main build to finish (exits with an error if it failed)
+gh run watch -R Anik-tB/notetaker --exit-status \
+  $(gh run list -R Anik-tB/notetaker -b main -L 1 --json databaseId -q '.[0].databaseId')
+
+# download the APK from the newest successful main build
+RUN=$(gh run list -R Anik-tB/notetaker -b main -s success -L 1 --json databaseId -q '.[0].databaseId')
+rm -rf /tmp/notetaker-apk && gh run download "$RUN" -R Anik-tB/notetaker -n NoteTaker-apk -D /tmp/notetaker-apk
+
+# install over the old app (keeps all notes)
+~/Android/Sdk/platform-tools/adb devices -l
+~/Android/Sdk/platform-tools/adb install -r /tmp/notetaker-apk/app-release.apk
+```
+
+`Success` means it's installed. If something goes wrong, see steps 4–5 below.
+Never uninstall to fix an install error: uninstalling deletes the notes on the pad.
+
 ### 1. Build in the cloud (no load on the laptop)
 
 Every push to `main` builds the APK on GitHub Actions.
@@ -51,7 +74,7 @@ Or in the browser: https://github.com/Anik-tB/notetaker/actions
 
 ```bash
 rm -rf /tmp/notetaker-apk
-gh run download -R Anik-tB/notetaker -n NoteTaker-apk -D /tmp/notetaker-apk
+gh run download <run-id> -R Anik-tB/notetaker -n NoteTaker-apk -D /tmp/notetaker-apk   # run ID from `gh run list`
 ls -la /tmp/notetaker-apk/app-release.apk
 ```
 
