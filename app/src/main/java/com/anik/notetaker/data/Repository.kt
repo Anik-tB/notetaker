@@ -34,6 +34,8 @@ class Repository(private val context: Context, val db: NoteDatabase) {
     fun imageFile(notebookId: Long, name: String) = File(imagesDir(notebookId), name)
     fun thumbFile(notebookId: Long) = File(notebookDir(notebookId), "thumb.png")
     fun pdfFile(notebookId: Long, name: String) = File(notebookDir(notebookId), name)
+    fun audioDir(notebookId: Long) = File(notebookDir(notebookId), "audio").apply { mkdirs() }
+    fun audioFile(notebookId: Long, name: String) = File(audioDir(notebookId), name)
 
     // ------------------------------------------------------------------ queries
 

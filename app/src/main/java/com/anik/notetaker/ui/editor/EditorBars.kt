@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,13 +42,22 @@ import androidx.compose.material.icons.filled.HighlightAlt
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Title
 import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Slider
+import com.anik.notetaker.audio.AudioState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -120,6 +130,9 @@ fun EditorTopBar(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onImage: () -> Unit,
+    onToggleRuler: () -> Unit,
+    audioState: AudioState,
+    onToggleAudioRecord: () -> Unit,
     onPages: () -> Unit,
     onSearch: () -> Unit,
     onAi: () -> Unit,
@@ -145,6 +158,13 @@ fun EditorTopBar(
             Capsule {
                 Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     toolDefs.forEach { d -> ToolButton(d, tools, customColors, canPaste, onTools, onPenKind, onCustomColor, onPaste) }
+                    IconButton(onClick = onToggleRuler) {
+                        Icon(
+                            Icons.Default.Straighten,
+                            "Straightedge ruler",
+                            tint = if (tools.rulerEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     IconButton(onClick = onImage) { Icon(Icons.Default.Image, "Insert image", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                     VerticalDivider(Modifier.height(24.dp).padding(horizontal = 6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
@@ -166,6 +186,13 @@ fun EditorTopBar(
             Spacer(Modifier.width(8.dp))
             Capsule {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onToggleAudioRecord) {
+                        Icon(
+                            if (audioState.isRecording) Icons.Default.MicOff else Icons.Default.Mic,
+                            "Record audio",
+                            tint = if (audioState.isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     IconButton(onClick = onPages) { Icon(Icons.Default.ViewAgenda, "Pages") }
                     IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search in notebook") }
                     IconButton(onClick = onAi) { Icon(Icons.Default.AutoAwesome, "AI assistant", tint = MaterialTheme.colorScheme.primary) }
@@ -174,6 +201,95 @@ fun EditorTopBar(
             }
         }
     }
+}
+
+@Composable
+fun AudioPlaybackBar(
+    audioState: AudioState,
+    onTogglePlay: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onStopRecord: () -> Unit,
+    onClose: () -> Unit,
+) {
+    if (!audioState.isRecording && !audioState.isPlaying && audioState.activeSession == null) return
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shadowElevation = 6.dp,
+            modifier = Modifier.height(48.dp)
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (audioState.isRecording) {
+                    Box(
+                        Modifier
+                            .size(10.dp)
+                            .background(MaterialTheme.colorScheme.error, CircleShape)
+                    )
+                    Text(
+                        "Recording: ${formatAudioTime(audioState.recordDurationMs)}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = onStopRecord,
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(Icons.Default.Stop, "Stop", Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stop", style = MaterialTheme.typography.labelMedium)
+                    }
+                } else {
+                    IconButton(onClick = onTogglePlay, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            if (audioState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            "Play/Pause",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Text(
+                        formatAudioTime(audioState.playPositionMs),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    val maxDur = maxOf(1f, audioState.playDurationMs.toFloat())
+                    Slider(
+                        value = audioState.playPositionMs.toFloat().coerceIn(0f, maxDur),
+                        onValueChange = { onSeek(it.toLong()) },
+                        valueRange = 0f..maxDur,
+                        modifier = Modifier.width(180.dp)
+                    )
+                    Text(
+                        formatAudioTime(audioState.playDurationMs),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, "Close audio bar", Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fun formatAudioTime(ms: Long): String {
+    val sec = (ms / 1000).coerceAtLeast(0)
+    val m = sec / 60
+    val s = sec % 60
+    return "%02d:%02d".format(m, s)
 }
 
 /** White floating pill used for every toolbar group. */

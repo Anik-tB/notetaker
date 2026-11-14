@@ -29,6 +29,8 @@ data class ToolState(
     val tapGestures: Boolean = true,
     /** One finger erases while the pen writes; two fingers scroll/zoom. */
     val fingerErase: Boolean = false,
+    /** Straightedge ruler overlay that snaps pen/highlighter strokes along its straight edge. */
+    val rulerEnabled: Boolean = false,
 )
 
 val DEFAULT_PALETTE = listOf(

@@ -1,0 +1,19 @@
+{
+  "name": "NoteTaker Live",
+  "short_name": "NoteTaker",
+  "description": "Collaborative digital notebook and whiteboard for handwriting, typing, and visual thinking.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#121316",
+  "theme_color": "#f2f3f5",
+  "icons": [
+    {
+      "src": "logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

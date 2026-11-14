@@ -31,9 +31,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import com.anik.notetaker.data.PdfBookmark
+import com.anik.notetaker.data.PdfSource
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -97,36 +100,101 @@ fun PagesPanel(
     onClose: () -> Unit,
 ) {
     val listState = rememberLazyListState()
-    var onlyBookmarks by remember { mutableStateOf(false) }
-    val visible = pages.withIndex().filter { !onlyBookmarks || it.value.bookmarked }
+    var selectedTab by remember { mutableStateOf(0) } // 0 = All, 1 = Bookmarks, 2 = Outline
+    val pdfFile = remember(pages) { pages.firstNotNullOfOrNull { session.pdfFile(it) } }
+    var outlines by remember { mutableStateOf<List<PdfBookmark>>(emptyList()) }
+    var loadingOutline by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pdfFile) {
+        if (pdfFile != null) {
+            loadingOutline = true
+            outlines = PdfSource.outline(pdfFile)
+            loadingOutline = false
+        }
+    }
+
+    val visible = pages.withIndex().filter { selectedTab != 1 || it.value.bookmarked }
     LaunchedEffect(Unit) { listState.scrollToItem(currentIndex.coerceAtLeast(0)) }
-    Surface(Modifier.padding(12.dp).width(264.dp).fillMaxHeight(), shape = RoundedCornerShape(26.dp),
+    Surface(Modifier.padding(12.dp).width(280.dp).fillMaxHeight(), shape = RoundedCornerShape(26.dp),
         color = MaterialTheme.colorScheme.surface, shadowElevation = 14.dp) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Pages (${pages.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close") }
             }
-            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!onlyBookmarks, { onlyBookmarks = false }, label = { Text("All") })
-                FilterChip(onlyBookmarks, { onlyBookmarks = true }, label = { Text("Bookmarked") },
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(selectedTab == 0, { selectedTab = 0 }, label = { Text("All") })
+                FilterChip(selectedTab == 1, { selectedTab = 1 }, label = { Text("Bookmarked") },
                     leadingIcon = { Icon(Icons.Default.Bookmark, null, Modifier.size(16.dp)) })
+                if (pdfFile != null || outlines.isNotEmpty()) {
+                    FilterChip(selectedTab == 2, { selectedTab = 2 }, label = { Text("Outline") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.FormatListBulleted, null, Modifier.size(16.dp)) })
+                }
             }
-            if (onlyBookmarks && visible.isEmpty()) Text("No bookmarks yet. Use ⋮ → Bookmark this page.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(16.dp))
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                items(visible.size, key = { visible[it].value.id }) { k ->
-                    val (i, page) = visible[k]
-                    PageThumb(session, page, i, i == currentIndex, versions[page.id] ?: 0, pages.size,
-                        onClick = { onGo(i) }, onAddAfter = { onAddAfter(page) }, onDuplicate = { onDuplicate(page) },
-                        onMove = { to -> onMove(i, to) }, onStyle = { onStyle(page) }, onClear = { onClear(page) },
-                        onBookmark = { onBookmark(page) }, onDelete = { onDelete(page) })
+            if (selectedTab == 1 && visible.isEmpty()) {
+                Text("No bookmarks yet. Use ⋮ → Bookmark this page.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp))
+            }
+            if (selectedTab == 2) {
+                if (loadingOutline) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                } else if (outlines.isEmpty()) {
+                    Text("No outline or table of contents found in this document.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp).weight(1f))
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(outlines.size) { idx ->
+                            val b = outlines[idx]
+                            Surface(
+                                onClick = { onGo(b.pageIndex.coerceIn(0, pages.size - 1)) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth().padding(start = (b.level * 12).coerceAtMost(48).dp)
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        b.title,
+                                        style = if (b.level == 0) MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) else MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 2,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "p. ${b.pageIndex + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(visible.size, key = { visible[it].value.id }) { k ->
+                        val (i, page) = visible[k]
+                        PageThumb(session, page, i, i == currentIndex, versions[page.id] ?: 0, pages.size,
+                            onClick = { onGo(i) }, onAddAfter = { onAddAfter(page) }, onDuplicate = { onDuplicate(page) },
+                            onMove = { to -> onMove(i, to) }, onStyle = { onStyle(page) }, onClear = { onClear(page) },
+                            onBookmark = { onBookmark(page) }, onDelete = { onDelete(page) })
+                    }
                 }
             }
             HorizontalDivider()

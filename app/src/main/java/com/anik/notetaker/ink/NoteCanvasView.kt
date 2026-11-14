@@ -519,6 +519,115 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val selNode = RenderNode("selection")
     private var selValid = false
 
+    var onItemsAdded: ((pageId: Long, items: List<PageItem>) -> Unit)? = null
+
+    // Digital Ruler state & paints
+    private var rulerX = 0f
+    private var rulerY = 0f
+    private var rulerAngleDeg = 0f
+    private var rulerInitialized = false
+    private var rulerDragging = false
+    private var rulerRotating = false
+    private var rulerLastTouchX = 0f
+    private var rulerLastTouchY = 0f
+    private var rulerDownAngle = 0f
+    private var rulerActiveEdge: Int? = null // -1 = TOP, 1 = BOTTOM
+
+    private val rulerHalfLength get() = 260f * density
+    private val rulerHalfWidth get() = 45f * density
+
+    private val rulerBodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rulerBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * density }
+    private val rulerTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1f * density }
+    private val rulerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f * density; textAlign = Paint.Align.CENTER }
+    private val rulerDialPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rulerEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f * density }
+
+    private fun pointToRuler(screenX: Float, screenY: Float): PointF {
+        val dx = screenX - rulerX
+        val dy = screenY - rulerY
+        val rad = Math.toRadians(-rulerAngleDeg.toDouble())
+        val cos = Math.cos(rad).toFloat()
+        val sin = Math.sin(rad).toFloat()
+        return PointF(dx * cos - dy * sin, dx * sin + dy * cos)
+    }
+
+    private fun rulerToPoint(rx: Float, ry: Float): PointF {
+        val rad = Math.toRadians(rulerAngleDeg.toDouble())
+        val cos = Math.cos(rad).toFloat()
+        val sin = Math.sin(rad).toFloat()
+        return PointF(rx * cos - ry * sin + rulerX, rx * sin + ry * cos + rulerY)
+    }
+
+    private fun snapToRuler(screenX: Float, screenY: Float, edge: Int): PointF {
+        val local = pointToRuler(screenX, screenY)
+        val edgeY = if (edge == -1) -rulerHalfWidth else rulerHalfWidth
+        return rulerToPoint(local.x, edgeY)
+    }
+
+    private fun drawRuler(canvas: Canvas) {
+        if (!tools.rulerEnabled) return
+        if (!rulerInitialized && width > 0 && height > 0) {
+            rulerX = width * 0.5f
+            rulerY = height * 0.5f
+            rulerAngleDeg = 0f
+            rulerInitialized = true
+        }
+        val isDark = PaperColors.isDark(deskColor)
+        rulerBodyPaint.color = if (isDark) 0xD922252E.toInt() else 0xE6F5F6F8.toInt()
+        rulerBorderPaint.color = if (isDark) 0x66FFFFFF.toInt() else 0x33000000
+        rulerTickPaint.color = if (isDark) 0x80FFFFFF.toInt() else 0x80000000.toInt()
+        rulerTextPaint.color = if (isDark) 0xCCFFFFFF.toInt() else 0xCC000000.toInt()
+        rulerDialPaint.color = if (isDark) 0x4D3B82F6.toInt() else 0x332563EB
+        rulerEdgePaint.color = if (isDark) 0x993B82F6.toInt() else 0x992563EB.toInt()
+
+        canvas.save()
+        canvas.translate(rulerX, rulerY)
+        canvas.rotate(rulerAngleDeg)
+
+        val hl = rulerHalfLength
+        val hw = rulerHalfWidth
+        val r = 18f * density
+        val rect = RectF(-hl, -hw, hl, hw)
+
+        canvas.drawRoundRect(rect, r, r, rulerBodyPaint)
+        canvas.drawRoundRect(rect, r, r, rulerBorderPaint)
+
+        canvas.drawLine(-hl + r, -hw, hl - r, -hw, rulerEdgePaint)
+        canvas.drawLine(-hl + r, hw, hl - r, hw, rulerEdgePaint)
+
+        val stepMm = 10f * density / 2.54f
+        var d = 0f
+        var mm = 0
+        while (d < hl - r) {
+            val tickLen = when {
+                mm % 10 == 0 -> 14f * density
+                mm % 5 == 0 -> 9f * density
+                else -> 5f * density
+            }
+            canvas.drawLine(d, -hw, d, -hw + tickLen, rulerTickPaint)
+            if (d > 0) canvas.drawLine(-d, -hw, -d, -hw + tickLen, rulerTickPaint)
+            canvas.drawLine(d, hw, d, hw - tickLen, rulerTickPaint)
+            if (d > 0) canvas.drawLine(-d, hw, -d, hw - tickLen, rulerTickPaint)
+
+            if (mm % 10 == 0 && mm > 0) {
+                val label = (mm / 10).toString()
+                canvas.drawText(label, d, -hw + tickLen + 10f * density, rulerTextPaint)
+                canvas.drawText(label, -d, -hw + tickLen + 10f * density, rulerTextPaint)
+            }
+            d += stepMm
+            mm++
+        }
+
+        val dialR = 26f * density
+        canvas.drawCircle(0f, 0f, dialR, rulerDialPaint)
+        canvas.drawCircle(0f, 0f, dialR, rulerBorderPaint)
+        val angleStr = "${rulerAngleDeg.toInt()}°"
+        canvas.drawText(angleStr, 0f, 4f * density, rulerTextPaint)
+
+        canvas.restore()
+    }
+
     private var frame = 0L
 
     private inner class Surface(context: Context) : View(context) {
@@ -790,6 +899,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             canvas.drawCircle(cursorX, cursorY, r, eraserPaint)
         }
         drawLaser(canvas)
+        drawRuler(canvas)
         peerOverlay?.invoke(canvas)
     }
 
@@ -884,6 +994,27 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     mode = Mode.IGNORE
                     return true
                 }
+                if (tools.rulerEnabled) {
+                    val local = pointToRuler(e.getX(idx), e.getY(idx))
+                    val nearTop = kotlin.math.abs(local.y - (-rulerHalfWidth)) < 36f * density && kotlin.math.abs(local.x) <= rulerHalfLength + 20f * density
+                    val nearBot = kotlin.math.abs(local.y - rulerHalfWidth) < 36f * density && kotlin.math.abs(local.x) <= rulerHalfLength + 20f * density
+                    val effTool = if (isPen(e, idx)) effectiveHoverTool() else tools.tool
+                    val isDrawing = (effTool == Tool.PEN || effTool == Tool.HIGHLIGHTER || effTool == Tool.SHAPE)
+                    if (isDrawing && (nearTop || nearBot)) {
+                        rulerActiveEdge = if (nearTop) -1 else 1
+                    } else if (!isPen(e, idx)) {
+                        if (kotlin.math.hypot(local.x.toDouble(), local.y.toDouble()) <= 35f * density) {
+                            rulerRotating = true
+                            rulerDownAngle = rulerAngleDeg - Math.toDegrees(Math.atan2((e.getY(idx) - rulerY).toDouble(), (e.getX(idx) - rulerX).toDouble())).toFloat()
+                            return true
+                        } else if (kotlin.math.abs(local.x) <= rulerHalfLength && kotlin.math.abs(local.y) <= rulerHalfWidth) {
+                            rulerDragging = true
+                            rulerLastTouchX = e.getX(idx)
+                            rulerLastTouchY = e.getY(idx)
+                            return true
+                        }
+                    }
+                }
                 if (isPen(e, idx)) {
                     lastStylusTime = e.eventTime
                     beginPen(e, idx, finger = false)
@@ -916,6 +1047,24 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 }
             }
             MotionEvent.ACTION_MOVE -> {
+                if (rulerDragging) {
+                    val dx = e.getX(idx) - rulerLastTouchX
+                    val dy = e.getY(idx) - rulerLastTouchY
+                    rulerX += dx; rulerY += dy
+                    rulerLastTouchX = e.getX(idx); rulerLastTouchY = e.getY(idx)
+                    surface.invalidate()
+                    return true
+                }
+                if (rulerRotating) {
+                    val curAngle = Math.toDegrees(Math.atan2((e.getY(idx) - rulerY).toDouble(), (e.getX(idx) - rulerX).toDouble())).toFloat()
+                    var newAngle = (curAngle + rulerDownAngle) % 360f
+                    if (newAngle < 0f) newAngle += 360f
+                    val nearest = kotlin.math.round(newAngle / 45f) * 45f
+                    if (kotlin.math.abs(newAngle - nearest) < 3.5f) newAngle = nearest
+                    rulerAngleDeg = newAngle
+                    surface.invalidate()
+                    return true
+                }
                 if (mode == Mode.GESTURE) gesture(e) else penMove(e)
             }
             MotionEvent.ACTION_POINTER_UP -> {
@@ -926,6 +1075,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 }
             }
             MotionEvent.ACTION_UP -> {
+                rulerDragging = false; rulerRotating = false
                 if (mode == Mode.GESTURE) endGesture(e, cancelled = false)
                 else if (e.getPointerId(idx) == activePointer) penUp(e, cancelled = e.flags and MotionEvent.FLAG_CANCELED != 0)
                 if (isPen(e, idx)) lastStylusTime = e.eventTime
@@ -933,6 +1083,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 activePointer = -1
             }
             MotionEvent.ACTION_CANCEL -> {
+                rulerDragging = false; rulerRotating = false
                 if (mode == Mode.GESTURE) endGesture(e, cancelled = true) else penUp(e, cancelled = true)
                 mode = Mode.NONE
                 activePointer = -1
@@ -1099,6 +1250,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun penUp(e: MotionEvent, cancelled: Boolean) {
         cancelHoldPress()
+        rulerActiveEdge = null
         val idx = e.findPointerIndex(activePointer).coerceAtLeast(0)
         when (mode) {
             Mode.INK -> inkUp(e, cancelled)
@@ -1131,39 +1283,66 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var holdTime = 0L
 
     private fun startInk(e: MotionEvent, idx: Int, tool: Tool) {
-        val slot = slotAt(e.getX(idx), e.getY(idx))
+        val edge = rulerActiveEdge
+        val inputX: Float
+        val inputY: Float
+        if (edge != null) {
+            val snapped = snapToRuler(e.getX(idx), e.getY(idx), edge)
+            inputX = snapped.x
+            inputY = snapped.y
+        } else {
+            inputX = e.getX(idx)
+            inputY = e.getY(idx)
+        }
+        val slot = slotAt(inputX, inputY)
         if (slot == null || session?.content(slot.page.id) == null) { mode = Mode.IGNORE; return }
         val kind = if (tool == Tool.HIGHLIGHTER) PenKind.HIGHLIGHTER else tools.penKind
         val color = if (kind.isHighlighter) tools.highlighterColor else tools.penColor
         val size = if (kind.isHighlighter) tools.highlighterSize else tools.penSize
         pageToScreen(slot, m1)
         val motionToPage = Matrix().also { m1.invert(it) }
-        val id = inProgress.startStroke(e, activePointer, kind.brush(color, size), motionToPage)
+        val id = if (edge != null) {
+            val clone = MotionEvent.obtain(e).apply { setLocation(inputX, inputY) }
+            val sid = inProgress.startStroke(clone, activePointer, kind.brush(color, size), motionToPage)
+            clone.recycle()
+            sid
+        } else {
+            inProgress.startStroke(e, activePointer, kind.brush(color, size), motionToPage)
+        }
         val meta = StrokeMeta(slot.page.id, kind, color, size, shape = tool == Tool.SHAPE)
         strokeMeta[id] = meta
         strokeId = id
         inkSlot = slot
         liveSink?.let { sink ->
             sink.strokeStart(slot.page.id, meta.itemId, kind, color, size)
-            val p = toPage(slot, e.getX(idx), e.getY(idx))
+            val p = toPage(slot, inputX, inputY)
             sink.strokePoint(p.x, p.y, e.getPressure(idx))
         }
         requestUnbufferedDispatch(e)
         mode = Mode.INK
         holdPoints.clear()
         if (tools.holdToShape && tool != Tool.SHAPE) {
-            holdPoints += toPage(slot, e.getX(idx), e.getY(idx))
+            holdPoints += toPage(slot, inputX, inputY)
             postDelayed(holdCheck, HOLD_MS)
         }
-        holdX = e.getX(idx); holdY = e.getY(idx); holdTime = e.eventTime
+        holdX = inputX; holdY = inputY; holdTime = e.eventTime
     }
 
     private fun inkMove(e: MotionEvent, idx: Int) {
         val id = strokeId ?: return
+        val edge = rulerActiveEdge
+        val inputX = if (edge != null) snapToRuler(e.getX(idx), e.getY(idx), edge).x else e.getX(idx)
+        val inputY = if (edge != null) snapToRuler(e.getX(idx), e.getY(idx), edge).y else e.getY(idx)
         predictor.record(e)
         val prediction = predictor.predict()
         try {
-            inProgress.addToStroke(e, activePointer, id, prediction)
+            if (edge != null) {
+                val clone = MotionEvent.obtain(e).apply { setLocation(inputX, inputY) }
+                inProgress.addToStroke(clone, activePointer, id, prediction)
+                clone.recycle()
+            } else {
+                inProgress.addToStroke(e, activePointer, id, prediction)
+            }
         } catch (_: IllegalArgumentException) {
             // A malformed batch (e.g. out-of-order timestamps); ignore this event.
         } finally {
@@ -1173,15 +1352,17 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val sink = liveSink
         val collectHold = tools.holdToShape && strokeMeta[id]?.shape == false
         for (h in 0 until e.historySize) {
-            val p = toPage(slot, e.getHistoricalX(idx, h), e.getHistoricalY(idx, h), scratchPoint)
+            val hx = if (edge != null) snapToRuler(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h), edge).x else e.getHistoricalX(idx, h)
+            val hy = if (edge != null) snapToRuler(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h), edge).y else e.getHistoricalY(idx, h)
+            val p = toPage(slot, hx, hy, scratchPoint)
             if (collectHold) holdPoints += PointF(p.x, p.y)
             sink?.strokePoint(p.x, p.y, e.getHistoricalPressure(idx, h))
         }
-        val last = toPage(slot, e.getX(idx), e.getY(idx), scratchPoint)
+        val last = toPage(slot, inputX, inputY, scratchPoint)
         if (collectHold) holdPoints += PointF(last.x, last.y)
         sink?.strokePoint(last.x, last.y, e.getPressure(idx))
-        if (hypot(e.getX(idx) - holdX, e.getY(idx) - holdY) > 6f * density) {
-            holdX = e.getX(idx); holdY = e.getY(idx); holdTime = e.eventTime
+        if (hypot(inputX - holdX, inputY - holdY) > 6f * density) {
+            holdX = inputX; holdY = inputY; holdTime = e.eventTime
             if (collectHold) {
                 removeCallbacks(holdCheck)
                 postDelayed(holdCheck, HOLD_MS)
@@ -1201,6 +1382,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         strokeId = null
         val items = shapes.map { InkItem.create(meta.kind, meta.color, meta.size, ShapeRecognizer.toInputs(it)) }
         session?.apply(EditAction(meta.pageId, emptyList(), items))
+        onItemsAdded?.invoke(meta.pageId, items)
         performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         mode = Mode.DONE
     }
@@ -1239,7 +1421,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             }
             list += InkItem(meta.itemId, meta.kind, meta.color, stroke)
         }
-        for ((pid, items) in byPage) if (items.isNotEmpty()) session?.apply(EditAction(pid, emptyList(), items))
+        for ((pid, items) in byPage) if (items.isNotEmpty()) {
+            session?.apply(EditAction(pid, emptyList(), items))
+            onItemsAdded?.invoke(pid, items)
+        }
         // Same UI-thread frame as the invalidate above, so there's no flicker on hand-off.
         inProgress.removeFinishedStrokes(strokes.keys)
     }
@@ -1784,6 +1969,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val y = p.y.coerceIn(40f, slot.page.height - 100f)
         val item = TextItem(newItemId(), x, y, (slot.page.width - x - 60f).coerceAtLeast(300f), text, size, color, false, textFont)
         session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
+        onItemsAdded?.invoke(slot.page.id, listOf(item))
         select(slot.page.id, listOf(item))
     }
 
@@ -1795,6 +1981,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val y = (c.y - size / 2).coerceIn(0f, (slot.page.height - size).coerceAtLeast(0f))
         val item = StickyItem(newItemId(), x, y, size, size, color, size / 6f, "", textFont)
         session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
+        onItemsAdded?.invoke(slot.page.id, listOf(item))
         listener?.onStickyEdit(slot.page.id, item)
     }
 
@@ -1813,6 +2000,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val item = ImageItem(newItemId(), fileName, RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2))
         item.bitmap = bitmap
         session?.apply(EditAction(page.id, emptyList(), listOf(item)))
+        onItemsAdded?.invoke(page.id, listOf(item))
         select(page.id, listOf(item))
     }
 

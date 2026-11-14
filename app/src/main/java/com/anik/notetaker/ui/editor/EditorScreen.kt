@@ -58,6 +58,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import com.anik.notetaker.audio.AudioSyncManager
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -150,8 +152,19 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var firstLayout by remember { mutableStateOf(true) }
     val versions = remember { mutableStateMapOf<Long, Int>() }
 
+    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+
     val session = remember { EditorSession(repo, notebookId, app.appScope) }
     val view = remember { NoteCanvasView(context) }
+    val audioManager = remember { AudioSyncManager(context, repo, notebookId, app.appScope) }
+    val audioState by audioManager.state.collectAsState()
+    val recordPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            audioManager.startRecording()
+        } else {
+            toast("Microphone permission needed to record lecture audio")
+        }
+    }
     var collab by remember { mutableStateOf<CollabSession?>(null) }
     var showCollab by remember { mutableStateOf(false) }
     var collabStarting by remember { mutableStateOf(false) }
@@ -164,8 +177,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             CollabSession.Me(prefs.collabId, account?.name ?: prefs.collabName, CollabSession.colorFor(prefs.collabId), account?.avatar ?: "")
         ).also { it.start() }
     }
-
-    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
 
     DisposableEffect(Unit) {
         session.recognitionLanguage = prefs.recognitionLang
@@ -180,9 +191,21 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         view.tools = tools
         view.keepScreenOn = prefs.keepScreenOn
         view.textFont = prefs.textFont
+        view.onItemsAdded = { pageId, items ->
+            for (it in items) audioManager.recordStroke(pageId, it.id)
+        }
         view.listener = object : NoteCanvasView.Listener {
             override fun onCurrentPage(index: Int) { pageIndex = index }
-            override fun onSelection(info: NoteCanvasView.SelectionInfo?) { selection = info; if (info != null) pasteAt = null }
+            override fun onSelection(info: NoteCanvasView.SelectionInfo?) {
+                selection = info
+                if (info != null) {
+                    pasteAt = null
+                    val first = view.selectedInk().firstOrNull()
+                    if (first != null && (audioState.isPlaying || audioState.activeSession != null)) {
+                        audioManager.seekToStroke(first.id)
+                    }
+                }
+            }
             override fun onPasteMenu(x: Float, y: Float) { pasteAt = androidx.compose.ui.geometry.Offset(x, y) }
             override fun onTextEditing(state: NoteCanvasView.TextEditState?) { textEdit = state }
             override fun onZoom(percent: Int) { zoom = percent }
@@ -204,6 +227,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         }
         KeyBus.handler = { e -> handleKey(e, view, session, { tools }, { tools = it }, { showAi }) }
         onDispose {
+            audioManager.release()
             collab?.close()
             prefs.saveTools(view.tools)
             session.onPageChanged = { _, _, _ -> }
@@ -415,6 +439,15 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             onUndo = { session.undo() },
             onRedo = { session.redo() },
             onImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onToggleRuler = { tools = tools.copy(rulerEnabled = !tools.rulerEnabled) },
+            audioState = audioState,
+            onToggleAudioRecord = {
+                if (audioState.isRecording) {
+                    audioManager.stopRecording()
+                } else {
+                    recordPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                }
+            },
             onPages = { showPages = !showPages; if (showPages) showAi = false },
             onSearch = { showSearch = true },
             onAi = { showAi = !showAi; if (showAi) showPages = false },
@@ -473,6 +506,15 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     }
                 }
             },
+        )
+        AudioPlaybackBar(
+            audioState = audioState,
+            onTogglePlay = {
+                if (audioState.isPlaying) audioManager.pausePlayback() else audioManager.resumePlayback()
+            },
+            onSeek = { audioManager.seekTo(it) },
+            onStopRecord = { audioManager.stopRecording() },
+            onClose = { audioManager.stopPlayback() }
         )
         Box(Modifier.weight(1f)) {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())

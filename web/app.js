@@ -2393,7 +2393,7 @@
     if (e.key === "?") { shortcutsDialog(); return; }
     if (k === "g") { togglePages(); return; }
     if (e.key === " ") { spaceDown = true; canvas.style.cursor = "grab"; e.preventDefault(); return; }
-    const map = { p: "pen", h: "highlighter", e: "eraser", t: "text", l: "lasso", s: "shape", n: "sticky", c: "connector", f: "frame", m: "comment" };
+    const map = { p: "pen", h: "highlighter", e: "eraser", t: "text", l: "lasso", v: "lasso", s: "shape", n: "sticky", c: "connector", f: "frame", m: "comment" };
     if (presenting && (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === " ")) { e.preventDefault(); present(presenting.i + 1); return; }
     if (presenting && (e.key === "ArrowLeft" || e.key === "ArrowUp")) { e.preventDefault(); present(presenting.i - 1); return; }
     if (map[k]) setTool(map[k]);
@@ -3433,7 +3433,7 @@
     const inp = $("share-url"); inp.onfocus = () => inp.select();
   };
   function shortcutsDialog() {
-    const rows = [["Select / move", "L"], ["Pan", "Space + drag"], ["Pen", "P"], ["Highlighter", "H"], ["Eraser", "E"], ["Sticky note", "N"], ["Text", "T"], ["Shapes", "S"],
+    const rows = [["Select / move", "V / L"], ["Pan canvas", "Space + drag"], ["Pen", "P"], ["Highlighter", "H"], ["Eraser", "E"], ["Sticky note", "N"], ["Text", "T"], ["Shapes", "S"],
       ["Connector", "C"], ["Frame", "F"], ["Comment", "M"], ["Undo / Redo", "Ctrl Z / Ctrl Y"], ["Copy / Cut / Paste", "Ctrl C / X / V"], ["Duplicate", "Ctrl D"],
       ["Select all on page", "Ctrl A"], ["All pages", "G"], ["Delete selection", "Del"], ["Search", "Ctrl F"], ["Zoom", "Ctrl + scroll"], ["Scroll sideways", "Shift + scroll"], ["Next / previous frame (presenting)", "→ / ←"]];
     modal(`<h3>Keyboard shortcuts</h3><div class="shortcuts">${rows.map(([a, k]) => `<span>${esc(a)}</span><span>${k.split(" / ").map(x => `<kbd>${esc(x)}</kbd>`).join(" ")}</span>`).join("")}</div>

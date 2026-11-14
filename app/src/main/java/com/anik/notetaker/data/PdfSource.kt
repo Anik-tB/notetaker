@@ -83,6 +83,10 @@ object PdfSource {
         PdfInfo(r.pageCount, sizes, texts)
     }
 
+    suspend fun outline(file: File, texts: List<String> = emptyList()): List<PdfBookmark> = withContext(pdfThread) {
+        PdfOutlineParser.parse(file, texts)
+    }
+
     suspend fun close(file: File) = withContext(pdfThread) {
         renderers.remove(file.path)?.let { runCatching { it.second.close(); it.first.close() } }
         val prefix = "${file.path}#"
