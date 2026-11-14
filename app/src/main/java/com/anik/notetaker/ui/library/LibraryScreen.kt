@@ -322,8 +322,9 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                 }
                                 Spacer(Modifier.width(4.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    if (filter is Filter.InFolder) {
-                                        Box(Modifier.size(10.dp).clip(CircleShape).background(Color(filter.folder.color)))
+                                    val inFolder = filter as? Filter.InFolder
+                                    if (inFolder != null) {
+                                        Box(Modifier.size(10.dp).clip(CircleShape).background(Color(inFolder.folder.color)))
                                         Spacer(Modifier.width(8.dp))
                                     }
                                     Text(
