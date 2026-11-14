@@ -1574,9 +1574,15 @@
   let pinch = null, erasing = null;
 
   function penCursor(color) {
-    const c = encodeURIComponent(color || (tool === "highlighter" ? hlColor : penColor));
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><defs><filter id="s" x="-20%" y="-20%" width="150%" height="150%"><feDropShadow dx="0" dy="1" stdDeviation="1" flood-color="%23000000" flood-opacity="0.35"/></filter></defs><g filter="url(%23s)"><path d="M1 1 L2.6 7.2 L4.2 8.2 L15.8 19.8 C16.6 20.6 18 20.6 18.8 19.8 L19.8 18.8 C20.6 18 20.6 16.6 19.8 15.8 L8.2 4.2 L7.2 2.6 Z" fill="%231e293b" stroke="%23ffffff" stroke-width="1.5" stroke-linejoin="round"/><path d="M1 1 L2.6 7.2 L4.2 8.2 L8.2 4.2 L7.2 2.6 Z" fill="%23e2e8f0"/><path d="M1 1 L4 4" stroke="%230f172a" stroke-width="0.8" stroke-linecap="round"/><circle cx="4.2" cy="4.2" r="0.65" fill="%230f172a"/><path d="M3.6 8.8 L8.8 3.6" stroke="${c}" stroke-width="1.6"/></g></svg>`;
-    return `url('data:image/svg+xml;utf8,${svg}') 1 1, crosshair`;
+    const c = color || (tool === "highlighter" ? hlColor : penColor);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">` +
+      `<path d="M1 1 L2.5 7 L4 8 L16 20 L20 16 L8 4 L7 2.5 Z" fill="#1e293b" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round"/>` +
+      `<path d="M1 1 L2.5 7 L4 8 L8 4 L7 2.5 Z" fill="#cbd5e1"/>` +
+      `<line x1="1" y1="1" x2="4" y2="4" stroke="#0f172a" stroke-width="0.8" stroke-linecap="round"/>` +
+      `<circle cx="4" cy="4" r="0.7" fill="#0f172a"/>` +
+      `<line x1="3.5" y1="8.5" x2="8.5" y2="3.5" stroke="${c}" stroke-width="2" stroke-linecap="round"/>` +
+      `</svg>`;
+    return `url("data:image/svg+xml;base64,${btoa(svg)}") 1 1, default`;
   }
 
   function updateCursor() {
