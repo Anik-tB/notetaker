@@ -301,64 +301,50 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
 
     val configuration = LocalConfiguration.current
     val isPortrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
-    val isPhone = configuration.screenWidthDp < 600
-
-    var lastOrientation by rememberSaveable { mutableStateOf(configuration.orientation) }
-    var sidebarOpenManual by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    if (lastOrientation != configuration.orientation) {
-        lastOrientation = configuration.orientation
-        sidebarOpenManual = null
-    }
-    val sidebarOpen = sidebarOpenManual ?: (!isPortrait && !isPhone)
+    val isLandscapeTablet = !isPortrait && configuration.screenWidthDp >= 900
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    BackHandler(enabled = isPhone && drawerState.isOpen) {
+    BackHandler(enabled = isPortrait && drawerState.isOpen) {
         scope.launch { drawerState.close() }
-    }
-    BackHandler(enabled = !isPhone && isPortrait && sidebarOpen) {
-        sidebarOpenManual = false
     }
 
     @Composable
-    fun MainArea(onToggleSidebar: () -> Unit) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val isNarrow = maxWidth < 700.dp
+    fun MainArea(onOpenDrawer: () -> Unit) {
+        Box(Modifier.fillMaxSize()) {
             Surface(
-                Modifier.fillMaxSize().padding(if (isNarrow) PaddingValues(horizontal = 10.dp, vertical = 8.dp) else PaddingValues(14.dp)),
-                shape = RoundedCornerShape(if (isNarrow) 22.dp else 28.dp),
+                Modifier.fillMaxSize().padding(if (isPortrait) PaddingValues(horizontal = 8.dp, vertical = 6.dp) else PaddingValues(12.dp)),
+                shape = RoundedCornerShape(if (isPortrait) 20.dp else 26.dp),
                 color = MaterialTheme.colorScheme.surface,
             ) {
-                Column(Modifier.fillMaxSize().padding(horizontal = if (isNarrow) 18.dp else 28.dp)) {
+                Column(Modifier.fillMaxSize().padding(horizontal = if (isPortrait) 16.dp else 26.dp)) {
                     val title = when (val f = filter) {
                         Filter.All -> greeting()
                         Filter.Favorites -> "Favorites"
                         Filter.Trash -> "Recently deleted"
                         is Filter.InFolder -> f.folder.name
                     }
-                    if (isNarrow) {
-                        Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 12.dp)) {
+                    if (isPortrait) {
+                        // Portrait / Vertical tablet header: 3 clean, uncrowded rows
+                        Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 14.dp)) {
+                            // Row 1: App Bar (Menu, Title, View, Sort)
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = onToggleSidebar) {
-                                    Icon(
-                                        if (sidebarOpen) Icons.AutoMirrored.Filled.MenuOpen else Icons.Default.Menu,
-                                        contentDescription = if (sidebarOpen) "Hide navigation sidebar" else "Show navigation sidebar",
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
+                                IconButton(onClick = onOpenDrawer) {
+                                    Icon(Icons.Default.Menu, "Open navigation menu", tint = MaterialTheme.colorScheme.onSurface)
                                 }
                                 Spacer(Modifier.width(4.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    val inFolder = filter as? Filter.InFolder
-                                    if (inFolder != null) {
-                                        Box(Modifier.size(10.dp).clip(CircleShape).background(Color(inFolder.folder.color)))
-                                        Spacer(Modifier.width(8.dp))
-                                    }
-                                    Text(
-                                        if (query.isBlank()) title else "Search",
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                val inFolder = filter as? Filter.InFolder
+                                if (inFolder != null) {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(Color(inFolder.folder.color)))
+                                    Spacer(Modifier.width(8.dp))
                                 }
+                                Text(
+                                    text = if (query.isBlank()) title else "Search",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 IconButton(onClick = { listView = !listView; app.prefs.libraryList = listView }) {
                                     Icon(if (listView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList, if (listView) "Grid view" else "List view")
                                 }
@@ -373,32 +359,37 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                     }
                                 }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 52.dp, top = 2.dp, bottom = 12.dp)) {
+                            // Row 2: Subtitle (Date + Cloud Backup pill badge)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 52.dp, top = 2.dp, bottom = 12.dp)
+                            ) {
                                 Text(
-                                    when {
+                                    text = when {
                                         query.isNotBlank() -> "${hits.size} matching pages"
                                         filter == Filter.All -> java.text.SimpleDateFormat("EEEE, MMMM d", java.util.Locale.getDefault()).format(java.util.Date())
                                         else -> "${shown.size} notebook" + (if (shown.size == 1) "" else "s")
                                     },
-                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 if (filter == Filter.All && query.isBlank()) {
                                     Spacer(Modifier.width(12.dp))
                                     BackupBadge(backupStatus, onSettings)
                                 }
                             }
+                            // Row 3: Dedicated Search Bar spanning the full width
                             SearchPill(query, { query = it }, Modifier.fillMaxWidth())
                         }
                     } else {
-                        Row(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = onToggleSidebar) {
-                                Icon(
-                                    if (sidebarOpen) Icons.AutoMirrored.Filled.MenuOpen else Icons.Default.Menu,
-                                    contentDescription = if (sidebarOpen) "Hide navigation sidebar" else "Show navigation sidebar",
-                                    tint = MaterialTheme.colorScheme.onSurface
-                                )
+                        // Landscape tablet header: spacious horizontal layout
+                        Row(Modifier.fillMaxWidth().padding(top = 22.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (!isLandscapeTablet) {
+                                IconButton(onClick = onOpenDrawer) {
+                                    Icon(Icons.Default.Menu, "Open navigation menu", tint = MaterialTheme.colorScheme.onSurface)
+                                }
+                                Spacer(Modifier.width(4.dp))
                             }
-                            Spacer(Modifier.width(4.dp))
                             Column(Modifier.weight(1f)) {
                                 val inFolder = filter as? Filter.InFolder
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -406,7 +397,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                         Box(Modifier.size(10.dp).clip(CircleShape).background(Color(inFolder.folder.color)))
                                         Spacer(Modifier.width(8.dp))
                                     }
-                                    Text(if (query.isBlank()) title else "Search", style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(if (query.isBlank()) title else "Search", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                                     Text(
@@ -423,8 +414,8 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                     }
                                 }
                             }
-                            SearchPill(query, { query = it }, Modifier.width(300.dp))
-                            Spacer(Modifier.width(4.dp))
+                            SearchPill(query, { query = it }, Modifier.width(320.dp))
+                            Spacer(Modifier.width(6.dp))
                             IconButton(onClick = { listView = !listView; app.prefs.libraryList = listView }) {
                                 Icon(if (listView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList, if (listView) "Grid view" else "List view")
                             }
@@ -454,15 +445,14 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                         if (confirmEmpty) ConfirmDialog("Empty trash?", "Permanently delete ${trashed.size} notebooks. This can't be undone.",
                             onDismiss = { confirmEmpty = false }) { scope.launch { trashed.forEach { repo.deleteForever(it) } } }
                         LazyVerticalGrid(
-                            columns = if (listView) GridCells.Fixed(1) else GridCells.Adaptive(if (isNarrow) 150.dp else 170.dp),
-                            horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 14.dp else 20.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (listView) 8.dp else (if (isNarrow) 18.dp else 24.dp)),
+                            columns = if (listView) GridCells.Fixed(1) else GridCells.Adaptive(if (isPortrait) 160.dp else 176.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isPortrait) 16.dp else 22.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (listView) 8.dp else (if (isPortrait) 20.dp else 26.dp)),
                             contentPadding = PaddingValues(top = 4.dp, bottom = 130.dp),
                         ) {
                             if (filter == Filter.All) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "actions") {
                                     QuickActions(
-                                        isNarrow = isNarrow,
                                         onNotebook = { showNew = true },
                                         onQuick = { scope.launch { onOpen(repo.createQuickNote(null), null) } },
                                         onPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
@@ -470,7 +460,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                         onImages = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                     )
                                 }
-                                val recent = notebooks.sortedByDescending { it.updatedAt }.take(if (isNarrow) 2 else 3)
+                                val recent = notebooks.sortedByDescending { it.updatedAt }.take(if (isPortrait) 2 else 3)
                                 if (recent.isNotEmpty() && notebooks.size > 1) {
                                     item(span = { GridItemSpan(maxLineSpan) }, key = "continue-title") { SectionTitle("Continue writing") }
                                     item(span = { GridItemSpan(maxLineSpan) }, key = "continue") {
@@ -478,7 +468,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                             recent.forEach { nb ->
                                                 ContinueCard(nb, pageCounts[nb.id] ?: 0, Modifier.weight(1f)) { open(nb, null) }
                                             }
-                                            val maxRecent = if (isNarrow) 2 else 3
+                                            val maxRecent = if (isPortrait) 2 else 3
                                             repeat(maxRecent - recent.size) { Spacer(Modifier.weight(1f)) }
                                         }
                                     }
@@ -510,7 +500,6 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                     Box(Modifier.fillMaxWidth().height(420.dp)) { EmptyState(filter == Filter.Trash) { showNew = true } }
                                 }
                             }
-                            // Recently edited first → grouped by when (Today, Yesterday, This week…).
                             val groups = if (sort == 0 && filter != Filter.Trash) shown.groupBy { whenGroup(it.updatedAt) } else mapOf("" to shown)
                             groups.forEach { (label, list) ->
                                 if (label.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "g-$label") {
@@ -529,7 +518,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
             }
 
             // New button
-            Box(Modifier.align(Alignment.BottomEnd).padding(if (isNarrow) 24.dp else 40.dp)) {
+            Box(Modifier.align(Alignment.BottomEnd).padding(if (isPortrait) 24.dp else 40.dp)) {
                 Surface(
                     onClick = { addMenu = true },
                     shape = CircleShape,
@@ -557,14 +546,41 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         }
     }
 
-    if (isPhone) {
+    if (isLandscapeTablet) {
+        // Landscape tablet (width >= 900dp, e.g. 1164dp): permanent docked split view
+        Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
+            SidebarContent(
+                filter = filter,
+                notebooksCount = notebooks.size,
+                favoritesCount = notebooks.count { it.favorite },
+                trashCount = trashed.size,
+                folders = folders,
+                notebooksInFolder = { fId -> notebooks.count { it.folderId == fId } },
+                onSelectFilter = { f -> filter = f; query = "" },
+                onNewFolder = { showNewFolder = true },
+                onRenameFolder = { f, name -> scope.launch { repo.renameFolder(f, name) } },
+                onDeleteFolder = { f ->
+                    scope.launch {
+                        repo.deleteFolder(f)
+                        if ((filter as? Filter.InFolder)?.folder?.id == f.id) filter = Filter.All
+                    }
+                },
+                onSettings = onSettings,
+                modifier = Modifier.width(260.dp).fillMaxHeight().padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+            )
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                MainArea(onOpenDrawer = {})
+            }
+        }
+    } else {
+        // Portrait tablet & compact mode: ModalNavigationDrawer with full SWIPE gesture!
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = true,
+            gesturesEnabled = true, // Enables swiping from left edge of screen to open drawer!
             drawerContent = {
                 ModalDrawerSheet(
                     drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.width(280.dp).fillMaxHeight()
+                    modifier = Modifier.width(320.dp).fillMaxHeight()
                 ) {
                     SidebarContent(
                         filter = filter,
@@ -595,38 +611,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
             }
         ) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
-                MainArea(onToggleSidebar = { scope.launch { drawerState.open() } })
-            }
-        }
-    } else {
-        Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
-            AnimatedVisibility(
-                visible = sidebarOpen,
-                enter = expandHorizontally() + fadeIn(),
-                exit = shrinkHorizontally() + fadeOut()
-            ) {
-                SidebarContent(
-                    filter = filter,
-                    notebooksCount = notebooks.size,
-                    favoritesCount = notebooks.count { it.favorite },
-                    trashCount = trashed.size,
-                    folders = folders,
-                    notebooksInFolder = { fId -> notebooks.count { it.folderId == fId } },
-                    onSelectFilter = { f -> filter = f; query = "" },
-                    onNewFolder = { showNewFolder = true },
-                    onRenameFolder = { f, name -> scope.launch { repo.renameFolder(f, name) } },
-                    onDeleteFolder = { f ->
-                        scope.launch {
-                            repo.deleteFolder(f)
-                            if ((filter as? Filter.InFolder)?.folder?.id == f.id) filter = Filter.All
-                        }
-                    },
-                    onSettings = onSettings,
-                    modifier = Modifier.width(240.dp).fillMaxHeight().padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
-                )
-            }
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-                MainArea(onToggleSidebar = { sidebarOpenManual = !sidebarOpen })
+                MainArea(onOpenDrawer = { scope.launch { drawerState.open() } })
             }
         }
     }
@@ -701,7 +686,7 @@ private fun SidebarContent(
                 )
             }
             Spacer(Modifier.width(12.dp))
-            Text("NoteTaker", fontFamily = com.anik.notetaker.ui.HandFont, fontSize = 28.sp)
+            Text("NoteTaker", fontFamily = com.anik.notetaker.ui.HandFont, fontSize = 24.sp, maxLines = 1, softWrap = false)
         }
         NavItem("All notes", Icons.Default.AutoStories, filter == Filter.All, count = notebooksCount) { onSelectFilter(Filter.All) }
         NavItem("Favorites", Icons.Default.Star, filter == Filter.Favorites, count = favoritesCount) { onSelectFilter(Filter.Favorites) }
@@ -1027,36 +1012,25 @@ private fun BackupBadge(status: AutoBackup.Status, onClick: () -> Unit) {
 
 @Composable
 private fun QuickActions(
-    isNarrow: Boolean,
     onNotebook: () -> Unit,
     onQuick: () -> Unit,
     onPdf: () -> Unit,
     onScan: () -> Unit,
     onImages: () -> Unit
 ) {
-    if (isNarrow) {
-        val scrollState = rememberScrollState()
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(scrollState)
-                .padding(bottom = 6.dp)
-        ) {
-            ActionTile("New notebook", "Paper & template", Icons.Default.AutoStories, Color(0xFF0D84FF), Modifier.width(148.dp), onNotebook)
-            ActionTile("Quick note", "Blank page", Icons.Default.Bolt, Color(0xFFFF8A00), Modifier.width(148.dp), onQuick)
-            ActionTile("Import PDF", "Annotate", Icons.Default.PictureAsPdf, Color(0xFFE5484D), Modifier.width(148.dp), onPdf)
-            ActionTile("Scan", "Paper to pages", Icons.Default.DocumentScanner, Color(0xFF1FA463), Modifier.width(148.dp), onScan)
-            ActionTile("Images", "Photos as pages", Icons.Default.Image, Color(0xFF7B5CFF), Modifier.width(148.dp), onImages)
-        }
-    } else {
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
-            ActionTile("New notebook", "Pick paper & template", Icons.Default.AutoStories, Color(0xFF0D84FF), Modifier.weight(1f), onNotebook)
-            ActionTile("Quick note", "Blank infinite page", Icons.Default.Bolt, Color(0xFFFF8A00), Modifier.weight(1f), onQuick)
-            ActionTile("Import PDF", "Annotate documents", Icons.Default.PictureAsPdf, Color(0xFFE5484D), Modifier.weight(1f), onPdf)
-            ActionTile("Scan", "Paper to pages", Icons.Default.DocumentScanner, Color(0xFF1FA463), Modifier.weight(1f), onScan)
-            ActionTile("Images", "Photos as pages", Icons.Default.Image, Color(0xFF7B5CFF), Modifier.weight(1f), onImages)
-        }
+    val scrollState = rememberScrollState()
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(scrollState)
+            .padding(bottom = 6.dp)
+    ) {
+        ActionTile("New notebook", "Blank & lined", Icons.Default.AutoStories, Color(0xFF0D84FF), Modifier.width(148.dp), onNotebook)
+        ActionTile("Quick note", "Instant page", Icons.Default.Bolt, Color(0xFFFF8A00), Modifier.width(148.dp), onQuick)
+        ActionTile("Import PDF", "Annotate", Icons.Default.PictureAsPdf, Color(0xFFE5484D), Modifier.width(148.dp), onPdf)
+        ActionTile("Scan", "Doc scanner", Icons.Default.DocumentScanner, Color(0xFF1FA463), Modifier.width(148.dp), onScan)
+        ActionTile("Images", "From photos", Icons.Default.Image, Color(0xFF7B5CFF), Modifier.width(148.dp), onImages)
     }
 }
 
