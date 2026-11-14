@@ -1573,6 +1573,30 @@
   const touches = new Map();
   let pinch = null, erasing = null;
 
+  function penCursor(color) {
+    const c = encodeURIComponent(color || (tool === "highlighter" ? hlColor : penColor));
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><defs><filter id="s" x="-20%" y="-20%" width="150%" height="150%"><feDropShadow dx="0" dy="1" stdDeviation="1" flood-color="%23000000" flood-opacity="0.35"/></filter></defs><g filter="url(%23s)"><path d="M1 1 L2.6 7.2 L4.2 8.2 L15.8 19.8 C16.6 20.6 18 20.6 18.8 19.8 L19.8 18.8 C20.6 18 20.6 16.6 19.8 15.8 L8.2 4.2 L7.2 2.6 Z" fill="%231e293b" stroke="%23ffffff" stroke-width="1.5" stroke-linejoin="round"/><path d="M1 1 L2.6 7.2 L4.2 8.2 L8.2 4.2 L7.2 2.6 Z" fill="%23e2e8f0"/><path d="M1 1 L4 4" stroke="%230f172a" stroke-width="0.8" stroke-linecap="round"/><circle cx="4.2" cy="4.2" r="0.65" fill="%230f172a"/><path d="M3.6 8.8 L8.8 3.6" stroke="${c}" stroke-width="1.6"/></g></svg>`;
+    return `url('data:image/svg+xml;utf8,${svg}') 1 1, crosshair`;
+  }
+
+  function updateCursor() {
+    if (spaceDown || tool === "hand") { canvas.style.cursor = "grab"; return; }
+    canvas.style.cursor = {
+      pen: penCursor(penColor),
+      highlighter: penCursor(hlColor),
+      shape: penCursor(),
+      connector: penCursor(),
+      frame: penCursor(),
+      hand: "grab",
+      text: "text",
+      eraser: "none",
+      lasso: "default",
+      sticky: "copy",
+      comment: "copy",
+      emoji: "copy"
+    }[tool] || penCursor();
+  }
+
   function setTool(t) {
     if (t !== "lasso" && sel) clearSelection();
     tool = t;
@@ -1584,7 +1608,7 @@
     $("shape-kinds").classList.toggle("hidden", props !== "sk");
     $("font-kinds").classList.toggle("hidden", props !== "fk");
     document.querySelector("#props .k-sep").classList.toggle("hidden", !props);
-    canvas.style.cursor = { hand: "grab", text: "text", eraser: "none", lasso: "default", sticky: "copy", comment: "copy", emoji: "copy" }[t] || "crosshair";
+    updateCursor();
     $("more").classList.add("hidden");
     buildPalette(); render();
   }
@@ -1609,7 +1633,7 @@
     const hl = tool === "highlighter";
     const colors = (hl ? HL_COLORS : PEN_COLORS).concat(hl ? [] : customColors), active = hl ? hlColor : penColor;
     const box = $("colors"); box.innerHTML = "";
-    const pick = c => { if (hl) { hlColor = c; store.set("nt.hlColor", c); } else { penColor = c; store.set("nt.penColor", c); if (!["text", "shape", "pen"].includes(tool)) setTool("pen"); } buildPalette(); };
+    const pick = c => { if (hl) { hlColor = c; store.set("nt.hlColor", c); } else { penColor = c; store.set("nt.penColor", c); if (!["text", "shape", "pen"].includes(tool)) setTool("pen"); } buildPalette(); updateCursor(); };
     for (const c of colors) {
       const b = document.createElement("button"); b.className = "swatch" + (c.toLowerCase() === active.toLowerCase() ? " active" : "");
       b.style.background = c; b.title = c; b.onclick = () => pick(c); box.appendChild(b);
