@@ -196,43 +196,53 @@ Check that presses arrive: `adb logcat -s NoteTaker`, then press the button. You
 | Undo / redo | Buttons, or 2-finger tap / 3-finger tap, or Ctrl+Z / Ctrl+Y |
 | Zoom, go to page | Tap the page counter at the bottom; pinch to zoom; double-tap to toggle zoom |
 | Perfect shapes | Hold the pen still at the end of a stroke, or use the Shapes tool |
+| Straightedge Ruler | Tap the ruler icon in the toolbar: drag to move, drag center dial to rotate (snaps at 45°); pen snaps to the edge |
+| Synchronized Audio Recording | Tap the mic icon: records lecture audio synced with your writing; tap any stroke or use the scrubber to seek audio |
+| PDF Outline / TOC | Pages panel (bottom bar) → **Outline** tab: hierarchical bookmarks with tap-to-jump |
 | Select & move | Select tool: tap an object, or drag a box over several; drag to move, corner dot to resize |
 | Infinite page | New notebook → page size **Infinite**, or ⋮ → Page template & paper → Infinite page |
 | Laser pointer | ⋮ → Laser pointer |
-| Keyboard | Ctrl+Z/Y, Ctrl+Shift+Z, Ctrl+C/X/V/D, Delete, Esc, PgUp/PgDn |
+| Library sidebar | Tap the top-left menu icon to toggle the docked sidebar in both portrait and landscape |
+| Keyboard | Ctrl+Z/Y, Ctrl+Shift+Z, Ctrl+C/X/V/D, Delete, Esc, PgUp/PgDn; Web: single keys (V, L, P, H, E, N, T, S, Space+drag) |
 | Backup | Settings → Backup & restore → Back up now (pick Google Drive to keep a copy off the pad) |
 
 ## Features
 
 | Area | What you get |
 |---|---|
+| Performance | Native 144 Hz display refresh rate locked, zero-allocation stylus stream, RGB_565 PDF caching (50% RAM savings), tile lookahead prefetch |
 | Writing | Low-latency wet ink (Jetpack Ink front-buffer + motion prediction), pressure/tilt from the Focus Pen, 144 Hz |
 | Rendering | Pages drawn in GPU-cached tiles: scrolling moves cached textures, a stroke only redraws its tile |
 | Pens | Fountain, ballpoint, pencil, marker, dashed, highlighter (drawn under ink); palette + custom colours; 5 presets |
+| Ruler | Acrylic straightedge with scale ticks (mm/cm), 360° angle dial with 45° magnetic snap, 0 ms front-buffered edge snapping |
+| Audio Sync | Synchronized lecture audio (AAC `.m4a`), per-stroke timestamp indexing, tap stroke to seek audio, floating scrubber bar |
 | Eraser | Whole-stroke or precise (pixel) erasing, size, "highlighter only" |
 | Pen button | Click to toggle eraser (or lasso/highlighter), hold for temporary use |
 | Palm rejection | Pen writes, fingers scroll and pinch-zoom; touches near a hovering pen are ignored |
 | Shapes | Line, arrow, circle, ellipse, rectangle, triangle, polygon |
 | Select tool | Select, move, resize, recolour, cut/copy/paste (across notebooks), duplicate, delete, convert handwriting to text |
 | Text & images | Text boxes (size, colour, bold), insert photos, move/resize them |
-| Pages | Continuous scrolling, infinite pages, 10 templates, 7 paper colours, page panel with thumbnails |
-| PDF | Import & annotate PDFs, insert PDF pages, "Open with" PDFs from other apps, PDF text is searchable |
+| Pages | Continuous scrolling, infinite pages, 10 templates, 7 paper colours, page panel with thumbnails & PDF outline |
+| PDF | Import & annotate PDFs, PDF Table of Contents outline parser with chapter navigation, "Open with" PDFs, searchable text |
 | Scan | Camera document scanner into new or existing notebooks |
 | Search | Handwriting (on-device ML Kit, incl. Bengali), PDF text and typed text |
 | Export | Share/save as PDF (ink stays vector; infinite pages split into A4 sheets), page as PNG |
 | AI | Summarize, explain, quiz, flashcards, clean up, ask (Claude, your own API key in Settings) |
-| Library | Folders, favourites, trash, sort, cover colours, thumbnails, duplicate |
+| Library | Adaptive vertical/portrait tablet layouts, collapsible docked sidebar, folders, favourites, trash, sort, covers |
+| Web PWA | Installable standalone Web PWA with offline service worker, desktop single-key shortcuts, live Supabase collaboration |
 | Safety | Autosave, atomic page writes, full backup/restore zip |
 
 ## Project layout
 
 ```
 app/src/main/java/com/anik/notetaker/
-  ink/          NoteCanvasView (input, tiled rendering), EditorSession (undo, autosave), items, brushes, templates, shapes
-  data/         Room database, repository, PDF rendering, export/backup
+  ink/          NoteCanvasView (input, tiled rendering, straightedge ruler), EditorSession, brushes, templates, shapes
+  audio/        AudioSyncManager (MediaRecorder AAC, stroke timestamp indexing, MediaPlayer seek)
+  data/         Room database, repository, PdfSource (RGB_565 cache), PdfOutlineParser, export/backup
   recognition/  ML Kit handwriting recognition
   ai/           Claude study assistant
-  ui/           Compose screens: library, editor (toolbar, panels), settings
+  ui/           Compose screens: library (responsive tablet split-view), editor (toolbar, panels, audio bar), settings
+web/            Static HTML/JS PWA client with offline service worker (sw.js), manifest.json, live collaboration
 .github/workflows/build.yml   cloud build
 ```
 
