@@ -57,7 +57,7 @@ object PdfSource {
             r.openPage(page).use { p ->
                 val w = widthPx.coerceIn(64, 4096)
                 val h = (w.toFloat() * p.height / p.width).toInt().coerceIn(64, 6000)
-                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
                 bmp.eraseColor(Color.WHITE)
                 p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 cache.put(key(file, page, widthPx), bmp)

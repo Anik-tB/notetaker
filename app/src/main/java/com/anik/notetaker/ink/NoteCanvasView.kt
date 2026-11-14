@@ -243,6 +243,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val m1 = Matrix()
     private val m2 = Matrix()
     private val pt = FloatArray(2)
+    private val scratchPoint = PointF()
 
     init {
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -556,10 +557,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 canvas.restore()
 
                 val content = s.ensureLoaded(page.id)
-                // Tiles of this page that are on screen (rows and columns, so a canvas that grew
-                // wide only renders what you see, at full resolution).
-                val first = (((viewTop - slot.top) / TILE).toInt()).coerceAtLeast(0)
-                val last = (((viewBottom - slot.top) / TILE).toInt()).coerceAtMost(((page.height - 1) / TILE).toInt())
+                // Tiles of this page that are on screen (rows and columns, with half-tile lookahead
+                // so newly revealed bands are already recorded when scrolling).
+                val first = (((viewTop - slot.top - TILE * 0.5f) / TILE).toInt()).coerceAtLeast(0)
+                val last = (((viewBottom - slot.top + TILE * 0.5f) / TILE).toInt()).coerceAtMost(((page.height - 1) / TILE).toInt())
                 val viewLeft = camX / zoom
                 val viewRight = (camX + width) / zoom
                 val c0 = (((viewLeft - slot.left) / TILE_W).toInt()).coerceAtLeast(0)
@@ -999,7 +1000,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
         if (readOnly) { mode = Mode.PEN_PAN; panLastX = downX; panLastY = downY; return }
         val tool = force ?: effectiveTool(e, idx)
-        if (tool == Tool.PEN || tool == Tool.HIGHLIGHTER || tool == Tool.SHAPE || tool == Tool.TEXT || tool == Tool.LASSO) {
+        if (finger || tool == Tool.LASSO || tool == Tool.TEXT) {
             armLongPress(downX, downY, pen = !finger)
         }
         when (tool) {
@@ -1150,9 +1151,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         requestUnbufferedDispatch(e)
         mode = Mode.INK
         holdPoints.clear()
-        holdPoints += toPage(slot, e.getX(idx), e.getY(idx))
+        if (tools.holdToShape && tool != Tool.SHAPE) {
+            holdPoints += toPage(slot, e.getX(idx), e.getY(idx))
+            postDelayed(holdCheck, HOLD_MS)
+        }
         holdX = e.getX(idx); holdY = e.getY(idx); holdTime = e.eventTime
-        if (tools.holdToShape && tool != Tool.SHAPE) postDelayed(holdCheck, HOLD_MS)
     }
 
     private fun inkMove(e: MotionEvent, idx: Int) {
@@ -1168,17 +1171,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
         val slot = inkSlot ?: return
         val sink = liveSink
+        val collectHold = tools.holdToShape && strokeMeta[id]?.shape == false
         for (h in 0 until e.historySize) {
-            val p = toPage(slot, e.getHistoricalX(idx, h), e.getHistoricalY(idx, h))
-            holdPoints += p
+            val p = toPage(slot, e.getHistoricalX(idx, h), e.getHistoricalY(idx, h), scratchPoint)
+            if (collectHold) holdPoints += PointF(p.x, p.y)
             sink?.strokePoint(p.x, p.y, e.getHistoricalPressure(idx, h))
         }
-        val last = toPage(slot, e.getX(idx), e.getY(idx))
-        holdPoints += last
+        val last = toPage(slot, e.getX(idx), e.getY(idx), scratchPoint)
+        if (collectHold) holdPoints += PointF(last.x, last.y)
         sink?.strokePoint(last.x, last.y, e.getPressure(idx))
         if (hypot(e.getX(idx) - holdX, e.getY(idx) - holdY) > 6f * density) {
             holdX = e.getX(idx); holdY = e.getY(idx); holdTime = e.eventTime
-            if (tools.holdToShape && strokeMeta[id]?.shape == false) {
+            if (collectHold) {
                 removeCallbacks(holdCheck)
                 postDelayed(holdCheck, HOLD_MS)
             }

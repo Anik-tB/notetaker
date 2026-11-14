@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        enforceHighRefreshRate()
         val app = NoteApp.instance
         themeMode = app.prefs.darkUi
         savedInstanceState?.getLong("openNotebook", -1L)?.takeIf { it > 0 }?.let { screen = Screen.Editor(it) }
@@ -66,6 +67,23 @@ class MainActivity : ComponentActivity() {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     }
                 }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enforceHighRefreshRate()
+    }
+
+    private fun enforceHighRefreshRate() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val maxMode = display?.supportedModes?.maxByOrNull { it.refreshRate }
+            if (maxMode != null) {
+                val lp = window.attributes
+                lp.preferredDisplayModeId = maxMode.modeId
+                lp.preferredRefreshRate = maxMode.refreshRate
+                window.attributes = lp
             }
         }
     }
