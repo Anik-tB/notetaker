@@ -684,14 +684,42 @@
     return { s, lines, pad };
   }
 
-  /** Union of a disc per point and a quad per segment, all wound the same way: one fill, no double alpha. */
+  function hasPressureVariation(p) {
+    const n = p.length / 4;
+    if (n < 4) return false;
+    const first = p[2];
+    for (let i = 1; i < n; i++) {
+      if (Math.abs(p[i * 4 + 2] - first) > 0.08) return true;
+    }
+    return false;
+  }
+
+  /** Smooth quadratic Bezier spline or variable-pressure ribbon. */
   function inkPath(d) {
     const p = d.p, n = p.length / 4, path = new Path2D();
-    if (d.k === K.DASHED || d.k === K.HIGHLIGHTER) {
-      for (let i = 0; i < n; i++) i === 0 ? path.moveTo(p[0], p[1]) : path.lineTo(p[i * 4], p[i * 4 + 1]);
-      if (n === 1) path.lineTo(p[0] + 0.1, p[1]);
-      return path;
+    const isSpecial = d.k === K.DASHED || d.k === K.HIGHLIGHTER;
+    const hasPressure = (d.k === K.FOUNTAIN || d.k === K.PENCIL) && hasPressureVariation(p);
+
+    if (isSpecial || !hasPressure) {
+      if (n < 1) return { path, isStroke: true };
+      if (n === 1) {
+        path.arc(p[0], p[1], 0.5, 0, Math.PI * 2);
+        return { path, isStroke: true };
+      }
+      path.moveTo(p[0], p[1]);
+      if (n === 2) {
+        path.lineTo(p[4], p[5]);
+      } else {
+        for (let i = 1; i < n - 1; i++) {
+          const xc = (p[i * 4] + p[(i + 1) * 4]) / 2;
+          const yc = (p[i * 4 + 1] + p[(i + 1) * 4 + 1]) / 2;
+          path.quadraticCurveTo(p[i * 4], p[i * 4 + 1], xc, yc);
+        }
+        path.quadraticCurveTo(p[(n - 2) * 4], p[(n - 2) * 4 + 1], p[(n - 1) * 4], p[(n - 1) * 4 + 1]);
+      }
+      return { path, isStroke: true };
     }
+
     const rad = i => inkWidth(d, p[i * 4 + 2]) / 2;
     for (let i = 0; i < n; i++) { const x = p[i * 4], y = p[i * 4 + 1], r = rad(i); path.moveTo(x + r, y); path.arc(x, y, r, 0, Math.PI * 2); }
     for (let i = 0; i + 1 < n; i++) {
@@ -705,19 +733,30 @@
       if (area < 0) for (let j = 0; j < 4; j += 2) { const a0 = q[j], a1 = q[j + 1]; q[j] = q[6 - j]; q[j + 1] = q[7 - j]; q[6 - j] = a0; q[7 - j] = a1; }
       path.moveTo(q[0], q[1]); path.lineTo(q[2], q[3]); path.lineTo(q[4], q[5]); path.lineTo(q[6], q[7]); path.closePath();
     }
-    return path;
+    return { path, isStroke: false };
   }
 
   function drawItem(c, it, darkPaper) {
     const d = it.data;
     if (d.t === "ink") {
-      if (!it.path) it.path = inkPath(d);
-      if (d.k === K.DASHED || d.k === K.HIGHLIGHTER) {
+      if (!it.path) {
+        const res = inkPath(d);
+        it.path = res.path || res;
+        it.isStroke = res.isStroke !== undefined ? res.isStroke : (d.k === K.DASHED || d.k === K.HIGHLIGHTER);
+      }
+      if (it.isStroke || d.k === K.DASHED || d.k === K.HIGHLIGHTER) {
         c.save();
-        c.strokeStyle = css(d.c, paintAlpha(d.k)); c.lineWidth = d.s; c.lineCap = d.k === K.HIGHLIGHTER ? "round" : "butt"; c.lineJoin = "round";
+        c.strokeStyle = css(d.c, paintAlpha(d.k));
+        c.lineWidth = (d.k === K.FOUNTAIN || d.k === K.PENCIL) ? d.s * 0.85 : d.s;
+        c.lineCap = d.k === K.HIGHLIGHTER ? "round" : "round";
+        c.lineJoin = "round";
         if (d.k === K.DASHED) c.setLineDash([d.s * 3, d.s * 2.5]);
-        c.stroke(it.path); c.restore();
-      } else { c.fillStyle = css(d.c, paintAlpha(d.k)); c.fill(it.path, "nonzero"); }
+        c.stroke(it.path);
+        c.restore();
+      } else {
+        c.fillStyle = css(d.c, paintAlpha(d.k));
+        c.fill(it.path, "nonzero");
+      }
     } else if (d.t === "text") {
       c.fillStyle = darkPaper && (d.c >>> 0) === 0xFF000000 ? "#fff" : css(d.c);
       c.font = FONT(d); c.textBaseline = "alphabetic";
@@ -1086,13 +1125,50 @@
     });
   }
 
+  function drawLiveStroke(c, local) {
+    const p = local.p, n = p.length / 4;
+    if (n < 1) return;
+    const k = local.k, color = local.c, size = local.s;
+    const alpha = paintAlpha(k);
+
+    if (n === 1) {
+      const r = (inkWidth(local, p[2]) || size) / 2;
+      c.fillStyle = css(color, alpha);
+      c.beginPath();
+      c.arc(p[0], p[1], r, 0, Math.PI * 2);
+      c.fill();
+      return;
+    }
+
+    c.save();
+    c.strokeStyle = css(color, alpha);
+    c.lineWidth = (k === K.FOUNTAIN || k === K.PENCIL) ? size * 0.85 : size;
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    if (k === K.DASHED) c.setLineDash([size * 3, size * 2.5]);
+
+    c.beginPath();
+    c.moveTo(p[0], p[1]);
+    if (n === 2) {
+      c.lineTo(p[4], p[5]);
+    } else {
+      for (let i = 1; i < n - 1; i++) {
+        const xc = (p[i * 4] + p[(i + 1) * 4]) / 2;
+        const yc = (p[i * 4 + 1] + p[(i + 1) * 4 + 1]) / 2;
+        c.quadraticCurveTo(p[i * 4], p[i * 4 + 1], xc, yc);
+      }
+      c.quadraticCurveTo(p[(n - 2) * 4], p[(n - 2) * 4 + 1], p[(n - 1) * 4], p[(n - 1) * 4 + 1]);
+    }
+    c.stroke();
+    c.restore();
+  }
+
   function drawOverlay(now) {
     // my stroke / shape in progress
     if (local) {
-      if (local.k === K.DASHED || local.k === K.HIGHLIGHTER) {
-        const xy = []; for (let i = 0; i < local.p.length; i += 4) xy.push(local.p[i], local.p[i + 1]);
-        drawPolyline(local.page, local.k, local.c, local.s, xy);
-      } else withPage(local.page, () => { ctx.fillStyle = css(local.c, paintAlpha(local.k)); ctx.fill(inkPath({ k: local.k, s: local.s, p: local.p })); });
+      withPage(local.page, () => {
+        drawLiveStroke(ctx, local);
+      });
     }
     if (shapeDraft) for (const st of shapeDraft.strokes) drawPolyline(shapeDraft.key, shapeDraft.k, shapeDraft.c, shapeDraft.s, st);
     if (connDraft) withPage(connDraft.key, () => {
@@ -1682,11 +1758,35 @@
   }
   function addPoint(e) {
     const pt = toPage(local.slot, e.offsetX, e.offsetY), n = local.p.length;
-    if (n && Math.hypot(pt.x - local.p[n - 4], pt.y - local.p[n - 3]) < 0.6 / zoom) return;
-    const pr = e.pointerType === "pen" ? (e.pressure || 0.5) : 0.5;
-    local.p.push(r1(pt.x), r1(pt.y), Math.round(pr * 100) / 100, Math.max(0, Math.round(e.timeStamp - local.t0)));
-    out.p.push(r1(pt.x), r1(pt.y), Math.round(pr * 100) / 100);
-    cur = { pg: local.page, x: r1(pt.x), y: r1(pt.y) };
+    const isMouse = e.pointerType === "mouse";
+    let x = pt.x, y = pt.y;
+
+    // Smooth mouse coordinates with a low-pass filter to remove sensor quantization jitter
+    if (isMouse && n >= 4) {
+      const prevX = local.p[n - 4], prevY = local.p[n - 3];
+      x = prevX + (x - prevX) * 0.78;
+      y = prevY + (y - prevY) * 0.78;
+    }
+
+    const minDist = (isMouse ? 1.5 : 0.6) / zoom;
+    if (n && Math.hypot(x - local.p[n - 4], y - local.p[n - 3]) < minDist) return;
+
+    let pr = 0.5;
+    if (e.pointerType === "pen") {
+      pr = e.pressure || 0.5;
+    } else {
+      const now = e.timeStamp || performance.now();
+      const dt = Math.max(1, now - (local.lastT || local.t0 || now));
+      const dist = n >= 4 ? Math.hypot(x - local.p[n - 4], y - local.p[n - 3]) : 0;
+      const speed = dist / dt;
+      // Slight natural taper on faster strokes, full ink on slow strokes
+      pr = clamp(0.62 - speed * 0.12, 0.38, 0.65);
+      local.lastT = now;
+    }
+
+    local.p.push(r1(x), r1(y), Math.round(pr * 100) / 100, Math.max(0, Math.round((e.timeStamp || performance.now()) - local.t0)));
+    out.p.push(r1(x), r1(y), Math.round(pr * 100) / 100);
+    cur = { pg: local.page, x: r1(x), y: r1(y) };
     render();
   }
   function endStroke(cancel) {
@@ -2332,9 +2432,11 @@
     }
     if (panning) { panBy(e.offsetX - panning.x, e.offsetY - panning.y); panning = { x: e.offsetX, y: e.offsetY }; return; }
     if (local) {
-      const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-      const rect = canvas.getBoundingClientRect();
-      for (const ce of evs.length ? evs : [e]) addPoint({ offsetX: ce.clientX - rect.left, offsetY: ce.clientY - rect.top, pressure: ce.pressure, pointerType: ce.pointerType || e.pointerType, timeStamp: ce.timeStamp });
+      const isMouse = e.pointerType === "mouse";
+      const evs = (!isMouse && e.getCoalescedEvents) ? e.getCoalescedEvents() : [e];
+      for (const ce of evs.length ? evs : [e]) {
+        addPoint({ offsetX: ce.offsetX !== undefined ? ce.offsetX : ce.clientX, offsetY: ce.offsetY !== undefined ? ce.offsetY : ce.clientY, pressure: ce.pressure, pointerType: ce.pointerType || e.pointerType, timeStamp: ce.timeStamp || e.timeStamp });
+      }
       return;
     }
     if (shapeDraft) { updateShape(e); return; }
