@@ -972,8 +972,9 @@ class CollabSession(
                 for ((c, list) in codeMap) {
                     if (list.size > 1) {
                         // Pick the best one: highest page count, then newest updatedAt
+                        val counts = list.associate { it.id to repo.dao.pageCount(it.id) }
                         val sorted = list.sortedWith(
-                            compareByDescending<com.anik.notetaker.data.Notebook> { repo.dao.pageCount(it.id) }
+                            compareByDescending<com.anik.notetaker.data.Notebook> { counts[it.id] ?: 0 }
                                 .thenByDescending { it.updatedAt }
                         )
                         val keep = sorted.first()
@@ -988,6 +989,7 @@ class CollabSession(
                 // 2. Look for redundant empty duplicates with the exact same title where one has content and one has 0 pages
                 val titleMap = HashMap<String, MutableList<com.anik.notetaker.data.Notebook>>()
                 val remaining = repo.dao.notebooks().firstOrNull()?.filter { !it.trashed } ?: emptyList()
+                val remainingCounts = remaining.associate { it.id to repo.dao.pageCount(it.id) }
                 for (nb in remaining) {
                     val t = nb.title.trim().lowercase()
                     if (t.isNotBlank()) titleMap.getOrPut(t) { mutableListOf() }.add(nb)
@@ -995,8 +997,8 @@ class CollabSession(
 
                 for ((_, list) in titleMap) {
                     if (list.size > 1) {
-                        val withPages = list.filter { repo.dao.pageCount(it.id) > 0 }
-                        val empty = list.filter { repo.dao.pageCount(it.id) == 0 }
+                        val withPages = list.filter { (remainingCounts[it.id] ?: 0) > 0 }
+                        val empty = list.filter { (remainingCounts[it.id] ?: 0) == 0 }
                         if (withPages.isNotEmpty() && empty.isNotEmpty()) {
                             for (e in empty) {
                                 Log.i("NoteTaker", "Removing empty duplicate notebook ${e.id} (${e.title})")

@@ -141,7 +141,4 @@ object RealtimeSync {
             channel?.send("board_removed", payload)
         }
     }
-            channel?.send("board_renamed", payload)
-        }
-    }
 }
