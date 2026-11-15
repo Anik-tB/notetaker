@@ -16,6 +16,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -427,9 +429,9 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         Box(
             Modifier
                 .fillMaxSize()
-                .androidx.compose.ui.input.pointer.pointerInput(isPortrait) {
+                .pointerInput(isPortrait) {
                     if (isPortrait) {
-                        androidx.compose.foundation.gestures.detectHorizontalDragGestures { change, dragAmount ->
+                        detectHorizontalDragGestures { change, dragAmount ->
                             if (dragAmount > 20f && change.position.x < 300f) {
                                 onOpenDrawer()
                             }
