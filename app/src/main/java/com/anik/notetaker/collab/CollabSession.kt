@@ -925,6 +925,7 @@ class CollabSession(
         suspend fun share(repo: Repository, notebookId: Long, title: String): CollabStore {
             val code = CollabStore.newCode()
             Supabase.rpc("nt_create_board", JSONObject().put("p_code", code).put("p_title", title))
+            RealtimeSync.broadcastBoardAdded(code, title)
             return CollabStore.create(repo.notebookDir(notebookId), code)
         }
 

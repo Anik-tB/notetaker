@@ -284,6 +284,44 @@
     updateToken(t) { if (this.joined) this.raw(this.topic, "access_token", { access_token: t }, this.joinRef); }
   }
 
+  // ------------------------------------------------------------------ Realtime User WebSocket Channel
+  let userChannel = null;
+  function initUserChannel() {
+    if (!auth.user || userChannel) return;
+    userChannel = new Channel("user-" + auth.user.id, (event, p) => {
+      if (event === "board_added" || event === "board_sync") {
+        if (p && p.code) {
+          const idx = boardsCache.findIndex(b => b.code === p.code);
+          if (idx < 0) {
+            boardsCache.unshift({
+              code: p.code,
+              title: p.title || "Shared notebook",
+              pages: p.pages || 1,
+              updated: p.updated || Date.now(),
+              people: []
+            });
+            renderBoards();
+            toast(`Live notebook synced from tablet: “${p.title || p.code}”`, 2500);
+          }
+        }
+      } else if (event === "board_renamed") {
+        if (p && p.code && p.title) {
+          const b = boardsCache.find(x => x.code === p.code);
+          if (b) {
+            b.title = p.title;
+            renderBoards();
+          }
+        }
+      }
+    }, () => {});
+    userChannel.connect();
+  }
+
+  function broadcastUserLive(event, payload) {
+    initUserChannel();
+    if (userChannel) userChannel.send(event, payload);
+  }
+
   // ------------------------------------------------------------------ identity
 
   const me = { id: store.get("nt.id", null) || randomKey(10), name: "", avatar: "" };
@@ -381,13 +419,15 @@
       const tk = task("Creating notebook from scan…");
       try {
         const c = randomKey(12);
-        await rpc("nt_create_board", { p_code: c, p_title: "Scan · " + new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" }) });
+        const scanTitle = "Scan · " + new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" });
+        await rpc("nt_create_board", { p_code: c, p_title: scanTitle });
         const rows = [];
         for (let i = 0; i < res.length; i++) {
           const url = await upload(res[i].blob, "jpg", p => tk.set(`Uploading page ${i + 1} of ${res.length}`, (i + p) / res.length), c);
           rows.push({ key: randomKey(10), pos: i, w: 1240, h: Math.round(1240 * res[i].h / res[i].w), tpl: "BLANK", paper: PAPERS[0], inf: false, bg: url });
         }
         await rpc("nt_pages", { p_code: c, p_put: rows, p_del: [] });
+        broadcastUserLive("board_added", { code: c, title: scanTitle, pages: res.length });
         tk.done("Opening…"); openBoard(c);
       } catch (err) { tk.fail("Scan failed: " + err.message); }
     };
@@ -396,13 +436,16 @@
   /** Creates a shared notebook with one page; returns its code. */
   async function createBoard(title, { tpl, paper = PAPERS[0], w, h, inf }) {
     const c = randomKey(12);
-    await rpc("nt_create_board", { p_code: c, p_title: title || "Notes · " + new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" }) });
+    const finalTitle = title || "Notes · " + new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    await rpc("nt_create_board", { p_code: c, p_title: finalTitle });
     await rpc("nt_pages", { p_code: c, p_put: [{ key: randomKey(10), pos: 0, w, h, tpl, paper, inf }], p_del: [] });
+    broadcastUserLive("board_added", { code: c, title: finalTitle, pages: 1 });
     return c;
   }
 
   let boardsCache = [], nbSort = store.get("nt.sort", "recent"), nbFilter = "all", nbView = store.get("nt.view", "grid");
   async function loadLibrary() {
+    initUserChannel();
     const list = $("nb-list");
     list.innerHTML = `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
     try {
@@ -2974,7 +3017,12 @@
 
   async function renameBoard() {
     const t = await prompt2("Rename notebook", title); if (!t || t === title) return;
-    try { await rpc("nt_rename_board", { p_code: code, p_title: t }); setTitle(t); channel && channel.send("sync", { u: me.id }); }
+    try {
+      await rpc("nt_rename_board", { p_code: code, p_title: t });
+      setTitle(t);
+      channel && channel.send("sync", { u: me.id });
+      broadcastUserLive("board_renamed", { code, title: t });
+    }
     catch (e) { toast(e.message); }
   }
 
@@ -3624,6 +3672,7 @@
     const b = await rpc("nt_join", { p_code: c });
     if (!b) throw new Error("No shared notebook with that code.");
     code = c;
+    broadcastUserLive("board_added", { code: c, title: b.title || "Shared notebook" });
     document.body.classList.add("editing");
     $("home").classList.add("hidden"); $("editor").classList.remove("hidden");
     desk = deskColor(); loadFonts();
@@ -3660,6 +3709,7 @@
     const err = auth.fromRedirect();
     if (auth.session) await auth.refresh();
     refreshMe();
+    if (auth.user) initUserChannel();
     const c = parseCode(location.hash.slice(1));
     const allowed = auth.user || store.get("nt.guest", false);
     if (c && allowed) {
