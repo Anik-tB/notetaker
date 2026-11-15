@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -23,14 +24,18 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.LocalActivity
 import com.anik.notetaker.collab.Account
 import com.anik.notetaker.collab.CollabStore
 import com.anik.notetaker.collab.Supabase
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 
 private data class SharedBoard(val code: String, val title: String, val pages: Int, val people: List<String>)
@@ -38,10 +43,25 @@ private data class SharedBoard(val code: String, val title: String, val pages: I
 /** "Shared notebooks": the signed-in account's notebooks (from the web or other devices) + join by code. */
 @Composable
 fun SharedNotebooksDialog(onDismiss: () -> Unit, onOpen: (code: String) -> Unit) {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val scope = rememberCoroutineScope()
     val user by Account.user.collectAsState()
     var code by remember { mutableStateOf("") }
     var boards by remember { mutableStateOf<List<SharedBoard>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var signing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        runCatching {
+            val clipMgr = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            val clipText = clipMgr?.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
+            val parsed = clipText?.let { CollabStore.parseCode(it) }
+            if (parsed != null && code.isBlank()) {
+                code = parsed
+            }
+        }
+    }
 
     LaunchedEffect(user) {
         if (user == null) return@LaunchedEffect
@@ -65,8 +85,28 @@ fun SharedNotebooksDialog(onDismiss: () -> Unit, onOpen: (code: String) -> Unit)
                     TextButton(enabled = CollabStore.parseCode(code) != null, onClick = { CollabStore.parseCode(code)?.let(onOpen) }) { Text("Join") }
                 }
                 if (user == null) {
-                    Text("Sign in with Google in Settings → Account to see all your shared notebooks here, including the ones made on the website.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text("Sign in with Google to automatically see all your web live notebooks here.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(
+                            enabled = !signing && activity != null,
+                            onClick = {
+                                signing = true
+                                scope.launch {
+                                    runCatching { Account.signIn(activity!!) }
+                                        .onFailure { e ->
+                                            if (e !is androidx.credentials.exceptions.GetCredentialCancellationException) {
+                                                error = e.message
+                                            }
+                                        }
+                                    signing = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (signing) "Signing in…" else "Sign in with Google")
+                        }
+                    }
                 } else {
                     Text("Your notebooks · ${user?.email}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                     val list = boards

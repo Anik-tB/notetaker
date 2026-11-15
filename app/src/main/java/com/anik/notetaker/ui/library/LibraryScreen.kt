@@ -137,10 +137,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.anik.notetaker.collab.Account
+import com.anik.notetaker.collab.CollabSession
+import com.anik.notetaker.collab.CollabStore
+import com.anik.notetaker.collab.Supabase
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import org.json.JSONArray
+import org.json.JSONObject
+
 private sealed interface Filter {
     data object All : Filter
     data object Favorites : Filter
     data object Trash : Filter
+    data object SharedLive : Filter
     data class InFolder(val folder: Folder) : Filter
 }
 
@@ -220,6 +240,96 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     }
     LaunchedEffect(Unit) { AutoBackup.refresh(app.prefs) }
 
+    val user by Account.user.collectAsState()
+    var clipboardOffer by remember { mutableStateOf<String?>(null) }
+    var dismissedClip by remember { mutableStateOf<String?>(null) }
+    var isSyncingCloud by remember { mutableStateOf(false) }
+
+    suspend fun syncCloudBoards(manual: Boolean = false) {
+        val u = Account.user.value
+        if (u == null) {
+            if (manual) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Sign in with Google in Settings to sync web live notebooks", Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
+        isSyncingCloud = true
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val raw = Supabase.rpc("nt_my_boards", JSONObject())
+                val a = JSONArray(raw)
+                var newCount = 0
+                for (i in 0 until a.length()) {
+                    val o = a.getJSONObject(i)
+                    val code = o.getString("code")
+                    val title = o.optString("title", "Shared notebook")
+                    val localId = CollabSession.localNotebook(repo, code)
+                    if (localId == null) {
+                        CollabSession.join(repo, code)
+                        newCount++
+                    } else {
+                        val nb = repo.dao.notebook(localId)
+                        if (nb != null && title.isNotBlank() && title != "Untitled" && nb.title != title) {
+                            repo.renameNotebook(localId, title)
+                        }
+                    }
+                }
+                newCount
+            }.onSuccess { count ->
+                if (count > 0 || manual) {
+                    withContext(Dispatchers.Main) {
+                        val msg = if (count > 0) "Synced $count live notebook${if (count > 1) "s" else ""} from web" else "Live notebooks up to date"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }.onFailure { e ->
+                if (manual) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Cloud sync failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        isSyncingCloud = false
+    }
+
+    // Auto-sync cloud boards periodically when signed in
+    LaunchedEffect(user) {
+        if (user == null) return@LaunchedEffect
+        while (isActive) {
+            syncCloudBoards()
+            delay(30_000L)
+        }
+    }
+
+    // Check clipboard and sync on app resume
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                runCatching {
+                    val clipMgr = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val clipText = clipMgr?.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
+                    val code = clipText?.let { CollabStore.parseCode(it) }
+                    if (code != null && code != dismissedClip) {
+                        scope.launch {
+                            val exists = withContext(Dispatchers.IO) { CollabSession.localNotebook(repo, code) != null }
+                            if (!exists) {
+                                clipboardOffer = code
+                            }
+                        }
+                    }
+                }
+                AutoBackup.refresh(app.prefs)
+                scope.launch { syncCloudBoards() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     /** Opens a notebook; locked ones ask for fingerprint / face / PIN first. */
     fun open(nb: Notebook, pageId: Long?) {
         val act = activity
@@ -281,10 +391,11 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         Filter.All -> notebooks
         Filter.Favorites -> notebooks.filter { it.favorite }
         Filter.Trash -> trashed
+        Filter.SharedLive -> notebooks.filter { it.id in sharedIds }
         is Filter.InFolder -> notebooks.filter { it.folderId == f.folder.id }
     }.let { list ->
         val docs = docIds.toHashSet()
-        when (if (filter == Filter.Trash) Kind.All else kind) {
+        when (if (filter == Filter.Trash || filter == Filter.SharedLive) Kind.All else kind) {
             Kind.All -> list
             Kind.Notes -> list.filter { it.id !in docs }
             Kind.Docs -> list.filter { it.id in docs }
@@ -321,12 +432,13 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                         Filter.All -> greeting()
                         Filter.Favorites -> "Favorites"
                         Filter.Trash -> "Recently deleted"
+                        Filter.SharedLive -> "Shared live"
                         is Filter.InFolder -> f.folder.name
                     }
                     if (isPortrait) {
                         // Portrait / Vertical tablet header: 3 clean, uncrowded rows
                         Column(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 14.dp)) {
-                            // Row 1: App Bar (Menu, Title, View, Sort)
+                            // Row 1: App Bar (Menu, Title, Sync, View, Sort)
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(onClick = onOpenDrawer) {
                                     Icon(Icons.Default.Menu, "Open navigation menu", tint = MaterialTheme.colorScheme.onSurface)
@@ -345,6 +457,9 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                IconButton(onClick = { scope.launch { syncCloudBoards(manual = true) } }) {
+                                    Icon(Icons.Default.Sync, "Sync cloud notebooks", tint = MaterialTheme.colorScheme.onSurface)
+                                }
                                 IconButton(onClick = { listView = !listView; app.prefs.libraryList = listView }) {
                                     Icon(if (listView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList, if (listView) "Grid view" else "List view")
                                 }
@@ -416,6 +531,9 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                             }
                             SearchPill(query, { query = it }, Modifier.width(320.dp))
                             Spacer(Modifier.width(6.dp))
+                            IconButton(onClick = { scope.launch { syncCloudBoards(manual = true) } }) {
+                                Icon(Icons.Default.Sync, "Sync cloud notebooks")
+                            }
                             IconButton(onClick = { listView = !listView; app.prefs.libraryList = listView }) {
                                 Icon(if (listView) Icons.Default.GridView else Icons.AutoMirrored.Filled.ViewList, if (listView) "Grid view" else "List view")
                             }
@@ -435,6 +553,54 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                         Column(Modifier.padding(bottom = 12.dp)) {
                             Text(progress ?: "", style = MaterialTheme.typography.bodySmall)
                             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp).clip(CircleShape))
+                        }
+                    }
+                    AnimatedVisibility(clipboardOffer != null) {
+                        val code = clipboardOffer ?: ""
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(Icons.Default.Groups, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Live notebook link found", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    Text("Code: $code · Join and write together", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                }
+                                TextButton(onClick = {
+                                    dismissedClip = code
+                                    clipboardOffer = null
+                                }) {
+                                    Text("Dismiss", color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+                                }
+                                Button(
+                                    onClick = {
+                                        val targetCode = code
+                                        clipboardOffer = null
+                                        dismissedClip = targetCode
+                                        progress = "Joining live notebook…"
+                                        scope.launch {
+                                            runCatching {
+                                                CollabSession.localNotebook(repo, targetCode) ?: CollabSession.join(repo, targetCode)
+                                            }.onSuccess { id ->
+                                                progress = null
+                                                onOpen(id, null)
+                                            }.onFailure { e ->
+                                                progress = null
+                                                Toast.makeText(context, "Couldn't join: ${e.message}", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                ) {
+                                    Text("Open")
+                                }
+                            }
                         }
                     }
 
@@ -458,6 +624,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                         onPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
                                         onScan = { startScan() },
                                         onImages = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                        onShared = { showJoin = true },
                                     )
                                 }
                                 val recent = notebooks.sortedByDescending { it.updatedAt }.take(if (isPortrait) 2 else 3)
@@ -497,7 +664,21 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                             }
                             if (shown.isEmpty()) {
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "empty") {
-                                    Box(Modifier.fillMaxWidth().height(420.dp)) { EmptyState(filter == Filter.Trash) { showNew = true } }
+                                    Box(Modifier.fillMaxWidth().height(420.dp)) {
+                                        if (filter == Filter.SharedLive) {
+                                            SharedLiveEmptyState(
+                                                user = user,
+                                                onJoin = { showJoin = true },
+                                                onSignIn = {
+                                                    if (activity != null) {
+                                                        scope.launch { runCatching { Account.signIn(activity) } }
+                                                    }
+                                                }
+                                            )
+                                        } else {
+                                            EmptyState(filter == Filter.Trash) { showNew = true }
+                                        }
+                                    }
                                 }
                             }
                             val groups = if (sort == 0 && filter != Filter.Trash) shown.groupBy { whenGroup(it.updatedAt) } else mapOf("" to shown)
@@ -554,8 +735,11 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                 notebooksCount = notebooks.size,
                 favoritesCount = notebooks.count { it.favorite },
                 trashCount = trashed.size,
+                sharedCount = sharedIds.size,
                 folders = folders,
                 notebooksInFolder = { fId -> notebooks.count { it.folderId == fId } },
+                user = user,
+                onSignInGoogle = { if (activity != null) scope.launch { runCatching { Account.signIn(activity) } } },
                 onSelectFilter = { f -> filter = f; query = "" },
                 onNewFolder = { showNewFolder = true },
                 onRenameFolder = { f, name -> scope.launch { repo.renameFolder(f, name) } },
@@ -587,8 +771,11 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                         notebooksCount = notebooks.size,
                         favoritesCount = notebooks.count { it.favorite },
                         trashCount = trashed.size,
+                        sharedCount = sharedIds.size,
                         folders = folders,
                         notebooksInFolder = { fId -> notebooks.count { it.folderId == fId } },
+                        user = user,
+                        onSignInGoogle = { if (activity != null) scope.launch { runCatching { Account.signIn(activity) } } },
                         onSelectFilter = { f ->
                             filter = f
                             query = ""
@@ -662,8 +849,11 @@ private fun SidebarContent(
     notebooksCount: Int,
     favoritesCount: Int,
     trashCount: Int,
+    sharedCount: Int,
     folders: List<Folder>,
     notebooksInFolder: (Long) -> Int,
+    user: Account.User?,
+    onSignInGoogle: () -> Unit,
     onSelectFilter: (Filter) -> Unit,
     onNewFolder: () -> Unit,
     onRenameFolder: (Folder, String) -> Unit,
@@ -690,6 +880,7 @@ private fun SidebarContent(
         }
         NavItem("All notes", Icons.Default.AutoStories, filter == Filter.All, count = notebooksCount) { onSelectFilter(Filter.All) }
         NavItem("Favorites", Icons.Default.Star, filter == Filter.Favorites, count = favoritesCount) { onSelectFilter(Filter.Favorites) }
+        NavItem("Shared live", Icons.Default.Groups, filter == Filter.SharedLive, count = sharedCount) { onSelectFilter(Filter.SharedLive) }
         NavItem("Recently deleted", Icons.Default.Delete, filter == Filter.Trash, count = trashCount) { onSelectFilter(Filter.Trash) }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp)) {
             Text(
@@ -716,6 +907,44 @@ private fun SidebarContent(
                     "Group notebooks into folders with the + button.", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
+            }
+        }
+        if (user != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.AccountCircle, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(user.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(user.email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        } else if (Account.available) {
+            Surface(
+                onClick = onSignInGoogle,
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.CloudSync, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Sync web live notes", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("Sign in with Google", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
         }
         NavItem("Settings", Icons.Default.Settings, false, onClick = onSettings)
@@ -811,6 +1040,52 @@ private fun EmptyState(trash: Boolean, onNew: () -> Unit) {
             Text(if (trash) "Deleted notebooks appear here." else "Write with the Focus Pen, import PDFs or scan paper.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
             if (!trash) TextButton(onClick = onNew, modifier = Modifier.padding(top = 10.dp)) { Text("Create notebook") }
+        }
+    }
+}
+
+@Composable
+private fun SharedLiveEmptyState(
+    user: Account.User?,
+    onJoin: () -> Unit,
+    onSignIn: () -> Unit,
+) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(bottom = 60.dp, start = 24.dp, end = 24.dp)) {
+            Box(Modifier.size(88.dp).clip(RoundedCornerShape(26.dp)).background(Color(0xFF6B4BFF).copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Groups, null, tint = Color(0xFF6B4BFF), modifier = Modifier.size(44.dp))
+            }
+            Spacer(Modifier.height(18.dp))
+            Text("No shared live notebooks yet", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                if (user == null)
+                    "Notebooks you create on web automatically appear here when you sign in with Google. You can also join any notebook with a link or code."
+                else
+                    "Notebooks you create on web (or other devices) will automatically appear here. You can also join a friend's live notebook.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.widthIn(max = 480.dp)
+            )
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (user == null && Account.available) {
+                    Button(onClick = onSignIn) {
+                        Icon(Icons.Default.AccountCircle, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign in with Google")
+                    }
+                }
+                Button(
+                    onClick = onJoin,
+                    colors = if (user != null) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors()
+                ) {
+                    Icon(Icons.Default.Groups, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Join with code / link")
+                }
+            }
         }
     }
 }
@@ -1016,7 +1291,8 @@ private fun QuickActions(
     onQuick: () -> Unit,
     onPdf: () -> Unit,
     onScan: () -> Unit,
-    onImages: () -> Unit
+    onImages: () -> Unit,
+    onShared: () -> Unit,
 ) {
     val scrollState = rememberScrollState()
     Row(
@@ -1028,6 +1304,7 @@ private fun QuickActions(
     ) {
         ActionTile("New notebook", "Blank & lined", Icons.Default.AutoStories, Color(0xFF0D84FF), Modifier.width(148.dp), onNotebook)
         ActionTile("Quick note", "Instant page", Icons.Default.Bolt, Color(0xFFFF8A00), Modifier.width(148.dp), onQuick)
+        ActionTile("Shared live", "Join link / code", Icons.Default.Groups, Color(0xFF6B4BFF), Modifier.width(148.dp), onShared)
         ActionTile("Import PDF", "Annotate", Icons.Default.PictureAsPdf, Color(0xFFE5484D), Modifier.width(148.dp), onPdf)
         ActionTile("Scan", "Doc scanner", Icons.Default.DocumentScanner, Color(0xFF1FA463), Modifier.width(148.dp), onScan)
         ActionTile("Images", "From photos", Icons.Default.Image, Color(0xFF7B5CFF), Modifier.width(148.dp), onImages)

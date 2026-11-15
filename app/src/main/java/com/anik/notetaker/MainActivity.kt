@@ -18,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.anik.notetaker.collab.CollabSession
+import com.anik.notetaker.collab.CollabStore
 import com.anik.notetaker.ui.NoteTheme
 import com.anik.notetaker.ui.editor.EditorScreen
 import com.anik.notetaker.ui.library.LibraryScreen
@@ -103,7 +105,7 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
-    /** "Open with NoteTaker" / "Share to NoteTaker" for PDFs: import and open. */
+    /** Handle deep links (collab live links) and PDF imports ("Open with NoteTaker"). */
     private fun handleIntent(intent: Intent?) {
         intent ?: return
         val uri: Uri = when (intent.action) {
@@ -112,6 +114,27 @@ class MainActivity : ComponentActivity() {
             else -> null
         } ?: return
         intent.action = null
+
+        val uriStr = uri.toString()
+        val collabCode = CollabStore.parseCode(uriStr) ?: uri.fragment?.let { CollabStore.parseCode(it) }
+
+        if (collabCode != null && (uri.host?.contains("workers.dev") == true || uri.scheme == "notetaker" || !uriStr.lowercase().endsWith(".pdf"))) {
+            busy = true
+            lifecycleScope.launch {
+                val repo = NoteApp.instance.repo
+                runCatching {
+                    CollabSession.localNotebook(repo, collabCode) ?: CollabSession.join(repo, collabCode)
+                }.onSuccess { id ->
+                    screen = Screen.Editor(id)
+                    Toast.makeText(this@MainActivity, "Joined live notebook", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(this@MainActivity, "Couldn't open live notebook: ${it.message}", Toast.LENGTH_LONG).show()
+                }
+                busy = false
+            }
+            return
+        }
+
         busy = true
         lifecycleScope.launch {
             runCatching { NoteApp.instance.repo.importPdf(uri, null) }

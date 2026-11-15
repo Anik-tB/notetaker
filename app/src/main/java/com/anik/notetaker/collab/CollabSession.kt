@@ -939,7 +939,8 @@ class CollabSession(
 
         /** Joins a board: new local notebook that fills itself on first sync. Returns its id. */
         suspend fun join(repo: Repository, code: String): Long {
-            val raw = Supabase.rpc("nt_board", JSONObject().put("p_code", code))
+            val raw = runCatching { Supabase.rpc("nt_join", JSONObject().put("p_code", code)) }
+                .getOrElse { Supabase.rpc("nt_board", JSONObject().put("p_code", code)) }
             require(raw != "null") { "No shared notebook with that code" }
             val title = JSONObject(raw).optString("title", "Shared notebook")
             val id = repo.createNotebook(title, null, com.anik.notetaker.data.CoverColors.all[1],
