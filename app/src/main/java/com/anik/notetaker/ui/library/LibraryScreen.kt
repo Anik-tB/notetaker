@@ -53,31 +53,43 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.DriveFileMove
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoStories
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.DrawerValue
@@ -87,6 +99,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -482,11 +495,20 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                 }
                                 Box {
                                     IconButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort") }
-                                    DropdownMenu(sortMenu, { sortMenu = false }) {
-                                        listOf("Recently edited", "Title", "Date created").forEachIndexed { i, label ->
-                                            DropdownMenuItem(text = { Text(label) }, trailingIcon = { if (sort == i) Text("✓") }, onClick = {
-                                                sort = i; app.prefs.sortOrder = i; sortMenu = false
-                                            })
+                                    DropdownMenu(sortMenu, { sortMenu = false }, shape = RoundedCornerShape(16.dp)) {
+                                        listOf(
+                                            Triple("Recently edited", Icons.Default.Schedule, 0),
+                                            Triple("Title", Icons.Default.SortByAlpha, 1),
+                                            Triple("Date created", Icons.Default.CalendarToday, 2)
+                                        ).forEach { (label, icon, i) ->
+                                            DropdownMenuItem(
+                                                text = { Text(label) },
+                                                leadingIcon = { Icon(icon, null) },
+                                                trailingIcon = { if (sort == i) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) },
+                                                onClick = {
+                                                    sort = i; app.prefs.sortOrder = i; sortMenu = false
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -556,11 +578,20 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                             }
                             Box {
                                 IconButton(onClick = { sortMenu = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort") }
-                                DropdownMenu(sortMenu, { sortMenu = false }) {
-                                    listOf("Recently edited", "Title", "Date created").forEachIndexed { i, label ->
-                                        DropdownMenuItem(text = { Text(label) }, trailingIcon = { if (sort == i) Text("✓") }, onClick = {
-                                            sort = i; app.prefs.sortOrder = i; sortMenu = false
-                                        })
+                                DropdownMenu(sortMenu, { sortMenu = false }, shape = RoundedCornerShape(16.dp)) {
+                                    listOf(
+                                        Triple("Recently edited", Icons.Default.Schedule, 0),
+                                        Triple("Title", Icons.Default.SortByAlpha, 1),
+                                        Triple("Date created", Icons.Default.CalendarToday, 2)
+                                    ).forEach { (label, icon, i) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label) },
+                                            leadingIcon = { Icon(icon, null) },
+                                            trailingIcon = { if (sort == i) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) },
+                                            onClick = {
+                                                sort = i; app.prefs.sortOrder = i; sortMenu = false
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -1125,9 +1156,18 @@ private fun FolderItem(f: Folder, count: Int, selected: Boolean, onClick: () -> 
             if (count > 0) Text("$count", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             IconButton({ menu = true }, Modifier.size(36.dp)) { Icon(Icons.Default.MoreHoriz, "Folder options", Modifier.size(18.dp)) }
         }
-        DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; rename = true })
-            DropdownMenuItem(text = { Text("Delete folder", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; confirm = true })
+        DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(16.dp)) {
+            DropdownMenuItem(
+                text = { Text("Rename") },
+                leadingIcon = { Icon(Icons.Default.Edit, null) },
+                onClick = { menu = false; rename = true }
+            )
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            DropdownMenuItem(
+                text = { Text("Delete folder", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+                onClick = { menu = false; confirm = true }
+            )
         }
     }
     if (rename) TextPromptDialog("Rename folder", f.name, onDismiss = { rename = false }) { rename = false; if (it.isNotBlank()) onRename(it) }
@@ -1198,30 +1238,90 @@ private fun NotebookMenu(
     val setMenuState = setMenu
             Box {
                 IconButton(onClick = { setMenuState(true) }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.MoreHoriz, "More", Modifier.size(20.dp)) }
-                DropdownMenu(menu, { setMenuState(false) }) {
+                DropdownMenu(
+                    expanded = menu,
+                    onDismissRequest = { setMenuState(false) },
+                    shape = RoundedCornerShape(16.dp),
+                ) {
                     if (nb.trashed) {
-                        DropdownMenuItem(text = { Text("Restore") }, onClick = { setMenuState(false); scope.launch { repo.restore(nb) } })
-                        DropdownMenuItem(text = { Text("Delete forever", color = MaterialTheme.colorScheme.error) }, onClick = { setMenuState(false); confirmDelete = true })
+                        DropdownMenuItem(
+                            text = { Text("Restore") },
+                            leadingIcon = { Icon(Icons.Default.Restore, null) },
+                            onClick = { setMenuState(false); scope.launch { repo.restore(nb) } }
+                        )
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        DropdownMenuItem(
+                            text = { Text("Delete forever", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Default.DeleteForever, null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = { setMenuState(false); confirmDelete = true }
+                        )
                     } else {
-                        DropdownMenuItem(text = { Text("Open") }, onClick = { setMenuState(false); onOpen() })
-                        DropdownMenuItem(text = { Text("Rename") }, onClick = { setMenuState(false); rename = true })
+                        // Notebook Header inside menu
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                            Text(nb.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(relativeTime(nb.updatedAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+
+                        // Group 1: Open & Rename
+                        DropdownMenuItem(
+                            text = { Text("Open") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, null) },
+                            onClick = { setMenuState(false); onOpen() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename") },
+                            leadingIcon = { Icon(Icons.Default.Edit, null) },
+                            onClick = { setMenuState(false); rename = true }
+                        )
+
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+
+                        // Group 2: Organization & Style
                         DropdownMenuItem(
                             text = { Text(if (nb.favorite) "Remove from favorites" else "Add to favorites") },
-                            leadingIcon = { Icon(if (nb.favorite) Icons.Default.StarBorder else Icons.Default.Star, null) },
-                            onClick = { setMenuState(false); scope.launch { repo.setFavorite(nb, !nb.favorite) } })
-                        DropdownMenuItem(text = { Text("Move to folder…") }, onClick = { setMenuState(false); moveMenu = true })
-                        DropdownMenuItem(text = { Text("Cover colour…") }, onClick = { setMenuState(false); coverMenu = true })
-                        DropdownMenuItem(text = { Text("Duplicate") }, onClick = { setMenuState(false); scope.launch { repo.duplicateNotebook(nb) } })
-                        DropdownMenuItem(text = { Text("Share as PDF") }, onClick = {
-                            setMenuState(false)
-                            onProgress("Exporting PDF…")
-                            scope.launch {
-                                runCatching { Exporter.notebookToPdf(context, repo, nb) { i, n -> onProgress("Exporting “${nb.title}” — page $i of $n") } }
-                                    .onSuccess { Exporter.share(context, it, "application/pdf") }
-                                    .onFailure { Toast.makeText(context, "Export failed: ${it.message}", Toast.LENGTH_LONG).show() }
-                                onProgress(null)
+                            leadingIcon = {
+                                Icon(
+                                    if (nb.favorite) Icons.Default.Star else Icons.Default.StarBorder,
+                                    null,
+                                    tint = if (nb.favorite) Color(0xFFFFB800) else LocalContentColor.current
+                                )
+                            },
+                            onClick = { setMenuState(false); scope.launch { repo.setFavorite(nb, !nb.favorite) } }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Move to folder…") },
+                            leadingIcon = { Icon(Icons.Default.DriveFileMove, null) },
+                            onClick = { setMenuState(false); moveMenu = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Cover colour…") },
+                            leadingIcon = { Icon(Icons.Default.Palette, null) },
+                            onClick = { setMenuState(false); coverMenu = true }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Duplicate") },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, null) },
+                            onClick = { setMenuState(false); scope.launch { repo.duplicateNotebook(nb) } }
+                        )
+
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+
+                        // Group 3: Share & Security
+                        DropdownMenuItem(
+                            text = { Text("Share as PDF") },
+                            leadingIcon = { Icon(Icons.Default.PictureAsPdf, null) },
+                            onClick = {
+                                setMenuState(false)
+                                onProgress("Exporting PDF…")
+                                scope.launch {
+                                    runCatching { Exporter.notebookToPdf(context, repo, nb) { i, n -> onProgress("Exporting “${nb.title}” — page $i of $n") } }
+                                        .onSuccess { Exporter.share(context, it, "application/pdf") }
+                                        .onFailure { Toast.makeText(context, "Export failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                                    onProgress(null)
+                                }
                             }
-                        })
+                        )
                         DropdownMenuItem(
                             text = { Text(if (nb.locked) "Remove lock" else "Lock with fingerprint / PIN") },
                             leadingIcon = { Icon(if (nb.locked) Icons.Default.LockOpen else Icons.Default.Lock, null) },
@@ -1230,28 +1330,43 @@ private fun NotebookMenu(
                                 val act = activity ?: return@DropdownMenuItem
                                 Auth.authenticate(act, if (nb.locked) "Remove lock" else "Lock notebook", nb.title,
                                     onSuccess = { scope.launch { repo.setLocked(nb, !nb.locked) } })
-                            })
-                        HorizontalDivider()
-                        DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = {
-                            setMenuState(false)
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    val store = CollabStore.load(repo.notebookDir(nb.id))
-                                    if (store != null) {
-                                        runCatching { Supabase.rpc("nt_leave_board", JSONObject().put("p_code", store.code)) }
-                                        RealtimeSync.broadcastBoardRemoved(store.code)
-                                    }
-                                }
-                                repo.trash(nb)
                             }
-                        })
+                        )
+
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+
+                        // Group 4: Danger zone
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Default.DeleteOutline, null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                setMenuState(false)
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        val store = CollabStore.load(repo.notebookDir(nb.id))
+                                        if (store != null) {
+                                            runCatching { Supabase.rpc("nt_leave_board", JSONObject().put("p_code", store.code)) }
+                                            RealtimeSync.broadcastBoardRemoved(store.code)
+                                        }
+                                    }
+                                    repo.trash(nb)
+                                }
+                            }
+                        )
                     }
                 }
-                DropdownMenu(moveMenu, { moveMenu = false }) {
-                    DropdownMenuItem(text = { Text("No folder") }, onClick = { moveMenu = false; scope.launch { repo.moveToFolder(nb, null) } })
+                DropdownMenu(moveMenu, { moveMenu = false }, shape = RoundedCornerShape(16.dp)) {
+                    DropdownMenuItem(
+                        text = { Text("No folder") },
+                        leadingIcon = { Icon(Icons.Default.FolderOff, null) },
+                        onClick = { moveMenu = false; scope.launch { repo.moveToFolder(nb, null) } }
+                    )
                     folders.forEach { f ->
-                        DropdownMenuItem(text = { Text(f.name) }, leadingIcon = { Icon(Icons.Default.Folder, null, tint = Color(f.color)) },
-                            onClick = { moveMenu = false; scope.launch { repo.moveToFolder(nb, f.id) } })
+                        DropdownMenuItem(
+                            text = { Text(f.name) },
+                            leadingIcon = { Icon(Icons.Default.Folder, null, tint = Color(f.color)) },
+                            onClick = { moveMenu = false; scope.launch { repo.moveToFolder(nb, f.id) } }
+                        )
                     }
                     if (folders.isEmpty()) Text("Create a folder from the sidebar first.", style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(16.dp))
