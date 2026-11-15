@@ -2574,7 +2574,7 @@
     if (mod && e.key === "0") { e.preventDefault(); zoomFactor = 1; updateFit(); moved(); return; }
     if (mod) return;
     if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); deleteSelection(); return; }
-    if (e.key === "Escape") { stopPresent(); closeThread(); clearSelection(); closeContext(); togglePages(false); $("more").classList.add("hidden"); $("menu").classList.add("hidden"); return; }
+    if (e.key === "Escape") { stopPresent(); closeThread(); clearSelection(); closeContext(); togglePages(false); $("more").classList.add("hidden"); $("menu").classList.add("hidden"); document.body.classList.remove("menu-open"); $("menu-btn").setAttribute("data-tip", "Menu"); return; }
     if (e.key === "?") { shortcutsDialog(); return; }
     if (k === "g") { togglePages(); return; }
     if (e.key === " ") { spaceDown = true; canvas.style.cursor = "grab"; e.preventDefault(); return; }
@@ -3631,19 +3631,27 @@
   }
   $("menu-btn").onclick = e => {
     e.stopPropagation(); $("menu-btn").blur();
-    $("menu").classList.toggle("hidden");
-    document.body.classList.toggle("menu-open", !$("menu").classList.contains("hidden"));
+    const willOpen = $("menu").classList.contains("hidden");
+    $("menu").classList.toggle("hidden", !willOpen);
+    document.body.classList.toggle("menu-open", willOpen);
+    if (willOpen) {
+      $("menu-btn").removeAttribute("data-tip");
+    } else {
+      $("menu-btn").setAttribute("data-tip", "Menu");
+    }
   };
   document.addEventListener("click", e => {
     if (!e.target.closest("#menu") && !e.target.closest("#menu-btn")) {
       $("menu").classList.add("hidden");
       document.body.classList.remove("menu-open");
+      $("menu-btn").setAttribute("data-tip", "Menu");
     }
   });
   $("menu").addEventListener("click", e => {
     const a = e.target.closest("button"); if (!a) return;
     $("menu").classList.add("hidden");
     document.body.classList.remove("menu-open");
+    $("menu-btn").setAttribute("data-tip", "Menu");
     ({
       "add-page": addPage, "page-style": () => pageStyleDialog(), "delete-page": () => deletePage(), pages: () => togglePages(true),
       "dup-page": () => { const cs = currentSlot(); if (cs) duplicatePage(cs.page.key); }, scan: scanIntoBoard,

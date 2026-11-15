@@ -424,7 +424,19 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
 
     @Composable
     fun MainArea(onOpenDrawer: () -> Unit) {
-        Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .androidx.compose.ui.input.pointer.pointerInput(isPortrait) {
+                    if (isPortrait) {
+                        androidx.compose.foundation.gestures.detectHorizontalDragGestures { change, dragAmount ->
+                            if (dragAmount > 20f && change.position.x < 300f) {
+                                onOpenDrawer()
+                            }
+                        }
+                    }
+                }
+        ) {
             Surface(
                 Modifier.fillMaxSize().padding(if (isPortrait) PaddingValues(horizontal = 8.dp, vertical = 6.dp) else PaddingValues(12.dp)),
                 shape = RoundedCornerShape(if (isPortrait) 20.dp else 26.dp),
@@ -879,7 +891,7 @@ private fun SidebarContent(
                 )
             }
             Spacer(Modifier.width(12.dp))
-            Text("NoteTaker", fontFamily = com.anik.notetaker.ui.HandFont, fontSize = 24.sp, maxLines = 1, softWrap = false)
+            Text("NoteTaker", fontFamily = com.anik.notetaker.ui.HandFont, fontSize = 22.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         }
         NavItem("All notes", Icons.Default.AutoStories, filter == Filter.All, count = notebooksCount) { onSelectFilter(Filter.All) }
         NavItem("Favorites", Icons.Default.Star, filter == Filter.Favorites, count = favoritesCount) { onSelectFilter(Filter.Favorites) }

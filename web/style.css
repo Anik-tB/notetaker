@@ -393,15 +393,20 @@ body.presenting #toolbar:hover, body.presenting #pager:hover { opacity: 1; }
 .popover button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); flex: none; }
 .popover .key { margin-left: auto; color: var(--muted); font-size: 12px; padding-left: 16px; font-weight: 500; }
 #menu {
+  top: calc(max(10px, env(safe-area-inset-top)) + 54px);
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 58px);
   max-height: calc(100vh - 140px);
   overflow-y: auto;
   overscroll-behavior: contain;
   min-width: 260px;
   background: var(--surface) !important;
   background-color: var(--surface) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35), 0 4px 16px rgba(0, 0, 0, 0.15);
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
+  z-index: 1000;
 }
 #menu::-webkit-scrollbar { width: 5px; }
 #menu::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
@@ -416,6 +421,7 @@ body.presenting #toolbar:hover, body.presenting #pager:hover { opacity: 1; }
 #top [data-tip]:hover::after { bottom: auto; top: calc(100% + 8px); }
 .rail [data-tip]:hover::after { left: calc(100% + 12px); bottom: auto; top: 50%; transform: translateY(-50%); }
 body.menu-open #menu-btn::after,
+body.menu-open [data-tip="Menu"]::after,
 #top:has(~ #menu:not(.hidden)) #menu-btn::after,
 .tool:active::after, .tool:focus::after { display: none !important; }
 @media (hover: none) { [data-tip]:hover::after { display: none; } }
