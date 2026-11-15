@@ -1092,8 +1092,7 @@ class CollabSession(
 
                         // Ensure at least 1 page exists
                         if (repo.dao.pageCount(id) == 0) {
-                            repo.addPage(id, com.anik.notetaker.data.Template.BLANK, com.anik.notetaker.data.PaperColors.WHITE,
-                                com.anik.notetaker.data.PageSizes.A4.width, com.anik.notetaker.data.PageSizes.A4.height, false)
+                            repo.addPage(id, 0, null)
                         }
 
                         store.save()
