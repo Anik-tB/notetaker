@@ -21,17 +21,22 @@ import com.anik.notetaker.ink.NoteCanvasView
 import com.anik.notetaker.ink.PageItem
 import com.anik.notetaker.ink.PenKind
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.OffsetDateTime
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.hypot
 import kotlin.math.max
 
@@ -916,13 +921,22 @@ class CollabSession(
         /** Realtime messages are limited in size; bigger edits are fetched from the database instead. */
         const val MAX_BROADCAST = 200_000
 
+        private val joinMutex = Mutex()
+        private val joiningMap = ConcurrentHashMap<String, Deferred<Long>>()
+
         fun shareLink(code: String): String =
             if (CollabConfig.WEB_URL.isBlank()) code else "${CollabConfig.WEB_URL.trimEnd('/')}/#$code"
 
         fun colorFor(id: String): Int = CollabConfig.PEER_COLORS[(id.hashCode() and 0x7fffffff) % CollabConfig.PEER_COLORS.size]
 
-        /** Creates the shared board for a notebook and returns its store (uploading happens on start). */
+        /** Creates or retrieves the shared board for a notebook and returns its store (uploading happens on start). */
         suspend fun share(repo: Repository, notebookId: Long, title: String): CollabStore {
+            val existing = CollabStore.load(repo.notebookDir(notebookId))
+            if (existing != null) {
+                runCatching { Supabase.rpc("nt_rename_board", JSONObject().put("p_code", existing.code).put("p_title", title)) }
+                RealtimeSync.broadcastBoardAdded(existing.code, title)
+                return existing
+            }
             val code = CollabStore.newCode()
             Supabase.rpc("nt_create_board", JSONObject().put("p_code", code).put("p_title", title))
             RealtimeSync.broadcastBoardAdded(code, title)
@@ -931,24 +945,168 @@ class CollabSession(
 
         /** The local notebook already linked to [code], if any (not in the trash). */
         suspend fun localNotebook(repo: Repository, code: String): Long? = withContext(Dispatchers.IO) {
+            val norm = code.trim().lowercase()
             repo.root.listFiles()?.firstNotNullOfOrNull { dir ->
                 val id = dir.name.toLongOrNull() ?: return@firstNotNullOfOrNull null
-                if (CollabStore.load(dir)?.code != code) return@firstNotNullOfOrNull null
+                val storeCode = CollabStore.load(dir)?.code?.trim()?.lowercase() ?: return@firstNotNullOfOrNull null
+                if (storeCode != norm) return@firstNotNullOfOrNull null
                 repo.dao.notebook(id)?.takeIf { !it.trashed }?.id
             }
         }
 
-        /** Joins a board: new local notebook that fills itself on first sync. Returns its id. */
-        suspend fun join(repo: Repository, code: String): Long {
-            val raw = runCatching { Supabase.rpc("nt_join", JSONObject().put("p_code", code)) }
-                .getOrElse { Supabase.rpc("nt_board", JSONObject().put("p_code", code)) }
-            require(raw != "null") { "No shared notebook with that code" }
-            val title = JSONObject(raw).optString("title", "Shared notebook")
-            val id = repo.createNotebook(title, null, com.anik.notetaker.data.CoverColors.all[1],
-                com.anik.notetaker.data.Template.BLANK, com.anik.notetaker.data.PaperColors.WHITE,
-                com.anik.notetaker.data.PageSizes.all.first { !it.infinite }, pages = 0)
-            CollabStore.create(repo.notebookDir(id), code).apply { uploaded = true; save() }
-            return id
+        /** Deduplicates notebooks that share the same collaboration code or redundant empty duplicates. */
+        suspend fun deduplicateNotebooks(repo: Repository) = withContext(Dispatchers.IO) {
+            runCatching {
+                val allNotebooks = repo.dao.notebooks().firstOrNull() ?: return@runCatching
+                val nonTrashed = allNotebooks.filter { !it.trashed }
+
+                // 1. Group by collab code
+                val codeMap = HashMap<String, MutableList<com.anik.notetaker.data.Notebook>>()
+                for (nb in nonTrashed) {
+                    val code = CollabStore.load(repo.notebookDir(nb.id))?.code?.trim()?.lowercase()
+                    if (!code.isNullOrBlank()) {
+                        codeMap.getOrPut(code) { mutableListOf() }.add(nb)
+                    }
+                }
+
+                for ((c, list) in codeMap) {
+                    if (list.size > 1) {
+                        // Pick the best one: highest page count, then newest updatedAt
+                        val sorted = list.sortedWith(
+                            compareByDescending<com.anik.notetaker.data.Notebook> { repo.dao.pageCount(it.id) }
+                                .thenByDescending { it.updatedAt }
+                        )
+                        val keep = sorted.first()
+                        val duplicates = sorted.drop(1)
+                        Log.i("NoteTaker", "Deduplicating code $c: keeping ${keep.id} (${keep.title}), deleting ${duplicates.map { it.id }}")
+                        for (dup in duplicates) {
+                            repo.deleteForever(dup)
+                        }
+                    }
+                }
+
+                // 2. Look for redundant empty duplicates with the exact same title where one has content and one has 0 pages
+                val titleMap = HashMap<String, MutableList<com.anik.notetaker.data.Notebook>>()
+                val remaining = repo.dao.notebooks().firstOrNull()?.filter { !it.trashed } ?: emptyList()
+                for (nb in remaining) {
+                    val t = nb.title.trim().lowercase()
+                    if (t.isNotBlank()) titleMap.getOrPut(t) { mutableListOf() }.add(nb)
+                }
+
+                for ((_, list) in titleMap) {
+                    if (list.size > 1) {
+                        val withPages = list.filter { repo.dao.pageCount(it.id) > 0 }
+                        val empty = list.filter { repo.dao.pageCount(it.id) == 0 }
+                        if (withPages.isNotEmpty() && empty.isNotEmpty()) {
+                            for (e in empty) {
+                                Log.i("NoteTaker", "Removing empty duplicate notebook ${e.id} (${e.title})")
+                                repo.deleteForever(e)
+                            }
+                        }
+                    }
+                }
+            }.onFailure { Log.e("NoteTaker", "Error during deduplication", it) }
+        }
+
+        /** Joins a board: links existing local notebook or creates a new one idempotently. Returns its id. */
+        suspend fun join(repo: Repository, code: String): Long = coroutineScope {
+            val normCode = code.trim().lowercase()
+            // If already local, return immediately
+            val existing = localNotebook(repo, normCode)
+            if (existing != null) return@coroutineScope existing
+
+            // De-duplicate concurrent joins for the same code
+            var deferred = joiningMap[normCode]
+            if (deferred == null) {
+                val newDeferred = async(Dispatchers.IO) {
+                    joinMutex.withLock {
+                        // Double-check under lock
+                        val lockedLocal = localNotebook(repo, normCode)
+                        if (lockedLocal != null) return@withLock lockedLocal
+
+                        val raw = runCatching { Supabase.rpc("nt_join", JSONObject().put("p_code", normCode)) }
+                            .getOrElse { Supabase.rpc("nt_board", JSONObject().put("p_code", normCode)) }
+                        require(raw != "null") { "No shared notebook with that code" }
+                        val bObj = JSONObject(raw)
+                        val title = bObj.optString("title", "Shared notebook").trim()
+
+                        // Check if an unlinked local notebook with the same title already exists
+                        val allLocal = repo.dao.notebooks().firstOrNull() ?: emptyList()
+                        val matchingLocal = allLocal.firstOrNull { nb ->
+                            !nb.trashed && nb.title.trim().equals(title, ignoreCase = true) &&
+                                CollabStore.load(repo.notebookDir(nb.id)) == null
+                        }
+
+                        val id = if (matchingLocal != null) {
+                            Log.i("NoteTaker", "Linking existing local notebook ${matchingLocal.id} ($title) to code $normCode instead of creating duplicate")
+                            matchingLocal.id
+                        } else {
+                            repo.createNotebook(
+                                title = title.ifBlank { "Shared notebook" },
+                                folderId = null,
+                                cover = com.anik.notetaker.data.CoverColors.all[1],
+                                template = com.anik.notetaker.data.Template.BLANK,
+                                paper = com.anik.notetaker.data.PaperColors.WHITE,
+                                size = com.anik.notetaker.data.PageSizes.all.first { !it.infinite },
+                                pages = 0
+                            )
+                        }
+
+                        val store = CollabStore.load(repo.notebookDir(id)) ?: CollabStore.create(repo.notebookDir(id), normCode)
+                        store.uploaded = true
+
+                        // Fetch pages from Supabase state so pages are populated immediately
+                        runCatching {
+                            val rawState = Supabase.rpc("nt_state", JSONObject().put("p_code", normCode))
+                            if (rawState != "null") {
+                                val state = JSONObject(rawState)
+                                val pagesArr = state.optJSONArray("pages")
+                                if (pagesArr != null && pagesArr.length() > 0) {
+                                    val existingPageCount = repo.dao.pageCount(id)
+                                    if (existingPageCount == 0) {
+                                        for (i in 0 until pagesArr.length()) {
+                                            val r = pagesArr.getJSONObject(i)
+                                            if (r.optBoolean("del")) continue
+                                            val key = r.getString("key")
+                                            val tpl = r.optString("tpl", "BLANK")
+                                            val paper = r.optInt("paper", 0)
+                                            val w = r.optDouble("w", 1240.0).toFloat()
+                                            val h = r.optDouble("h", 1754.0).toFloat()
+                                            val inf = r.optBoolean("inf", false)
+                                            val pageId = repo.dao.insertPage(
+                                                Page(
+                                                    notebookId = id, position = i, template = tpl, paperColor = paper,
+                                                    width = w, height = h, infinite = inf
+                                                )
+                                            )
+                                            store.pageKeys[pageId] = key
+                                            store.pageRows[key] = r.toString()
+                                        }
+                                    }
+                                }
+                                store.since = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
+                            }
+                        }
+
+                        // Ensure at least 1 page exists
+                        if (repo.dao.pageCount(id) == 0) {
+                            repo.addPage(id, com.anik.notetaker.data.Template.BLANK, com.anik.notetaker.data.PaperColors.WHITE,
+                                com.anik.notetaker.data.PageSizes.A4.width, com.anik.notetaker.data.PageSizes.A4.height, false)
+                        }
+
+                        store.save()
+                        id
+                    }
+                }
+                joiningMap[normCode] = newDeferred
+                deferred = newDeferred
+            }
+
+            try {
+                deferred.await()
+            } finally {
+                joiningMap.remove(normCode)
+            }
         }
     }
 }

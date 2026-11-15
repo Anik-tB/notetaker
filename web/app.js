@@ -527,11 +527,21 @@
       <div class="row end"><button class="link" data-a="close">Close</button></div>`, async (a, close) => {
       if (a === "open") { close(); openBoard(b.code); }
       if (a === "copy") { await copyText(linkFor(b.code)); toast("Invite link copied"); close(); }
-      if (a === "rename") { close(); const t = await prompt2("Rename notebook", b.title); if (t) { await rpc("nt_rename_board", { p_code: b.code, p_title: t }); loadLibrary(); } }
+      if (a === "rename") {
+        close();
+        const t = await prompt2("Rename notebook", b.title);
+        if (t && t !== b.title) {
+          await rpc("nt_rename_board", { p_code: b.code, p_title: t });
+          b.title = t;
+          broadcastUserLive("board_renamed", { code: b.code, title: t });
+          loadLibrary();
+        }
+      }
       if (a === "leave") {
         close();
         if (auth.user) await rpc("nt_leave_board", { p_code: b.code });
         store.set("nt.recent", store.get("nt.recent", []).filter(r => r.code !== b.code));
+        broadcastUserLive("board_removed", { code: b.code });
         loadLibrary();
       }
       if (a === "close") close();
@@ -3619,11 +3629,21 @@
     modal(`<h3>Keyboard shortcuts</h3><div class="shortcuts">${rows.map(([a, k]) => `<span>${esc(a)}</span><span>${k.split(" / ").map(x => `<kbd>${esc(x)}</kbd>`).join(" ")}</span>`).join("")}</div>
       <div class="row end"><button class="primary" data-a="close">Got it</button></div>`, (a, c) => { if (a === "close") c(); });
   }
-  $("menu-btn").onclick = e => { e.stopPropagation(); $("menu-btn").blur(); $("menu").classList.toggle("hidden"); };
-  document.addEventListener("click", e => { if (!e.target.closest("#menu") && !e.target.closest("#menu-btn")) $("menu").classList.add("hidden"); });
+  $("menu-btn").onclick = e => {
+    e.stopPropagation(); $("menu-btn").blur();
+    $("menu").classList.toggle("hidden");
+    document.body.classList.toggle("menu-open", !$("menu").classList.contains("hidden"));
+  };
+  document.addEventListener("click", e => {
+    if (!e.target.closest("#menu") && !e.target.closest("#menu-btn")) {
+      $("menu").classList.add("hidden");
+      document.body.classList.remove("menu-open");
+    }
+  });
   $("menu").addEventListener("click", e => {
     const a = e.target.closest("button"); if (!a) return;
     $("menu").classList.add("hidden");
+    document.body.classList.remove("menu-open");
     ({
       "add-page": addPage, "page-style": () => pageStyleDialog(), "delete-page": () => deletePage(), pages: () => togglePages(true),
       "dup-page": () => { const cs = currentSlot(); if (cs) duplicatePage(cs.page.key); }, scan: scanIntoBoard,
@@ -3672,7 +3692,6 @@
     const b = await rpc("nt_join", { p_code: c });
     if (!b) throw new Error("No shared notebook with that code.");
     code = c;
-    broadcastUserLive("board_added", { code: c, title: b.title || "Shared notebook" });
     document.body.classList.add("editing");
     $("home").classList.add("hidden"); $("editor").classList.remove("hidden");
     desk = deskColor(); loadFonts();

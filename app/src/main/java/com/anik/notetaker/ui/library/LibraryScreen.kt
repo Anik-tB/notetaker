@@ -150,6 +150,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anik.notetaker.collab.Account
 import com.anik.notetaker.collab.CollabSession
 import com.anik.notetaker.collab.CollabStore
+import com.anik.notetaker.collab.RealtimeSync
 import com.anik.notetaker.collab.Supabase
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -257,6 +258,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         }
         isSyncingCloud = true
         withContext(Dispatchers.IO) {
+            CollabSession.deduplicateNotebooks(repo)
             runCatching {
                 val raw = Supabase.rpc("nt_my_boards", JSONObject())
                 val a = JSONArray(raw)
@@ -298,6 +300,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     // Auto-sync cloud boards periodically when signed in
     LaunchedEffect(user) {
         if (user == null) return@LaunchedEffect
+        withContext(Dispatchers.IO) { CollabSession.deduplicateNotebooks(repo) }
         while (isActive) {
             syncCloudBoards()
             delay(30_000L)
@@ -1215,7 +1218,19 @@ private fun NotebookMenu(
                                     onSuccess = { scope.launch { repo.setLocked(nb, !nb.locked) } })
                             })
                         HorizontalDivider()
-                        DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { setMenuState(false); scope.launch { repo.trash(nb) } })
+                        DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = {
+                            setMenuState(false)
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    val store = CollabStore.load(repo.notebookDir(nb.id))
+                                    if (store != null) {
+                                        runCatching { Supabase.rpc("nt_leave_board", JSONObject().put("p_code", store.code)) }
+                                        RealtimeSync.broadcastBoardRemoved(store.code)
+                                    }
+                                }
+                                repo.trash(nb)
+                            }
+                        })
                     }
                 }
                 DropdownMenu(moveMenu, { moveMenu = false }) {
@@ -1235,10 +1250,32 @@ private fun NotebookMenu(
             }
     if (rename) TextPromptDialog("Rename notebook", nb.title, label = "Title", onDismiss = { rename = false }) {
         rename = false
-        scope.launch { repo.renameNotebook(nb, it) }
+        scope.launch {
+            repo.renameNotebook(nb, it)
+            withContext(Dispatchers.IO) {
+                val store = CollabStore.load(repo.notebookDir(nb.id))
+                if (store != null) {
+                    runCatching {
+                        Supabase.rpc("nt_rename_board", JSONObject().put("p_code", store.code).put("p_title", it))
+                        RealtimeSync.broadcastBoardRenamed(store.code, it)
+                    }
+                }
+            }
+        }
     }
     if (confirmDelete) ConfirmDialog("Delete forever?", "“${nb.title}” and all its pages will be permanently deleted.",
-        onDismiss = { confirmDelete = false }) { scope.launch { repo.deleteForever(nb) } }
+        onDismiss = { confirmDelete = false }) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val store = CollabStore.load(repo.notebookDir(nb.id))
+                if (store != null) {
+                    runCatching { Supabase.rpc("nt_leave_board", JSONObject().put("p_code", store.code)) }
+                    RealtimeSync.broadcastBoardRemoved(store.code)
+                }
+            }
+            repo.deleteForever(nb)
+        }
+    }
 }
 
 @Composable

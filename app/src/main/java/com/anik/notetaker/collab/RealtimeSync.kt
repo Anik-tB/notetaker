@@ -102,6 +102,18 @@ object RealtimeSync {
                         }
                     }
                 }
+                "board_removed" -> {
+                    val code = payload.optString("code")
+                    if (code.isNotBlank()) {
+                        val localId = CollabSession.localNotebook(repo, code)
+                        if (localId != null) {
+                            val nb = repo.dao.notebook(localId)
+                            if (nb != null && !nb.trashed) {
+                                repo.trash(nb)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -118,6 +130,17 @@ object RealtimeSync {
     fun broadcastBoardRenamed(code: String, title: String) {
         scope.launch {
             val payload = JSONObject().put("code", code).put("title", title)
+            channel?.send("board_renamed", payload)
+        }
+    }
+
+    /** Broadcasts to Web over WebSocket that a notebook was removed. */
+    fun broadcastBoardRemoved(code: String) {
+        scope.launch {
+            val payload = JSONObject().put("code", code)
+            channel?.send("board_removed", payload)
+        }
+    }
             channel?.send("board_renamed", payload)
         }
     }

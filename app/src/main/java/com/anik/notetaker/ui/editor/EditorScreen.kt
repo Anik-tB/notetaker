@@ -88,6 +88,9 @@ import com.anik.notetaker.ink.PenButtonAction
 import com.anik.notetaker.ai.StudyAssistant
 import com.anik.notetaker.collab.CollabSession
 import com.anik.notetaker.collab.CollabStore
+import com.anik.notetaker.collab.RealtimeSync
+import com.anik.notetaker.collab.Supabase
+import org.json.JSONObject
 import com.anik.notetaker.data.Exporter
 import com.anik.notetaker.data.Page
 import com.anik.notetaker.data.Template
@@ -734,7 +737,14 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             collab?.close()
             collab = null
             showCollab = false
-            scope.launch(Dispatchers.IO) { CollabStore.remove(repo.notebookDir(notebookId)) }
+            scope.launch(Dispatchers.IO) {
+                val store = CollabStore.load(repo.notebookDir(notebookId))
+                if (store != null) {
+                    runCatching { Supabase.rpc("nt_leave_board", JSONObject().put("p_code", store.code)) }
+                    RealtimeSync.broadcastBoardRemoved(store.code)
+                    CollabStore.remove(repo.notebookDir(notebookId))
+                }
+            }
             toast("Stopped sharing on this device. Others keep their copy.")
         },
         onDismiss = { showCollab = false },
@@ -743,7 +753,18 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     if (renaming) notebook?.let { nb ->
         TextPromptDialog("Rename notebook", nb.title, label = "Title", onDismiss = { renaming = false }) {
             renaming = false
-            scope.launch { repo.renameNotebook(nb, it) }
+            scope.launch {
+                repo.renameNotebook(nb, it)
+                withContext(Dispatchers.IO) {
+                    val store = CollabStore.load(repo.notebookDir(nb.id))
+                    if (store != null) {
+                        runCatching {
+                            Supabase.rpc("nt_rename_board", JSONObject().put("p_code", store.code).put("p_title", it))
+                            RealtimeSync.broadcastBoardRenamed(store.code, it)
+                        }
+                    }
+                }
+            }
         }
     }
     if (goToPage) {
