@@ -3571,7 +3571,7 @@
     modal(`<h3>Keyboard shortcuts</h3><div class="shortcuts">${rows.map(([a, k]) => `<span>${esc(a)}</span><span>${k.split(" / ").map(x => `<kbd>${esc(x)}</kbd>`).join(" ")}</span>`).join("")}</div>
       <div class="row end"><button class="primary" data-a="close">Got it</button></div>`, (a, c) => { if (a === "close") c(); });
   }
-  $("menu-btn").onclick = e => { e.stopPropagation(); $("menu").classList.toggle("hidden"); };
+  $("menu-btn").onclick = e => { e.stopPropagation(); $("menu-btn").blur(); $("menu").classList.toggle("hidden"); };
   document.addEventListener("click", e => { if (!e.target.closest("#menu") && !e.target.closest("#menu-btn")) $("menu").classList.add("hidden"); });
   $("menu").addEventListener("click", e => {
     const a = e.target.closest("button"); if (!a) return;
