@@ -272,7 +272,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                     } else {
                         val nb = repo.dao.notebook(localId)
                         if (nb != null && title.isNotBlank() && title != "Untitled" && nb.title != title) {
-                            repo.renameNotebook(localId, title)
+                            repo.renameNotebook(nb, title)
                         }
                     }
                 }
