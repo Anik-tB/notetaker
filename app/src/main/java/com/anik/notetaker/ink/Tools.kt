@@ -2,6 +2,15 @@ package com.anik.notetaker.ink
 
 enum class Tool { PEN, HIGHLIGHTER, ERASER, LASSO, SHAPE, TEXT, LASER, HAND }
 
+enum class ShapeKind(val label: String) {
+    RECT("Rectangle"),
+    DIAMOND("Diamond"),
+    ELLIPSE("Ellipse"),
+    ARROW("Arrow"),
+    LINE("Line"),
+    AUTO("Smart Shape")
+}
+
 enum class EraserMode(val label: String) { STROKE("Whole stroke"), PARTIAL("Precise (pixel)") }
 
 /** What the Focus Pen's side button does while held. */
@@ -11,6 +20,8 @@ enum class PenButtonAction(val label: String) {
 
 data class ToolState(
     val tool: Tool = Tool.PEN,
+    val shapeKind: ShapeKind = ShapeKind.RECT,
+    val toolLock: Boolean = false,
     val penKind: PenKind = PenKind.FOUNTAIN,
     val penColor: Int = 0xFF111111.toInt(),
     val penSize: Float = 5f,

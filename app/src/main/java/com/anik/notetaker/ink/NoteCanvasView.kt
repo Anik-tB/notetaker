@@ -62,6 +62,16 @@ import kotlin.math.min
 @SuppressLint("ViewConstructor")
 class NoteCanvasView(context: Context) : FrameLayout(context) {
 
+    data class ViewportInfo(
+        val pageId: Long,
+        val pageWidth: Float,
+        val pageHeight: Float,
+        val viewLeft: Float,
+        val viewTop: Float,
+        val viewRight: Float,
+        val viewBottom: Float,
+    )
+
     interface Listener {
         fun onCurrentPage(index: Int) {}
         fun onSelection(info: SelectionInfo?) {}
@@ -78,6 +88,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         fun onStickyEdit(pageId: Long, item: StickyItem) {}
         /** The user scrolled/zoomed by hand (ends "follow collaborator"). */
         fun onUserNavigate() {}
+        /** Current camera viewport relative to active page (for live minimap). */
+        fun onViewport(info: ViewportInfo) {}
+        /** A shape stroke finished. */
+        fun onShapeFinished() {}
     }
 
     /** Receives the local pen in real time, for live collaboration (wet ink + cursor). */
@@ -391,6 +405,25 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     val currentPageIndex: Int get() = currentSlot()?.let { s -> slots.indexOf(s) } ?: 0
     val currentPage: Page? get() = currentSlot()?.page
 
+    fun getViewportInfo(): ViewportInfo? {
+        val slot = currentSlot() ?: return null
+        val page = slot.page
+        val vl = (camX / zoom - slot.left).coerceIn(0f, page.width)
+        val vt = (camY / zoom - slot.top).coerceIn(0f, page.height)
+        val vr = ((camX + width) / zoom - slot.left).coerceIn(0f, page.width)
+        val vb = ((camY + height) / zoom - slot.top).coerceIn(0f, page.height)
+        return ViewportInfo(page.id, page.width, page.height, vl, vt, vr, vb)
+    }
+
+    fun scrollToPagePoint(pageId: Long, pageX: Float, pageY: Float) {
+        val slot = slotById(pageId) ?: return
+        camX = (slot.left + pageX) * zoom - width / 2f
+        camY = (slot.top + pageY) * zoom - height / 2f
+        clamp()
+        surface.invalidate()
+        reportPage()
+    }
+
     /** Zoom % is only reported when a gesture ends, so the toolbar doesn't recompose every frame. */
     private fun reportPage(includeZoom: Boolean = false) {
         val idx = currentPageIndex
@@ -398,6 +431,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             lastReportedPage = idx
             listener?.onCurrentPage(idx)
         }
+        getViewportInfo()?.let { listener?.onViewport(it) }
         if (!includeZoom) return
         val z = (zoom / fitZoom * 100).toInt()
         if (z != lastReportedZoom) {
@@ -1403,6 +1437,74 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         strokeId = null
     }
 
+    private fun generateShape(kind: ShapeKind, pts: List<PointF>): List<List<PointF>>? {
+        if (pts.size < 2) return null
+        val a = pts.first()
+        val b = pts.last()
+        val minX = minOf(a.x, b.x)
+        val maxX = maxOf(a.x, b.x)
+        val minY = minOf(a.y, b.y)
+        val maxY = maxOf(a.y, b.y)
+        val w = maxX - minX
+        val h = maxY - minY
+        if (w < 4f && h < 4f) return null
+
+        return when (kind) {
+            ShapeKind.RECT -> {
+                listOf(listOf(
+                    PointF(minX, minY),
+                    PointF(maxX, minY),
+                    PointF(maxX, maxY),
+                    PointF(minX, maxY),
+                    PointF(minX, minY)
+                ))
+            }
+            ShapeKind.DIAMOND -> {
+                val cx = (minX + maxX) / 2f
+                val cy = (minY + maxY) / 2f
+                listOf(listOf(
+                    PointF(cx, minY),
+                    PointF(maxX, cy),
+                    PointF(cx, maxY),
+                    PointF(minX, cy),
+                    PointF(cx, minY)
+                ))
+            }
+            ShapeKind.ELLIPSE -> {
+                val cx = (minX + maxX) / 2f
+                val cy = (minY + maxY) / 2f
+                val rx = w / 2f
+                val ry = h / 2f
+                val out = ArrayList<PointF>(73)
+                for (i in 0..72) {
+                    val t = i / 72.0 * Math.PI * 2.0
+                    out += PointF(cx + (rx * kotlin.math.cos(t)).toFloat(), cy + (ry * kotlin.math.sin(t)).toFloat())
+                }
+                listOf(out)
+            }
+            ShapeKind.LINE -> {
+                listOf(listOf(PointF(a.x, a.y), PointF(b.x, b.y)))
+            }
+            ShapeKind.ARROW -> {
+                val shaft = listOf(PointF(a.x, a.y), PointF(b.x, b.y))
+                val ang = kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble()).toFloat()
+                val len = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+                val headLen = minOf(len * 0.25f, 50f).coerceAtLeast(14f)
+                val headLeft = PointF(
+                    b.x - headLen * kotlin.math.cos(ang - 0.45f),
+                    b.y - headLen * kotlin.math.sin(ang - 0.45f)
+                )
+                val headRight = PointF(
+                    b.x - headLen * kotlin.math.cos(ang + 0.45f),
+                    b.y - headLen * kotlin.math.sin(ang + 0.45f)
+                )
+                val head = listOf(headLeft, PointF(b.x, b.y), headRight)
+                listOf(shaft, head)
+            }
+            ShapeKind.AUTO -> ShapeRecognizer.recognize(pts)
+        }
+    }
+
     private fun onStrokesDone(strokes: Map<InProgressStrokeId, Stroke>) {
         val byPage = LinkedHashMap<Long, MutableList<PageItem>>()
         for ((id, stroke) in strokes) {
@@ -1413,9 +1515,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 val pts = ArrayList<PointF>(stroke.inputs.size)
                 val input = StrokeInput()
                 for (i in 0 until stroke.inputs.size) { stroke.inputs.populate(i, input); pts += PointF(input.x, input.y) }
-                val shapes = ShapeRecognizer.recognize(pts)
+                val shapes = generateShape(tools.shapeKind, pts)
                 if (shapes != null) {
                     shapes.forEach { list += InkItem.create(meta.kind, meta.color, meta.size, ShapeRecognizer.toInputs(it)) }
+                    listener?.onShapeFinished()
                     continue
                 }
             }

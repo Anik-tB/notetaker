@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -68,7 +71,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -85,6 +87,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -94,7 +97,14 @@ import com.anik.notetaker.PenPreset
 import com.anik.notetaker.ink.DEFAULT_PALETTE
 import com.anik.notetaker.ink.EraserMode
 import com.anik.notetaker.ink.HIGHLIGHTER_PALETTE
+import com.anik.notetaker.ink.ImageItem
+import com.anik.notetaker.ink.InkItem
+import com.anik.notetaker.ink.NoteCanvasView
+import com.anik.notetaker.ink.PageItem
 import com.anik.notetaker.ink.PenKind
+import com.anik.notetaker.ink.ShapeKind
+import com.anik.notetaker.ink.StickyItem
+import com.anik.notetaker.ink.TextItem
 import com.anik.notetaker.ink.Tool
 import com.anik.notetaker.ink.ToolState
 import com.anik.notetaker.ui.ColorDot
@@ -198,6 +208,15 @@ fun EditorTopBar(
                     horizontalArrangement = Arrangement.spacedBy(if (isPortrait) 1.dp else 2.dp)
                 ) {
                     ExcalToolButton(
+                        icon = LockIcon,
+                        label = "Lock tool",
+                        active = tools.toolLock,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(toolLock = !tools.toolLock)) }
+                    )
+                    VerticalDivider(Modifier.height(18.dp).padding(horizontal = 1.dp))
+                    ExcalToolButton(
                         icon = HandIcon,
                         label = "Pan",
                         active = tools.tool == Tool.HAND,
@@ -213,13 +232,46 @@ fun EditorTopBar(
                         iconSize = toolIconSize,
                         onClick = { onTools(tools.copy(tool = Tool.LASSO)) }
                     )
+                    // All shape types: Rectangle, Diamond, Ellipse, Arrow, Line
                     ExcalToolButton(
                         icon = RectIcon,
                         label = "Rectangle",
-                        active = tools.tool == Tool.SHAPE,
+                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.RECT,
                         size = toolBtnSize,
                         iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.SHAPE)) }
+                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.RECT)) }
+                    )
+                    ExcalToolButton(
+                        icon = DiamondIcon,
+                        label = "Diamond",
+                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.DIAMOND,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.DIAMOND)) }
+                    )
+                    ExcalToolButton(
+                        icon = EllipseIcon,
+                        label = "Ellipse",
+                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.ELLIPSE,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.ELLIPSE)) }
+                    )
+                    ExcalToolButton(
+                        icon = ArrowIcon,
+                        label = "Arrow",
+                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.ARROW,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.ARROW)) }
+                    )
+                    ExcalToolButton(
+                        icon = LineIcon,
+                        label = "Line",
+                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.LINE,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.LINE)) }
                     )
                     ExcalToolButton(
                         icon = Icons.Default.Edit,
@@ -885,10 +937,11 @@ fun ExcalidrawPropertiesPanel(
 @Composable
 fun BottomHistoryZoomDock(
     zoomPercent: Int,
+    minimapOpen: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     onZoomClick: () -> Unit,
-    onPagesClick: () -> Unit,
+    onToggleMinimap: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     modifier: Modifier = Modifier
@@ -919,8 +972,19 @@ fun BottomHistoryZoomDock(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            IconButton(onClick = onPagesClick, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.GridView, "Pages", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(
+                onClick = onToggleMinimap,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (minimapOpen) Color(0xFFECECFC) else Color.Transparent)
+            ) {
+                Icon(
+                    MinimapIcon,
+                    "Toggle minimap",
+                    modifier = Modifier.size(18.dp),
+                    tint = if (minimapOpen) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
             IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(34.dp)) {
@@ -928,6 +992,136 @@ fun BottomHistoryZoomDock(
             }
             IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(34.dp)) {
                 Icon(Icons.AutoMirrored.Filled.Redo, "Redo", modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+/** Floating Excalidraw-style Canvas Minimap preview card */
+@Composable
+fun CanvasMinimap(
+    viewport: NoteCanvasView.ViewportInfo?,
+    items: List<PageItem>,
+    pageLabel: String,
+    onNavigate: (Float, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.width(184.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        shadowElevation = 6.dp
+    ) {
+        Column(Modifier.padding(6.dp)) {
+            val mapW = 172.dp
+            val mapH = 108.dp
+            Box(
+                Modifier
+                    .size(mapW, mapH)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                    .pointerInput(viewport) {
+                        detectDragGestures(
+                            onDragStart = { offset ->
+                                val vp = viewport ?: return@detectDragGestures
+                                val fracX = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                val fracY = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                onNavigate(fracX * vp.pageWidth, fracY * vp.pageHeight)
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                val vp = viewport ?: return@detectDragGestures
+                                val fracX = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                val fracY = (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                onNavigate(fracX * vp.pageWidth, fracY * vp.pageHeight)
+                            }
+                        )
+                    }
+            ) {
+                androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                    val vp = viewport ?: return@Canvas
+                    val scaleX = size.width / vp.pageWidth
+                    val scaleY = size.height / vp.pageHeight
+
+                    // Render mini items
+                    for (item in items) {
+                        val b = item.bounds
+                        val x = b.left * scaleX
+                        val y = b.top * scaleY
+                        val w = (b.width() * scaleX).coerceAtLeast(1.5f)
+                        val h = (b.height() * scaleY).coerceAtLeast(1.5f)
+                        when (item) {
+                            is InkItem -> {
+                                drawRoundRect(
+                                    color = Color(item.color).copy(alpha = 0.75f),
+                                    topLeft = androidx.compose.ui.geometry.Offset(x, y),
+                                    size = androidx.compose.ui.geometry.Size(w, h),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
+                                )
+                            }
+                            is StickyItem -> {
+                                drawRoundRect(
+                                    color = Color(item.color),
+                                    topLeft = androidx.compose.ui.geometry.Offset(x, y),
+                                    size = androidx.compose.ui.geometry.Size(w, h),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
+                                )
+                            }
+                            is TextItem -> {
+                                drawRoundRect(
+                                    color = Color(item.color).copy(alpha = 0.5f),
+                                    topLeft = androidx.compose.ui.geometry.Offset(x, y),
+                                    size = androidx.compose.ui.geometry.Size(w, h),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(1f, 1f)
+                                )
+                            }
+                            is ImageItem -> {
+                                drawRoundRect(
+                                    color = Color.LightGray.copy(alpha = 0.8f),
+                                    topLeft = androidx.compose.ui.geometry.Offset(x, y),
+                                    size = androidx.compose.ui.geometry.Size(w, h),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
+                                )
+                            }
+                        }
+                    }
+
+                    // Render active viewport rectangle
+                    val vpLeft = (vp.viewLeft * scaleX).coerceIn(0f, size.width)
+                    val vpTop = (vp.viewTop * scaleY).coerceIn(0f, size.height)
+                    val vpW = ((vp.viewRight - vp.viewLeft) * scaleX).coerceIn(4f, size.width - vpLeft)
+                    val vpH = ((vp.viewBottom - vp.viewTop) * scaleY).coerceIn(4f, size.height - vpTop)
+
+                    drawRoundRect(
+                        color = Color(0x336965DB),
+                        topLeft = androidx.compose.ui.geometry.Offset(vpLeft, vpTop),
+                        size = androidx.compose.ui.geometry.Size(vpW, vpH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f)
+                    )
+                    drawRoundRect(
+                        color = Color(0xFF6965DB),
+                        topLeft = androidx.compose.ui.geometry.Offset(vpLeft, vpTop),
+                        size = androidx.compose.ui.geometry.Size(vpW, vpH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(3f, 3f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
+                    )
+                }
+            }
+            if (pageLabel.isNotBlank()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, start = 2.dp, end = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        pageLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -973,6 +1167,41 @@ val RectIcon: ImageVector by lazy {
 val DiamondIcon: ImageVector by lazy {
     ImageVector.Builder("Diamond", 24.dp, 24.dp, 24f, 24f).addPath(
         pathData = PathParser().parsePathString("M12,2L22,12L12,22L2,12Z M12,4.83L4.83,12L12,19.17L19.17,12Z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val EllipseIcon: ImageVector by lazy {
+    ImageVector.Builder("Ellipse", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M12,2A10,10 0 1,0 12,22A10,10 0 1,0 12,2Z M12,4.2A7.8,7.8 0 1,1 12,19.8A7.8,7.8 0 1,1 12,4.2Z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val ArrowIcon: ImageVector by lazy {
+    ImageVector.Builder("Arrow", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M5,13h10.17l-4.58,4.59L12,19l7,-7l-7,-7l-1.41,1.41L15.17,11H5V13z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val LineIcon: ImageVector by lazy {
+    ImageVector.Builder("Line", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M4.22,19.78l15.56,-15.56l1.41,1.41L5.64,21.2z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val LockIcon: ImageVector by lazy {
+    ImageVector.Builder("Lock", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M18,8h-1V6c0,-2.76 -2.24,-5 -5,-5S7,3.24 7,6v2H6c-1.1,0 -2,0.9 -2,2v10c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V10c0,-1.1 -0.9,-2 -2,-2zM9,6c0,-1.66 1.34,-3 3,-3s3,1.34 3,3v2H9V6z M18,20H6V10h12V20z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val MinimapIcon: ImageVector by lazy {
+    ImageVector.Builder("Minimap", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M3,4h18c1.1,0 2,0.9 2,2v12c0,1.1 -0.9,2 -2,2H3c-1.1,0 -2,-0.9 -2,-2V6c0,-1.1 0.9,-2 2,-2z M3,6v12h18V6H3z M5,8h6v7H5V8z").toNodes(),
         fill = SolidColor(Color.Black),
     ).build()
 }

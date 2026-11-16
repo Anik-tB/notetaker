@@ -172,6 +172,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var showCollab by remember { mutableStateOf(false) }
     var collabStarting by remember { mutableStateOf(false) }
     var stickyEdit by remember { mutableStateOf<Pair<Long, com.anik.notetaker.ink.StickyItem>?>(null) }
+    var showMinimap by remember { mutableStateOf(false) }
+    var viewportInfo by remember { mutableStateOf<NoteCanvasView.ViewportInfo?>(null) }
 
     fun startCollab(store: CollabStore) {
         collab?.close()
@@ -228,6 +230,12 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             override fun onRedoGesture() { session.redo() }
             override fun onStickyEdit(pageId: Long, item: com.anik.notetaker.ink.StickyItem) { stickyEdit = pageId to item }
             override fun onUserNavigate() { collab?.let { if (it.following.value != null) it.follow(null) } }
+            override fun onViewport(info: NoteCanvasView.ViewportInfo) { viewportInfo = info }
+            override fun onShapeFinished() {
+                if (!tools.toolLock && tools.tool == Tool.SHAPE) {
+                    tools = tools.copy(tool = Tool.LASSO)
+                }
+            }
             override fun onPenButtonClick() {
                 // Focus Pen button click: switch to the button's tool, click again to switch back.
                 val target = when (tools.buttonAction) {
@@ -620,15 +628,30 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             }
 
             Box(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = 14.dp)) {
-                BottomHistoryZoomDock(
-                    zoomPercent = zoom,
-                    canUndo = canUndo,
-                    canRedo = canRedo,
-                    onZoomClick = { zoomMenu = true },
-                    onPagesClick = { showPages = !showPages; if (showPages) showAi = false },
-                    onUndo = { session.undo() },
-                    onRedo = { session.redo() }
-                )
+                Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    if (showMinimap) {
+                        val curPageId = session.pages.getOrNull(pageIndex)?.id
+                        val curItems = curPageId?.let { session.content(it)?.items }.orEmpty()
+                        CanvasMinimap(
+                            viewport = viewportInfo ?: view.getViewportInfo(),
+                            items = curItems,
+                            pageLabel = if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else "",
+                            onNavigate = { px, py ->
+                                curPageId?.let { view.scrollToPagePoint(it, px, py) }
+                            }
+                        )
+                    }
+                    BottomHistoryZoomDock(
+                        zoomPercent = zoom,
+                        minimapOpen = showMinimap,
+                        canUndo = canUndo,
+                        canRedo = canRedo,
+                        onZoomClick = { zoomMenu = true },
+                        onToggleMinimap = { showMinimap = !showMinimap },
+                        onUndo = { session.undo() },
+                        onRedo = { session.redo() }
+                    )
+                }
                 DropdownMenu(zoomMenu, { zoomMenu = false }) {
                     MoreMenuItem("Go to page…") { zoomMenu = false; goToPage = true }
                     pages.orEmpty().withIndex().filter { it.value.bookmarked }.take(12).forEach { (i, _) ->
