@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterNone
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.HighlightAlt
 import androidx.compose.material.icons.filled.Image
@@ -88,6 +89,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.anik.notetaker.PenPreset
 import com.anik.notetaker.ink.DEFAULT_PALETTE
 import com.anik.notetaker.ink.EraserMode
@@ -733,7 +735,7 @@ fun ExcalidrawPropertiesPanel(
                         "PROPERTIES",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                            letterSpacing = androidx.compose.ui.unit.TextUnit(0.06f, androidx.compose.ui.unit.TextUnitType.Sp)
+                            letterSpacing = 0.5.sp
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
