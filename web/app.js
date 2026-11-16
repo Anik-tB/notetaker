@@ -747,18 +747,23 @@
     return false;
   }
 
-  /** Smooth quadratic Bezier spline or variable-pressure ribbon. */
+  /**
+   * Miro-grade smooth stroke generator:
+   * Uses smooth midpoint quadratic Bezier curves with rounded caps and joins.
+   * Eliminates all sawteeth, polygon crossing, and jitter artifacts.
+   */
   function inkPath(d) {
     const p = d.p, n = p.length / 4, path = new Path2D();
     const isSpecial = d.k === K.DASHED || d.k === K.HIGHLIGHTER;
     const hasPressure = (d.k === K.FOUNTAIN || d.k === K.PENCIL) && hasPressureVariation(p);
 
+    if (n < 1) return { path, isStroke: true };
+    if (n === 1) {
+      path.arc(p[0], p[1], Math.max(1, (d.s || 4) / 2), 0, Math.PI * 2);
+      return { path, isStroke: false };
+    }
+
     if (isSpecial || !hasPressure) {
-      if (n < 1) return { path, isStroke: true };
-      if (n === 1) {
-        path.arc(p[0], p[1], 0.5, 0, Math.PI * 2);
-        return { path, isStroke: true };
-      }
       path.moveTo(p[0], p[1]);
       if (n === 2) {
         path.lineTo(p[4], p[5]);
@@ -773,19 +778,64 @@
       return { path, isStroke: true };
     }
 
-    const rad = i => inkWidth(d, p[i * 4 + 2]) / 2;
-    for (let i = 0; i < n; i++) { const x = p[i * 4], y = p[i * 4 + 1], r = rad(i); path.moveTo(x + r, y); path.arc(x, y, r, 0, Math.PI * 2); }
-    for (let i = 0; i + 1 < n; i++) {
-      const ax = p[i * 4], ay = p[i * 4 + 1], bx = p[i * 4 + 4], by = p[i * 4 + 5];
-      const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy);
-      if (len < 0.01) continue;
-      const nx = -dy / len, ny = dx / len, ra = rad(i), rb = rad(i + 1);
-      const q = [ax + nx * ra, ay + ny * ra, bx + nx * rb, by + ny * rb, bx - nx * rb, by - ny * rb, ax - nx * ra, ay - ny * ra];
-      let area = 0;
-      for (let j = 0; j < 8; j += 2) { const k2 = (j + 2) % 8; area += q[j] * q[k2 + 1] - q[k2] * q[j + 1]; }
-      if (area < 0) for (let j = 0; j < 4; j += 2) { const a0 = q[j], a1 = q[j + 1]; q[j] = q[6 - j]; q[j + 1] = q[7 - j]; q[6 - j] = a0; q[7 - j] = a1; }
-      path.moveTo(q[0], q[1]); path.lineTo(q[2], q[3]); path.lineTo(q[4], q[5]); path.lineTo(q[6], q[7]); path.closePath();
+    // Miro-style continuous outline for variable pressure
+    const rad = new Float32Array(n);
+    const baseR = (d.s || 4) / 2;
+    let runningR = baseR * (0.45 + 0.75 * clamp(p[2] || 0.5, 0.1, 1.0));
+    for (let i = 0; i < n; i++) {
+      const rawPr = clamp(p[i * 4 + 2] || 0.5, 0.1, 1.0);
+      const targetR = baseR * (0.45 + 0.75 * rawPr);
+      runningR += (targetR - runningR) * 0.35;
+      rad[i] = runningR;
     }
+    if (n > 4) {
+      rad[0] *= 0.5; rad[1] *= 0.8;
+      rad[n - 1] *= 0.5; rad[n - 2] *= 0.8;
+    }
+
+    const leftPts = [], rightPts = [];
+    for (let i = 0; i < n; i++) {
+      const xi = p[i * 4], yi = p[i * 4 + 1];
+      let dx = 0, dy = 0;
+      if (i === 0) {
+        dx = p[4] - xi; dy = p[5] - yi;
+      } else if (i === n - 1) {
+        dx = xi - p[(i - 1) * 4]; dy = yi - p[(i - 1) * 4 + 1];
+      } else {
+        dx = p[(i + 1) * 4] - p[(i - 1) * 4];
+        dy = p[(i + 1) * 4 + 1] - p[(i - 1) * 4 + 1];
+      }
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len, ny = dx / len;
+      const r = rad[i];
+      leftPts.push(xi + nx * r, yi + ny * r);
+      rightPts.push(xi - nx * r, yi - ny * r);
+    }
+
+    path.moveTo(leftPts[0], leftPts[1]);
+    for (let i = 1; i < n - 1; i++) {
+      const xc = (leftPts[i * 2] + leftPts[(i + 1) * 2]) / 2;
+      const yc = (leftPts[i * 2 + 1] + leftPts[(i + 1) * 2 + 1]) / 2;
+      path.quadraticCurveTo(leftPts[i * 2], leftPts[i * 2 + 1], xc, yc);
+    }
+    path.lineTo(leftPts[(n - 1) * 2], leftPts[(n - 1) * 2 + 1]);
+    path.arc(
+      p[(n - 1) * 4], p[(n - 1) * 4 + 1], rad[n - 1],
+      Math.atan2(leftPts[(n - 1) * 2 + 1] - p[(n - 1) * 4 + 1], leftPts[(n - 1) * 2] - p[(n - 1) * 4]),
+      Math.atan2(rightPts[(n - 1) * 2 + 1] - p[(n - 1) * 4 + 1], rightPts[(n - 1) * 2] - p[(n - 1) * 4])
+    );
+    for (let i = n - 2; i > 0; i--) {
+      const xc = (rightPts[i * 2] + rightPts[(i - 1) * 2]) / 2;
+      const yc = (rightPts[i * 2 + 1] + rightPts[(i - 1) * 2 + 1]) / 2;
+      path.quadraticCurveTo(rightPts[i * 2], rightPts[i * 2 + 1], xc, yc);
+    }
+    path.lineTo(rightPts[0], rightPts[1]);
+    path.arc(
+      p[0], p[1], rad[0],
+      Math.atan2(rightPts[1] - p[1], rightPts[0] - p[0]),
+      Math.atan2(leftPts[1] - p[1], leftPts[0] - p[0])
+    );
+    path.closePath();
     return { path, isStroke: false };
   }
 
@@ -797,18 +847,20 @@
         it.path = res.path || res;
         it.isStroke = res.isStroke !== undefined ? res.isStroke : (d.k === K.DASHED || d.k === K.HIGHLIGHTER);
       }
-      if (it.isStroke || d.k === K.DASHED || d.k === K.HIGHLIGHTER) {
+      if (it.isStroke) {
         c.save();
         c.strokeStyle = css(d.c, paintAlpha(d.k));
-        c.lineWidth = (d.k === K.FOUNTAIN || d.k === K.PENCIL) ? d.s * 0.85 : d.s;
-        c.lineCap = d.k === K.HIGHLIGHTER ? "round" : "round";
+        c.lineWidth = (d.k === K.FOUNTAIN || d.k === K.PENCIL) ? d.s * 0.9 : d.s;
+        c.lineCap = "round";
         c.lineJoin = "round";
         if (d.k === K.DASHED) c.setLineDash([d.s * 3, d.s * 2.5]);
         c.stroke(it.path);
         c.restore();
       } else {
+        c.save();
         c.fillStyle = css(d.c, paintAlpha(d.k));
-        c.fill(it.path, "nonzero");
+        c.fill(it.path);
+        c.restore();
       }
     } else if (d.t === "text") {
       c.fillStyle = darkPaper && (d.c >>> 0) === 0xFF000000 ? "#fff" : css(d.c);
@@ -1186,34 +1238,31 @@
 
     if (n === 1) {
       const r = (inkWidth(local, p[2]) || size) / 2;
+      c.save();
       c.fillStyle = css(color, alpha);
       c.beginPath();
       c.arc(p[0], p[1], r, 0, Math.PI * 2);
       c.fill();
+      c.restore();
       return;
     }
 
-    c.save();
-    c.strokeStyle = css(color, alpha);
-    c.lineWidth = (k === K.FOUNTAIN || k === K.PENCIL) ? size * 0.85 : size;
-    c.lineCap = "round";
-    c.lineJoin = "round";
-    if (k === K.DASHED) c.setLineDash([size * 3, size * 2.5]);
-
-    c.beginPath();
-    c.moveTo(p[0], p[1]);
-    if (n === 2) {
-      c.lineTo(p[4], p[5]);
+    const res = inkPath({ k, c: color, s: size, p });
+    if (res.isStroke) {
+      c.save();
+      c.strokeStyle = css(color, alpha);
+      c.lineWidth = (k === K.FOUNTAIN || k === K.PENCIL) ? size * 0.9 : size;
+      c.lineCap = "round";
+      c.lineJoin = "round";
+      if (k === K.DASHED) c.setLineDash([size * 3, size * 2.5]);
+      c.stroke(res.path);
+      c.restore();
     } else {
-      for (let i = 1; i < n - 1; i++) {
-        const xc = (p[i * 4] + p[(i + 1) * 4]) / 2;
-        const yc = (p[i * 4 + 1] + p[(i + 1) * 4 + 1]) / 2;
-        c.quadraticCurveTo(p[i * 4], p[i * 4 + 1], xc, yc);
-      }
-      c.quadraticCurveTo(p[(n - 2) * 4], p[(n - 2) * 4 + 1], p[(n - 1) * 4], p[(n - 1) * 4 + 1]);
+      c.save();
+      c.fillStyle = css(color, alpha);
+      c.fill(res.path);
+      c.restore();
     }
-    c.stroke();
-    c.restore();
   }
 
   function drawOverlay(now) {
@@ -1740,7 +1789,7 @@
 
   // ================================================================== TOOLS & INPUT
 
-  let tool = "pen", penKind = store.get("nt.penKind", K.FOUNTAIN), shapeKind = store.get("nt.shape", "rect");
+  let tool = "pen", penKind = store.get("nt.penKind", K.BALLPOINT), shapeKind = store.get("nt.shape", "rect");
   let toolLock = store.get("nt.toolLock", false);
   let fillColor = store.get("nt.fillColor", "transparent");
   let strokeOpacity = store.get("nt.opacity", 100);
@@ -1947,26 +1996,21 @@
     const isMouse = e.pointerType === "mouse";
     let x = pt.x, y = pt.y;
 
-    // Smooth mouse coordinates with a low-pass filter to remove sensor quantization jitter
-    if (isMouse && n >= 4) {
-      const prevX = local.p[n - 4], prevY = local.p[n - 3];
-      x = prevX + (x - prevX) * 0.78;
-      y = prevY + (y - prevY) * 0.78;
-    }
-
-    const minDist = (isMouse ? 1.5 : 0.6) / zoom;
-    if (n && Math.hypot(x - local.p[n - 4], y - local.p[n - 3]) < minDist) return;
+    const minDist = (isMouse ? 1.0 : 0.5) / zoom;
+    if (n >= 4 && Math.hypot(x - local.p[n - 4], y - local.p[n - 3]) < minDist) return;
 
     let pr = 0.5;
     if (e.pointerType === "pen") {
       pr = e.pressure || 0.5;
     } else {
       const now = e.timeStamp || performance.now();
-      const dt = Math.max(1, now - (local.lastT || local.t0 || now));
+      const dt = Math.max(4, now - (local.lastT || local.t0 || now));
       const dist = n >= 4 ? Math.hypot(x - local.p[n - 4], y - local.p[n - 3]) : 0;
       const speed = dist / dt;
-      // Slight natural taper on faster strokes, full ink on slow strokes
-      pr = clamp(0.62 - speed * 0.12, 0.38, 0.65);
+      // Smooth Miro-like dynamic pressure from speed
+      const rawPr = clamp(0.65 - speed * 0.08, 0.42, 0.72);
+      pr = local.lastPr ? (local.lastPr * 0.7 + rawPr * 0.3) : rawPr;
+      local.lastPr = pr;
       local.lastT = now;
     }
 

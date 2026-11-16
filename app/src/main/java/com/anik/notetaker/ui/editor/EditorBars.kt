@@ -1084,6 +1084,7 @@ fun CanvasMinimap(
                                     cornerRadius = androidx.compose.ui.geometry.CornerRadius(2f, 2f)
                                 )
                             }
+                            else -> {}
                         }
                     }
 
