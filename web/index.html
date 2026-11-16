@@ -73,90 +73,209 @@
 <div id="editor" class="hidden">
   <canvas id="board"></canvas>
 
+  <!-- Top bar: Left (Menu & Title), Center (Excalidraw Toolset), Right (Collab & Pages) -->
   <header id="top">
-    <div class="pill" id="title-pill">
-      <button id="back" class="tool" data-tip="All notebooks" aria-label="All notebooks"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
-      <span class="vsep"></span>
-      <span id="status-dot" class="dot"></span>
-      <span id="title" data-tip="Rename">NoteTaker Live</span>
+    <div class="top-left-group">
+      <button id="menu-btn" class="pill excal-square-btn" data-tip="Main menu" aria-label="Main menu">
+        <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+      </button>
+      <div class="pill excal-title-pill" id="title-pill">
+        <button id="back" class="tool small-back" data-tip="All notebooks" aria-label="All notebooks"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <span class="vsep"></span>
+        <span id="status-dot" class="dot"></span>
+        <span id="title" data-tip="Rename notebook">NoteTaker Live</span>
+      </div>
     </div>
+
+    <!-- Centered Excalidraw Floating Toolbar Pill -->
+    <div class="toolbar-wrapper">
+      <nav id="toolbar" class="pill excal-toolbar" role="toolbar" aria-label="Canvas tools">
+        <button id="tool-lock" class="tool lock-tool" data-tip="Keep tool active after drawing" aria-label="Lock tool">
+          <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>
+        </button>
+        <span class="vsep"></span>
+        <button data-tool="hand" class="tool" data-tip="Hand (Pan)" data-key="H" aria-label="Pan">
+          <svg viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 00-4 0v4M14 10V4a2 2 0 00-4 0v6M10 10.5V6a2 2 0 00-4 0v8M10 14a6 6 0 0012 0v-3a2 2 0 00-4 0"/></svg>
+        </button>
+        <button data-tool="lasso" class="tool" data-tip="Selection" data-key="1 / V" aria-label="Selection">
+          <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></svg>
+        </button>
+        <button data-tool="rect" class="tool" data-tip="Rectangle" data-key="2 / R" aria-label="Rectangle">
+          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+        </button>
+        <button data-tool="diamond" class="tool" data-tip="Diamond" data-key="3 / D" aria-label="Diamond">
+          <svg viewBox="0 0 24 24"><polygon points="12,3 21,12 12,21 3,12"/></svg>
+        </button>
+        <button data-tool="ellipse" class="tool" data-tip="Ellipse" data-key="4 / O" aria-label="Ellipse">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg>
+        </button>
+        <button data-tool="arrow" class="tool" data-tip="Arrow" data-key="5 / A" aria-label="Arrow">
+          <svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </button>
+        <button data-tool="line" class="tool" data-tip="Line" data-key="6 / L" aria-label="Line">
+          <svg viewBox="0 0 24 24"><line x1="4" y1="20" x2="20" y2="4"/></svg>
+        </button>
+        <button data-tool="pen" class="tool active" data-tip="Draw" data-key="7 / P" aria-label="Draw">
+          <svg viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18z"/><path d="M14 6.5l3 3"/></svg>
+        </button>
+        <button data-tool="text" class="tool" data-tip="Text" data-key="8 / T" aria-label="Text">
+          <svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>
+        </button>
+        <button id="img-btn" data-tool="image" class="tool" data-tip="Insert image" data-key="9" aria-label="Insert image">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>
+        </button>
+        <button data-tool="eraser" class="tool" data-tip="Eraser" data-key="0 / E" aria-label="Eraser">
+          <svg viewBox="0 0 24 24"><path d="M8 20h12M5 15l9-9a2 2 0 013 0l3 3a2 2 0 010 3l-7 7H8z"/></svg>
+        </button>
+        <button id="more-btn" class="tool" data-tip="More tools" aria-label="More tools">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
+        </button>
+      </nav>
+      <div id="tool-hint" class="tool-hint">Click and drag, release when you're finished</div>
+    </div>
+
+    <!-- Top Right Group: Collab & Pages -->
     <div class="right">
-      <div class="pill" id="people"></div>
-      <button id="share" class="btn primary share-btn"><svg viewBox="0 0 24 24"><path d="M4 12v7a1 1 0 001 1h14a1 1 0 001-1v-7"/><path d="M16 6l-4-4-4 4M12 2v13"/></svg><span>Share</span></button>
-      <div class="pill"><button id="menu-btn" class="tool" data-tip="Menu" aria-label="Menu"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/></svg></button></div>
+      <div class="pill excal-collab-pill" id="collab-pill">
+        <div id="people" class="people-avatars"></div>
+        <button id="share" class="excal-share-btn" data-tip="Live collaboration">
+          <svg viewBox="0 0 24 24"><path d="M4 12v7a1 1 0 001 1h14a1 1 0 001-1v-7"/><path d="M16 6l-4-4-4 4M12 2v13"/></svg>
+          <span>Share</span>
+        </button>
+      </div>
+      <button id="library-btn" class="pill excal-square-btn" data-tip="All pages" aria-label="All pages">
+        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>
+      </button>
     </div>
   </header>
 
-  <div id="menu" class="popover hidden">
-    <div class="menu-sec">Pages</div>
-    <button data-act="pages"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="9" rx="1.5"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/></svg>All pages…<span class="key">G</span></button>
-    <button data-act="add-page"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add page</button>
-    <button data-act="dup-page"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 00-2-2H6a2 2 0 00-2 2v11a2 2 0 002 2h2"/></svg>Duplicate this page</button>
-    <button data-act="page-style"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Template &amp; paper…</button>
-    <button data-act="delete-page" class="danger"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Delete this page</button>
-    <div class="menu-sec">Insert</div>
-    <button data-act="image"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>Image…</button>
-    <button data-act="scan"><svg viewBox="0 0 24 24"><path d="M4 8V5a1 1 0 011-1h3M16 4h3a1 1 0 011 1v3M20 16v3a1 1 0 01-1 1h-3M8 20H5a1 1 0 01-1-1v-3M4 12h16"/></svg>Scan document…</button>
-    <button data-act="import-pdf"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/></svg>PDF pages…</button>
-    <div class="menu-sec">Edit</div>
-    <button data-act="paste"><svg viewBox="0 0 24 24"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4.5V3h6v1.5"/></svg>Paste<span class="key">Ctrl V</span></button>
-    <button data-act="select-all"><svg viewBox="0 0 24 24"><path d="M4 4h4M4 4v4M20 4h-4M20 4v4M4 20h4M4 20v-4M20 20h-4M20 20v-4"/></svg>Select all on page<span class="key">Ctrl A</span></button>
-    <button data-act="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Search<span class="key">Ctrl F</span></button>
-    <div class="menu-sec">Export</div>
-    <button data-act="pdf"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Download PDF</button>
-    <button data-act="png"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Download page as PNG</button>
+  <!-- Left Floating Contextual Properties Panel (Exact Excalidraw design) -->
+  <aside id="props" class="excal-props-card">
+    <div class="props-head">
+      <span class="props-title">Properties</span>
+      <button id="props-collapse-btn" class="props-collapse-btn" title="Collapse / Expand panel" aria-label="Toggle properties panel">
+        <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+    </div>
+
+    <div id="props-body" class="props-body">
+      <div class="prop-sec" id="sec-stroke">
+        <div class="prop-label">Stroke</div>
+        <div id="stroke-swatches" class="swatch-row"></div>
+      </div>
+
+      <div class="prop-sec" id="sec-fill">
+        <div class="prop-label">Background</div>
+        <div id="fill-swatches" class="swatch-row"></div>
+      </div>
+
+      <div class="prop-sec" id="sec-width">
+        <div class="prop-label">Stroke width</div>
+        <div id="stroke-widths" class="excal-btn-row">
+          <button data-w="thin" class="opt-btn" title="Thin stroke"><span class="w-bar thin"></span></button>
+          <button data-w="medium" class="opt-btn active" title="Medium stroke"><span class="w-bar medium"></span></button>
+          <button data-w="thick" class="opt-btn" title="Thick stroke"><span class="w-bar thick"></span></button>
+        </div>
+      </div>
+
+      <div class="prop-sec" id="sec-pressure">
+        <div class="prop-label">Pressure</div>
+        <div id="pressure-row" class="excal-btn-row">
+          <button data-pressure="uniform" class="opt-btn" title="Architect (Uniform line)">
+            <svg viewBox="0 0 24 24"><path d="M4 12c4-3 8-3 12 0s8 3 12 0" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
+          </button>
+          <button data-pressure="dynamic" class="opt-btn active" title="Artist (Variable pressure)">
+            <svg viewBox="0 0 24 24"><path d="M4 12c4-4 8-4 12 0s8 4 12 0" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="prop-sec" id="sec-font" class="hidden">
+        <div class="prop-label">Font family</div>
+        <div id="font-kinds" class="excal-btn-row">
+          <button data-font="1" class="opt-btn active hand-font" title="Excalifont handwriting">Hand</button>
+          <button data-font="0" class="opt-btn" title="Sans-serif clean font">Clean</button>
+        </div>
+      </div>
+
+      <div class="prop-sec" id="sec-opacity">
+        <div class="prop-label">Opacity</div>
+        <div class="opacity-row">
+          <input type="range" id="opacity-slider" min="10" max="100" value="100" step="5">
+          <span id="opacity-val">100%</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Collapsed icon strip (shown when collapsed, Screenshot 3) -->
+    <div id="props-rail" class="props-rail hidden">
+      <button class="rail-opt" id="rail-stroke-btn" title="Stroke color"><span id="rail-stroke-dot" class="rail-dot"></span></button>
+      <button class="rail-opt" id="rail-fill-btn" title="Fill background"><span id="rail-fill-dot" class="rail-dot fill"></span></button>
+      <button class="rail-opt" id="rail-width-btn" title="Stroke width"><svg viewBox="0 0 24 24"><path d="M4 12h16" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></button>
+      <button class="rail-opt" id="rail-expand-btn" title="Properties"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/></svg></button>
+    </div>
+  </aside>
+
+  <!-- Bottom Left Minimap & Zoom/History Pill (Exact Excalidraw design) -->
+  <div id="minimap" class="excal-minimap">
+    <canvas id="minimap-canvas" width="180" height="110"></canvas>
+    <div class="minimap-foot">
+      <button id="minimap-page-btn" class="minimap-act" title="Current page"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg></button>
+    </div>
+  </div>
+
+  <div id="bottom-dock" class="pill excal-bottom-dock">
+    <button id="zoom-label" class="dock-btn zoom-btn" data-tip="Zoom options" aria-label="Zoom">100%</button>
+    <button id="minimap-toggle" class="dock-btn" data-tip="Toggle canvas minimap" aria-label="Minimap">
+      <svg viewBox="0 0 24 24"><path d="M4 6a2 2 0 012-2h4a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM12 6a2 2 0 012-2h4a2 2 0 012 2v12a2 2 0 01-2 2h-4a2 2 0 01-2-2V6z"/></svg>
+    </button>
+    <span class="vsep"></span>
+    <button id="undo" class="dock-btn" data-tip="Undo" data-key="Ctrl Z" aria-label="Undo">
+      <svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg>
+    </button>
+    <button id="redo" class="dock-btn" data-tip="Redo" data-key="Ctrl Y" aria-label="Redo">
+      <svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg>
+    </button>
+  </div>
+
+  <!-- Bottom Right Help & Shortcuts button -->
+  <button id="help-btn" class="pill excal-help-btn" data-tip="Help & shortcuts (?)" aria-label="Help">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+  </button>
+
+  <!-- Hamburger Drawer Menu (Exact Excalidraw design - Screenshot 2) -->
+  <div id="menu" class="popover excal-menu hidden">
+    <button data-act="open"><svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>Open<span class="key">Ctrl+O</span></button>
+    <button data-act="save"><svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>Save to…</button>
+    <button data-act="png"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>Export image…<span class="key">Ctrl+Shift+E</span></button>
+    <button data-act="pdf"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/></svg>Export PDF…</button>
+    <button data-act="collab"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>Live collaboration…</button>
+    <button data-act="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Find on canvas<span class="key">Ctrl+F</span></button>
+    <button data-act="shortcuts"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 15h10"/></svg>Help &amp; shortcuts<span class="key">?</span></button>
+    <button data-act="clear-page" class="danger"><svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>Reset the canvas</button>
+    <hr>
+    <div class="menu-sec">Preferences</div>
+    <div class="menu-sub-row">
+      <span class="sub-label">Theme</span>
+      <div id="theme-switch" class="seg-pill">
+        <button data-theme="light" class="theme-btn" title="Light mode"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/></svg></button>
+        <button data-theme="dark" class="theme-btn" title="Dark mode"><svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg></button>
+        <button data-theme="system" class="theme-btn" title="System"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></button>
+      </div>
+    </div>
+    <div class="menu-sub-row">
+      <span class="sub-label">Canvas background</span>
+      <div id="canvas-bg-swatches" class="canvas-bg-swatches">
+        <button class="bg-swatch" data-bg="#ffffff" style="background:#ffffff" title="White"></button>
+        <button class="bg-swatch" data-bg="#f8f9fa" style="background:#f8f9fa" title="Off-white"></button>
+        <button class="bg-swatch" data-bg="#edf2f7" style="background:#edf2f7" title="Soft Blue"></button>
+        <button class="bg-swatch" data-bg="#232329" style="background:#232329" title="Dark Slate"></button>
+        <button class="bg-swatch" data-bg="#121212" style="background:#121212" title="Dark"></button>
+      </div>
+    </div>
     <hr>
     <button data-act="rename"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>Rename notebook…</button>
-    <button data-act="shortcuts"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 15h10"/></svg>Keyboard shortcuts<span class="key">?</span></button>
-  </div>
-
-  <nav id="toolbar" class="pill rail">
-    <button data-tool="lasso" class="tool" data-tip="Select" data-key="L" aria-label="Select"><svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></svg></button>
-    <button data-tool="hand" class="tool" data-tip="Pan" data-key="Space" aria-label="Pan"><svg viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 013 0V12"/><path d="M11 11.5V4a1.5 1.5 0 013 0v7.5"/><path d="M14 11.5V6a1.5 1.5 0 013 0v7"/><path d="M17 12.5a1.5 1.5 0 013 0V15a6 6 0 01-6 6h-1.5a6 6 0 01-4.8-2.4L4.6 14.8a1.5 1.5 0 012.3-1.9L8 14"/></svg></button>
-    <span class="rsep"></span>
-    <button data-tool="pen" class="tool active" data-tip="Pen" data-key="P" aria-label="Pen"><svg viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18z"/><path d="M14 6.5l3 3"/></svg></button>
-    <button data-tool="highlighter" class="tool" data-tip="Highlighter" data-key="H" aria-label="Highlighter"><svg viewBox="0 0 24 24"><path d="M9 15l-4 4h5l2-2"/><path d="M9 15l7.5-7.5a2 2 0 013 3L12 18z"/></svg></button>
-    <button data-tool="eraser" class="tool" data-tip="Eraser" data-key="E" aria-label="Eraser"><svg viewBox="0 0 24 24"><path d="M8 20h12"/><path d="M5 15l9-9a2 2 0 013 0l3 3a2 2 0 010 3l-7 7H8z"/></svg></button>
-    <span class="rsep"></span>
-    <button data-tool="sticky" class="tool" data-tip="Sticky note" data-key="N" aria-label="Sticky note"><svg viewBox="0 0 24 24"><path d="M4 5a1 1 0 011-1h14a1 1 0 011 1v9l-6 6H5a1 1 0 01-1-1z"/><path d="M14 20v-5a1 1 0 011-1h5"/></svg></button>
-    <button data-tool="text" class="tool" data-tip="Text" data-key="T" aria-label="Text"><svg viewBox="0 0 24 24"><path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/></svg></button>
-    <button data-tool="shape" class="tool" data-tip="Shapes" data-key="S" aria-label="Shapes"><svg viewBox="0 0 24 24"><rect x="3" y="11" width="9" height="9" rx="1"/><circle cx="16.5" cy="7.5" r="4.5"/></svg></button>
-    <button data-tool="connector" class="tool" data-tip="Connector" data-key="C" aria-label="Connector"><svg viewBox="0 0 24 24"><circle cx="5" cy="18" r="2.5"/><path d="M7 16L18 6"/><path d="M13 5.5h5.5V11"/></svg></button>
-    <button data-tool="frame" class="tool" data-tip="Frame" data-key="F" aria-label="Frame"><svg viewBox="0 0 24 24"><path d="M7 3v18M17 3v18M3 7h18M3 17h18"/></svg></button>
-    <span class="rsep"></span>
-    <button data-tool="comment" class="tool" data-tip="Comment" data-key="M" aria-label="Comment"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg></button>
-    <button id="img-btn" class="tool" data-tip="Image" data-key="" aria-label="Image"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg></button>
-    <button id="more-btn" class="tool" data-tip="Reactions, templates, timer, voting" data-key="" aria-label="More"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></button>
-  </nav>
-
-  <div id="props" class="pill props">
-    <div id="pen-kinds" class="kinds">
-      <button data-kind="0">Fountain</button><button data-kind="1">Ballpoint</button><button data-kind="2">Pencil</button><button data-kind="3">Marker</button><button data-kind="5">Dashed</button>
-    </div>
-    <div id="font-kinds" class="kinds">
-      <button data-font="1" class="hand-font" title="Excalidraw handwriting font">Hand</button><button data-font="0" title="Clean sans-serif font">Clean</button>
-    </div>
-    <div id="shape-kinds" class="kinds">
-      <button data-shape="line">Line</button><button data-shape="arrow">Arrow</button><button data-shape="rect">Rectangle</button><button data-shape="ellipse">Ellipse</button><button data-shape="triangle">Triangle</button>
-    </div>
-    <span class="sep k-sep"></span>
-    <div id="colors"></div>
-    <span class="sep s-sep"></span>
-    <div id="sizes"></div>
-  </div>
-
-  <div id="history" class="pill corner">
-    <button id="undo" class="tool" data-tip="Undo" data-key="Ctrl Z" aria-label="Undo"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 010 10h-3"/></svg></button>
-    <button id="redo" class="tool" data-tip="Redo" data-key="Ctrl Y" aria-label="Redo"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 000 10h3"/></svg></button>
-  </div>
-
-  <div id="pager" class="pill corner">
-    <button id="zoom-out" class="tool" data-tip="Zoom out" data-key="Ctrl −" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
-    <button id="zoom-label" class="zoom-label" data-tip="Fit to screen" data-key="">100%</button>
-    <button id="zoom-in" class="tool" data-tip="Zoom in" data-key="Ctrl +" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
-    <span class="vsep"></span>
-    <button id="page-label" class="zoom-label" data-tip="All pages" data-key="G">1 / 1</button>
-    <button id="page-add" class="tool" data-tip="Add page" data-key="" aria-label="Add page"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M12 9v6M9 12h6"/></svg></button>
+    <button data-act="pages"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="9" rx="1.5"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/></svg>All pages…<span class="key">G</span></button>
   </div>
 
   <div id="loading" class="loading hidden"><div class="spinner"></div><p>Opening notebook…</p></div>

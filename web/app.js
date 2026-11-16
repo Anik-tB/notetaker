@@ -22,8 +22,8 @@
   const HL_COLORS = ["#FFE135", "#7CFC9A", "#7CD4FF", "#FF9ED8", "#FFB347"];
   // Sticky notes: pastel fills like Miro's, with dark text.
   const STICKY_COLORS = [0xFFFFF176, 0xFFFFCC80, 0xFFF8BBD0, 0xFFC5E1A5, 0xFFB3E5FC, 0xFFD1C4E9, 0xFFFFFFFF, 0xFF424242].map(c => c | 0);
-  const STICKY_SIZES = [160, 220, 320];
-  const PEN_SIZES = [2, 4, 7, 12], HL_SIZES = [16, 28, 44], TEXT_SIZES = [20, 26, 36, 52];
+  const STICKY_SIZES = [110, 150, 210];
+  const PEN_SIZES = [2, 4, 7, 12], HL_SIZES = [16, 28, 44], TEXT_SIZES = [14, 18, 24, 32];
   const TEMPLATES = [["BLANK", "Blank"], ["LINED", "Lined"], ["NARROW", "Narrow lined"], ["GRID", "Grid"], ["DOTS", "Dotted"],
     ["CORNELL", "Cornell"], ["TODO", "To-do"], ["MUSIC", "Music"], ["ISOMETRIC", "Isometric"], ["PLANNER", "Planner"]];
   const PAPERS = [0xFFFFFFFF, 0xFFFBF5E6, 0xFFEEEFF1, 0xFFE8F3EA, 0xFFE7F0FA, 0xFF23252B, 0xFF111111].map(c => c | 0);
@@ -728,7 +728,7 @@
   /** Largest font (≤ d.s) at which the sticky's text fits its box, and the wrapped lines. */
   function fitSticky(d) {
     const pad = Math.min(d.w, d.h) * 0.09, w = d.w - pad * 2, h = d.h - pad * 2;
-    let s = d.s || 28, lines = [];
+    let s = d.s || 20, lines = [];
     for (; s >= 8; s = Math.floor(s * 0.9)) {
       lines = wrapText({ v: d.v || "", w, s, b: false, f: d.f });
       const widest = Math.max(0, ...lines.map(l => (measureCtx.font = FONT({ s, b: false, f: d.f }), measureCtx.measureText(l).width)));
@@ -1308,7 +1308,7 @@
       if (peer.tx) {
         const t = peer.tx, page = pageByKey(t.pg);
         if (page && t.st) withPage(t.pg, () => { // a sticky being typed on
-          const ghost = { id: "", page: t.pg, data: { t: "sticky", x: t.x, y: t.y, w: t.w, h: t.h, c: t.c, s: t.ss || 28, f: t.f, v: t.v || "" } };
+          const ghost = { id: "", page: t.pg, data: { t: "sticky", x: t.x, y: t.y, w: t.w, h: t.h, c: t.c, s: t.ss || 20, f: t.f, v: t.v || "" } };
           measure(ghost); drawItem(ctx, ghost, false);
           ctx.setLineDash([6 / zoom, 4 / zoom]); ctx.lineWidth = 2 / zoom; ctx.strokeStyle = css(peer.c); ctx.strokeRect(t.x - 3, t.y - 3, t.w + 6, t.h + 6);
         });
@@ -1341,6 +1341,7 @@
       drawCursor(peer.sx, peer.sy, peer.c, peer.n);
     }
     if (animating) render();
+    renderMinimap();
   }
   function drawCursor(x, y, color, name) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1350,6 +1351,56 @@
     const label = name.split(" ")[0], tw = ctx.measureText(label).width;
     ctx.beginPath(); ctx.roundRect(x + 12, y + 14, tw + 14, 20, 10); ctx.fill();
     ctx.fillStyle = "#fff"; ctx.fillText(label, x + 19, y + 28);
+  }
+
+  function renderMinimap() {
+    const mm = $("minimap-canvas");
+    const mmBox = $("minimap");
+    if (!mm || !mmBox || mmBox.classList.contains("hidden")) return;
+    const mctx = mm.getContext("2d");
+    const mw = mm.width, mh = mm.height;
+    mctx.clearRect(0, 0, mw, mh);
+    const s = currentSlot();
+    if (!s) return;
+    const pw = s.page.w, ph = s.page.h;
+    const scale = Math.min(mw / pw, mh / ph) * 0.9;
+    const ox = (mw - pw * scale) / 2, oy = (mh - ph * scale) / 2;
+
+    mctx.fillStyle = deskColor() === "#141519" ? "#1e1e24" : "#ffffff";
+    mctx.fillRect(ox, oy, pw * scale, ph * scale);
+    mctx.strokeStyle = "rgba(105, 101, 219, 0.25)";
+    mctx.lineWidth = 1;
+    mctx.strokeRect(ox, oy, pw * scale, ph * scale);
+
+    const pitems = pageItems(s.page.key);
+    if (pitems) {
+      for (const it of pitems.values()) {
+        if (it.data.t === "ink" && it.data.p) {
+          const p = it.data.p;
+          mctx.strokeStyle = css(it.data.c);
+          mctx.lineWidth = Math.max(1, (it.data.s || 2) * scale);
+          mctx.beginPath();
+          for (let i = 0; i < p.length; i += 4) {
+            const mx = ox + p[i] * scale, my = oy + p[i + 1] * scale;
+            if (i === 0) mctx.moveTo(mx, my); else mctx.lineTo(mx, my);
+          }
+          mctx.stroke();
+        } else if (it.data.t === "text" || it.data.t === "sticky") {
+          mctx.fillStyle = it.data.t === "sticky" ? css(it.data.c) : "rgba(105, 101, 219, 0.4)";
+          mctx.fillRect(ox + it.data.x * scale, oy + it.data.y * scale, Math.max(4, (it.data.w || 40) * scale), Math.max(4, 16 * scale));
+        }
+      }
+    }
+
+    const vx = ox + (camX - s.x) * scale;
+    const vy = oy + (camY - s.y) * scale;
+    const vw = (W / zoom) * scale;
+    const vh = (H / zoom) * scale;
+    mctx.fillStyle = "rgba(105, 101, 219, 0.15)";
+    mctx.fillRect(vx, vy, vw, vh);
+    mctx.strokeStyle = "#6965db";
+    mctx.lineWidth = 1.5;
+    mctx.strokeRect(vx, vy, vw, vh);
   }
 
   // ------------------------------------------------------------------ applying changes
@@ -1690,9 +1741,17 @@
   // ================================================================== TOOLS & INPUT
 
   let tool = "pen", penKind = store.get("nt.penKind", K.FOUNTAIN), shapeKind = store.get("nt.shape", "rect");
-  let penColor = store.get("nt.penColor", PEN_COLORS[0]), hlColor = store.get("nt.hlColor", HL_COLORS[0]);
-  let stickyColor = store.get("nt.stickyColor", STICKY_COLORS[0]), stickySize = store.get("nt.stickySize", 220);
-  let penSize = store.get("nt.penSize", 4), hlSize = store.get("nt.hlSize", 28), textSize = store.get("nt.textSize", 26);
+  let toolLock = store.get("nt.toolLock", false);
+  let fillColor = store.get("nt.fillColor", "transparent");
+  let strokeOpacity = store.get("nt.opacity", 100);
+  let canvasBg = store.get("nt.canvasBg", "");
+  const EXCAL_STROKES = ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00", "#ced4da"];
+  const EXCAL_FILLS = ["transparent", "#ffc9c9", "#b2f2bb", "#a5d8ff", "#ffec99", "#e9ecef"];
+  let penColor = store.get("nt.penColor", EXCAL_STROKES[0]), hlColor = store.get("nt.hlColor", HL_COLORS[0]);
+  let stickyColor = store.get("nt.stickyColor", STICKY_COLORS[0]), stickySize = store.get("nt.stickySize", 150);
+  if (!STICKY_SIZES.includes(stickySize)) stickySize = 150;
+  let penSize = store.get("nt.penSize", 4), hlSize = store.get("nt.hlSize", 28), textSize = store.get("nt.textSize", 18);
+  if (!TEXT_SIZES.includes(textSize)) textSize = 18;
   let customColors = store.get("nt.customColors", []);
   let textFont = store.get("nt.textFont", 1); // new text & sticky notes: 1 = hand-drawn (Excalifont), 0 = clean
   const ERASER_PX = 14;
@@ -1734,69 +1793,143 @@
 
   function setTool(t) {
     if (t !== "lasso" && sel) clearSelection();
-    tool = t;
-    document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("active", b.dataset.tool === t));
-    // the settings bar shows only what this tool uses
-    const props = { pen: "pk", highlighter: "", shape: "sk", text: "fk", sticky: "fk", connector: "" }[t];
-    $("props").classList.toggle("hidden", props === undefined);
-    $("pen-kinds").classList.toggle("hidden", props !== "pk");
-    $("shape-kinds").classList.toggle("hidden", props !== "sk");
-    $("font-kinds").classList.toggle("hidden", props !== "fk");
-    document.querySelector("#props .k-sep").classList.toggle("hidden", !props);
+    if (["rect", "diamond", "ellipse", "arrow", "line"].includes(t)) {
+      shapeKind = t;
+      store.set("nt.shape", t);
+      tool = "shape";
+    } else {
+      tool = t;
+    }
+
+    document.querySelectorAll("#toolbar [data-tool]").forEach(b => {
+      let act = false;
+      if (tool === "shape") {
+        act = b.dataset.tool === shapeKind;
+      } else {
+        act = b.dataset.tool === tool;
+      }
+      b.classList.toggle("active", act);
+    });
+
+    const hintEl = $("tool-hint");
+    if (hintEl) {
+      const hints = {
+        pen: "Click and drag to draw freely",
+        shape: {
+          rect: "Click and drag to create rectangle, Shift for square",
+          diamond: "Click and drag to create diamond, Shift for square",
+          ellipse: "Click and drag to create ellipse, Shift for circle",
+          arrow: "Click and drag to create arrow, Shift to snap angle",
+          line: "Click and drag to create line, Shift to snap angle"
+        }[shapeKind] || "Click and drag to draw shape",
+        text: "Click anywhere to type, double click to edit",
+        lasso: "Click and drag to select elements",
+        hand: "Click and drag to pan the canvas",
+        eraser: "Click and drag to erase elements"
+      };
+      hintEl.textContent = hints[tool] || "Click and drag, release when you're finished";
+    }
+
+    const showProps = ["pen", "shape", "text", "sticky", "lasso"].includes(tool) || !!sel;
+    const propsCard = $("props");
+    if (propsCard) {
+      propsCard.classList.toggle("hidden", !showProps);
+      const sStroke = $("sec-stroke"); if (sStroke) sStroke.classList.toggle("hidden", tool === "lasso" && !sel);
+      const sFill = $("sec-fill"); if (sFill) sFill.classList.toggle("hidden", !["shape", "sticky"].includes(tool) && (!sel || !sel.items.some(it => it.data.t === "sticky")));
+      const sPressure = $("sec-pressure"); if (sPressure) sPressure.classList.toggle("hidden", tool !== "pen");
+      const sFont = $("sec-font"); if (sFont) sFont.classList.toggle("hidden", tool !== "text" && (!sel || !sel.items.some(it => it.data.t === "text" || it.data.t === "sticky")));
+    }
     updateCursor();
     $("more").classList.add("hidden");
     buildPalette(); render();
   }
+
   function buildPalette() {
-    if (tool === "sticky") {
-      const box = $("colors"); box.innerHTML = "";
-      for (const c of STICKY_COLORS) {
-        const b = document.createElement("button"); b.className = "swatch sq" + (c === stickyColor ? " active" : "");
-        b.style.background = css(c); b.title = "Sticky colour";
-        b.onclick = () => { stickyColor = c; store.set("nt.stickyColor", c); buildPalette(); };
-        box.appendChild(b);
+    const sBox = $("stroke-swatches");
+    if (sBox) {
+      sBox.innerHTML = "";
+      for (const c of EXCAL_STROKES) {
+        const b = document.createElement("button");
+        const isActive = c.toLowerCase() === penColor.toLowerCase();
+        b.className = "excal-swatch" + (isActive ? " active" : "");
+        b.style.background = c;
+        b.title = c;
+        b.onclick = () => {
+          penColor = c;
+          store.set("nt.penColor", c);
+          if (sel) recolorSelection(hexToArgb(c));
+          buildPalette();
+          updateCursor();
+          render();
+        };
+        sBox.appendChild(b);
       }
-      const sb = $("sizes"); sb.innerHTML = "";
-      STICKY_SIZES.forEach((v, i) => {
-        const b = document.createElement("button"); b.className = "size" + (v === stickySize ? " active" : "");
-        b.innerHTML = `<b>${"SML"[i]}</b>`; b.title = ["Small", "Medium", "Large"][i] + " sticky";
-        b.onclick = () => { stickySize = v; store.set("nt.stickySize", v); buildPalette(); };
-        sb.appendChild(b);
-      });
-      return;
+      const customLabel = document.createElement("label");
+      customLabel.className = "excal-swatch custom-picker";
+      customLabel.title = "Custom color";
+      const inp = document.createElement("input");
+      inp.type = "color";
+      inp.value = penColor;
+      inp.onchange = () => {
+        const c = inp.value;
+        penColor = c;
+        store.set("nt.penColor", c);
+        if (sel) recolorSelection(hexToArgb(c));
+        buildPalette();
+        updateCursor();
+        render();
+      };
+      customLabel.appendChild(inp);
+      sBox.appendChild(customLabel);
     }
-    const hl = tool === "highlighter";
-    const colors = (hl ? HL_COLORS : PEN_COLORS).concat(hl ? [] : customColors), active = hl ? hlColor : penColor;
-    const box = $("colors"); box.innerHTML = "";
-    const pick = c => { if (hl) { hlColor = c; store.set("nt.hlColor", c); } else { penColor = c; store.set("nt.penColor", c); if (!["text", "shape", "pen"].includes(tool)) setTool("pen"); } buildPalette(); updateCursor(); };
-    for (const c of colors) {
-      const b = document.createElement("button"); b.className = "swatch" + (c.toLowerCase() === active.toLowerCase() ? " active" : "");
-      b.style.background = c; b.title = c; b.onclick = () => pick(c); box.appendChild(b);
+
+    const fBox = $("fill-swatches");
+    if (fBox) {
+      fBox.innerHTML = "";
+      for (const c of EXCAL_FILLS) {
+        const b = document.createElement("button");
+        const isTrans = c === "transparent";
+        const isActive = c === fillColor;
+        b.className = "excal-swatch" + (isTrans ? " transparent" : "") + (isActive ? " active" : "");
+        if (!isTrans) b.style.background = c;
+        b.title = isTrans ? "Transparent" : c;
+        b.onclick = () => {
+          fillColor = c;
+          store.set("nt.fillColor", c);
+          buildPalette();
+          render();
+        };
+        fBox.appendChild(b);
+      }
     }
-    if (!hl) {
-      const b = document.createElement("label"); b.className = "swatch custom"; b.title = "Custom colour";
-      const inp = document.createElement("input"); inp.type = "color"; inp.value = penColor;
-      inp.onchange = () => { const c = inp.value.toUpperCase(); if (!PEN_COLORS.includes(c)) { customColors = [c, ...customColors.filter(x => x !== c)].slice(0, 4); store.set("nt.customColors", customColors); } pick(c); };
-      b.appendChild(inp); box.appendChild(b);
-    }
-    const sb = $("sizes"); sb.innerHTML = "";
-    if (tool === "text") {
-      TEXT_SIZES.forEach(v => {
-        const b = document.createElement("button"); b.className = "size" + (v === textSize ? " active" : "");
-        b.innerHTML = `<b style="font-size:${9 + TEXT_SIZES.indexOf(v) * 3}px">A</b>`; b.title = `Text size ${v}`;
-        b.onclick = () => { textSize = v; store.set("nt.textSize", v); buildPalette(); };
-        sb.appendChild(b);
-      });
-      return;
-    }
-    const sizes = hl ? HL_SIZES : PEN_SIZES, sz = hl ? hlSize : penSize;
-    sizes.forEach((v, i) => {
-      const b = document.createElement("button"); b.className = "size" + (v === sz ? " active" : "");
-      const d = Math.round(4 + (i / (sizes.length - 1)) * 12);
-      b.innerHTML = `<i style="width:${d}px;height:${d}px"></i>`; b.title = `Size ${v}`;
-      b.onclick = () => { if (hl) { hlSize = v; store.set("nt.hlSize", v); } else { penSize = v; store.set("nt.penSize", v); } buildPalette(); };
-      sb.appendChild(b);
+
+    document.querySelectorAll("#stroke-widths button").forEach(b => {
+      const w = b.dataset.w;
+      const targetSize = w === "thin" ? 2 : w === "thick" ? 8 : 4;
+      b.classList.toggle("active", Math.abs(penSize - targetSize) < 1.5);
     });
+
+    document.querySelectorAll("#pressure-row button").forEach(b => {
+      const mode = b.dataset.pressure;
+      const isDynamic = penKind === K.FOUNTAIN;
+      b.classList.toggle("active", (mode === "dynamic" && isDynamic) || (mode === "uniform" && !isDynamic));
+    });
+
+    document.querySelectorAll("#font-kinds button").forEach(b => {
+      b.classList.toggle("active", Number(b.dataset.font) === textFont);
+    });
+
+    const rStroke = $("rail-stroke-dot");
+    if (rStroke) rStroke.style.background = penColor;
+    const rFill = $("rail-fill-dot");
+    if (rFill) rFill.style.background = fillColor === "transparent" ? "transparent" : fillColor;
+
+    const opSlider = $("opacity-slider");
+    const opVal = $("opacity-val");
+    if (opSlider && opVal) {
+      opSlider.value = strokeOpacity;
+      opVal.textContent = strokeOpacity + "%";
+    }
   }
 
   // ---------------------------------------------------------------- ink
@@ -1876,6 +2009,10 @@
         return [[[x0, y0], [x1, y1]], [[x1 - L * Math.cos(ang - 0.45), y1 - L * Math.sin(ang - 0.45)], [x1, y1], [x1 - L * Math.cos(ang + 0.45), y1 - L * Math.sin(ang + 0.45)]]];
       }
       case "rect": return [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]];
+      case "diamond": {
+        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+        return [[[cx, y0], [x1, cy], [cx, y1], [x0, cy], [cx, y0]]];
+      }
       case "triangle": return [[[(x0 + x1) / 2, y0], [x1, y1], [x0, y1], [(x0 + x1) / 2, y0]]];
       case "ellipse": {
         const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = Math.abs(x1 - x0) / 2, ry = Math.abs(y1 - y0) / 2, pts = [];
@@ -1898,6 +2035,9 @@
     const big = d.polys.flat().reduce((m, p) => Math.max(m, Math.hypot(p[0] - d.a.x, p[1] - d.a.y)), 0);
     if (big < 4) { render(); return; }
     commit(d.key, [], d.polys.map(poly => makeItem(newId(), d.key, { t: "ink", k: d.k, c: d.c, s: d.s, p: densify(poly) })));
+    if (!toolLock) {
+      setTool("lasso");
+    }
   }
 
   // ---------------------------------------------------------------- eraser
@@ -2162,7 +2302,7 @@
     const page = t.s.page, size = textSize;
     measureCtx.font = FONT({ s: size, b: false, f: textFont ? 1 : 0 });
     const longest = Math.max(...text.split("\n").map(l => measureCtx.measureText(l).width));
-    const w = clamp(longest + 8, 160, page.w - 80);
+    const w = clamp(longest + 16, 120, Math.min(page.w - 80, 680));
     const x = clamp(t.x - w / 2, 40, Math.max(40, page.w - w - 40));
     const it = makeItem(newId(), page.key, Object.assign({ t: "text", x: r1(x), y: r1(clamp(t.y - size, 0, page.h - size)), w: r1(w), s: size, c: hexToArgb(penColor), b: false, v: text.slice(0, 20000) }, textFont ? { f: 1 } : {}));
     commit(page.key, [], [it]);
@@ -2286,7 +2426,7 @@
     const s = slotAt(x, y); if (!s) return;
     const pt = toPage(s, x, y), w = stickySize, h = stickySize;
     const it = makeItem(newId(), s.page.key, { t: "sticky", x: r1(clamp(pt.x - w / 2, 0, Math.max(0, s.page.w - w))), y: r1(clamp(pt.y - h / 2, 0, Math.max(0, s.page.h - h))),
-      w, h, c: stickyColor, s: Math.round(w / 6), v: "", ...(textFont ? { f: 1 } : {}) });
+      w, h, c: stickyColor, s: Math.round(w / 7.5), v: "", ...(textFont ? { f: 1 } : {}) });
     commit(s.page.key, [], [it]);
     openSticky(it);
   }
@@ -2298,7 +2438,7 @@
     const hit = hitItem || [...pageItems(s.page.key).values()].reverse().find(it => it.data.t === "text" && pt.x >= it.b.x0 && pt.x <= it.b.x1 && pt.y >= it.b.y0 && pt.y <= it.b.y1);
     const d = hit ? hit.data : null;
     editing = { key: s.page.key, x: d ? d.x : clamp(pt.x, 0, s.page.w - 40), y: d ? d.y : clamp(pt.y - textSize * 0.7, 0, s.page.h - 20), existing: hit };
-    editing.size = d ? d.s : textSize; editing.w = d ? d.w : Math.max(200, s.page.w - editing.x - 40);
+    editing.size = d ? d.s : textSize; editing.w = d ? d.w : Math.min(Math.max(200, s.page.w - editing.x - 40), 680);
     editing.color = d ? d.c : hexToArgb(penColor); editing.bold = d ? d.b : false; editing.font = d ? (d.f === 1 ? 1 : 0) : textFont;
     const sp = toScreen(s, editing.x, editing.y);
     Object.assign(ta.style, { left: sp.x + "px", top: sp.y + "px", width: Math.min(editing.w * zoom, W - sp.x - 8) + "px", fontSize: editing.size * zoom + "px",
@@ -2324,9 +2464,15 @@
     if (e.existing) {
       if (!text) { commit(e.key, [e.existing], []); return; }
       if (text === e.existing.data.v) return;
-      commit(e.key, [e.existing], [makeItem(e.existing.id, e.key, Object.assign({}, e.existing.data, { v: text }))]);
+      measureCtx.font = FONT({ s: e.size, b: e.bold, f: e.font ? 1 : 0 });
+      const longest = Math.max(...text.split("\n").map(l => measureCtx.measureText(l).width));
+      const w = clamp(longest + 16, 60, Math.max(e.existing.data.w, longest + 16));
+      commit(e.key, [e.existing], [makeItem(e.existing.id, e.key, Object.assign({}, e.existing.data, { v: text, w: r1(w) }))]);
     } else if (text) {
-      commit(e.key, [], [makeItem(newId(), e.key, Object.assign({ t: "text", x: r1(e.x), y: r1(e.y), w: r1(e.w), s: e.size, c: e.color, b: e.bold, v: text }, e.font ? { f: 1 } : {}))]);
+      measureCtx.font = FONT({ s: e.size, b: e.bold, f: e.font ? 1 : 0 });
+      const longest = Math.max(...text.split("\n").map(l => measureCtx.measureText(l).width));
+      const w = clamp(longest + 16, 60, e.w);
+      commit(e.key, [], [makeItem(newId(), e.key, Object.assign({ t: "text", x: r1(e.x), y: r1(e.y), w: r1(w), s: e.size, c: e.color, b: e.bold, v: text }, e.font ? { f: 1 } : {}))]);
     }
   }
   ta.addEventListener("keydown", e => {
@@ -2348,8 +2494,8 @@
     let img;
     try { img = await prepareImage(file); } catch (e) { tk.fail("Couldn't read that image"); return; }
     const local = URL.createObjectURL(img.blob);
-    const page = s.page, maxW = page.w * 0.6, maxH = page.h * 0.5;
-    const k = Math.min(maxW / img.w, maxH / img.h, 1.5), w = img.w * k, h = img.h * k;
+    const page = s.page, maxW = page.w * 0.38, maxH = page.h * 0.32;
+    const k = Math.min(maxW / img.w, maxH / img.h, 1.0), w = img.w * k, h = img.h * k;
     const c = at ? toPage(s, at.x, at.y) : toPage(s, W / 2, H / 2);
     const cx = clamp(c.x, w / 2, page.w - w / 2), cy = clamp(c.y, h / 2, Math.max(h / 2, page.h - h / 2));
     const id = newId(), key = page.key;
@@ -2578,7 +2724,20 @@
     if (e.key === "?") { shortcutsDialog(); return; }
     if (k === "g") { togglePages(); return; }
     if (e.key === " ") { spaceDown = true; canvas.style.cursor = "grab"; e.preventDefault(); return; }
-    const map = { p: "pen", h: "highlighter", e: "eraser", t: "text", l: "lasso", v: "lasso", s: "shape", n: "sticky", c: "connector", f: "frame", m: "comment" };
+    const map = {
+      p: "pen", "7": "pen",
+      h: "hand",
+      e: "eraser", "0": "eraser",
+      t: "text", "8": "text",
+      l: "lasso", v: "lasso", "1": "lasso",
+      r: "rect", "2": "rect",
+      d: "diamond", "3": "diamond",
+      o: "ellipse", "4": "ellipse",
+      a: "arrow", "5": "arrow",
+      s: "shape", "6": "line",
+      n: "sticky", c: "connector", f: "frame", m: "comment"
+    };
+    if (k === "9") { $("file-image").click(); return; }
     if (presenting && (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === " ")) { e.preventDefault(); present(presenting.i + 1); return; }
     if (presenting && (e.key === "ArrowLeft" || e.key === "ArrowUp")) { e.preventDefault(); present(presenting.i - 1); return; }
     if (map[k]) setTool(map[k]);
@@ -2790,7 +2949,7 @@
     channel && channel.send("react", r);
   }
   function stampAt(s, pt) {
-    commit(s.page.key, [], [makeItem(newId(), s.page.key, { t: "emo", x: r1(pt.x), y: r1(pt.y), e: stampEmoji, s: 64 })]);
+    commit(s.page.key, [], [makeItem(newId(), s.page.key, { t: "emo", x: r1(pt.x), y: r1(pt.y), e: stampEmoji, s: 40 })]);
   }
   const EMOJI_FONT = s => `${s}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
 
@@ -2957,7 +3116,7 @@
     const c = toPage(s, W / 2, H / 2);
     const w = (x1 - x0) * k, h = (y1 - y0) * k;
     const left = clamp(c.x - w / 2, 40, Math.max(40, page.w - w - 40)), top = clamp(c.y - h / 2, 40 + 44 * k, Math.max(40, page.h - h - 40));
-    const scaled = list.map(d => { const nd = transformData(d, k, x0, y0, left - x0, top - y0); return nd.t === "sticky" ? Object.assign(nd, { s: Math.round(nd.w / 6) }) : nd; });
+    const scaled = list.map(d => { const nd = transformData(d, k, x0, y0, left - x0, top - y0); return nd.t === "sticky" ? Object.assign(nd, { s: Math.round(nd.w / 7.5) }) : nd; });
     pasteItemsAt(s, scaled, 0, 0);
     zoomToBox(page.key, left - 40, top - 80, w + 80, h + 120);
   }
@@ -3574,29 +3733,11 @@
       totext: inkToText, font: toggleSelectionFont })[b.dataset.sel]();
   }));
   $("undo").onclick = undo; $("redo").onclick = redo;
-  $("more-btn").onclick = e => { e.stopPropagation(); $("more").classList.toggle("hidden"); };
-  $("more").innerHTML = `<div class="more-sec">Send a reaction (floats up for everyone)</div><div class="emojis">${REACTIONS.map(x => `<button data-react="${x}">${x}</button>`).join("")}</div>
-    <div class="more-sec">Stamp on the board</div><div class="emojis">${STAMPS.map(x => `<button data-stamp="${x}">${x}</button>`).join("")}</div><hr>
-    <button data-mact="templates">🧩 Templates…</button><button data-mact="frames">🖼 Frames &amp; present…</button>
-    <button data-mact="timer">⏱ Timer…</button><button data-mact="vote">🗳 Voting…</button>`;
-  $("more").addEventListener("click", e => {
-    const b = e.target.closest("button"); if (!b) return;
-    if (b.dataset.react) { sendReaction(b.dataset.react); return; }
-    $("more").classList.add("hidden");
-    if (b.dataset.stamp) { stampEmoji = b.dataset.stamp; store.set("nt.stamp", stampEmoji); setTool("emoji"); toast(`Click the board to stamp ${stampEmoji} — Esc or another tool to stop`, 2500); return; }
-    ({ templates: templatesDialog, frames: framesDialog, timer: timerDialog, vote: voteDialog })[b.dataset.mact]();
-  });
-  document.addEventListener("click", e => { if (!e.target.closest("#more") && !e.target.closest("#more-btn")) $("more").classList.add("hidden"); });
-  $("timer-pill").onclick = timerDialog;
-  $("vote-end").onclick = endVote;
-  $("present-prev").onclick = () => presenting && present(presenting.i - 1);
-  $("present-next").onclick = () => presenting && present(presenting.i + 1);
-  $("present-stop").onclick = stopPresent;
-  $("zoom-in").onclick = () => { zoomAround(W / 2, H / 2, 1.25); moved(); };
-  $("zoom-out").onclick = () => { zoomAround(W / 2, H / 2, 0.8); moved(); };
+  if ($("zoom-in")) $("zoom-in").onclick = () => { zoomAround(W / 2, H / 2, 1.25); moved(); };
+  if ($("zoom-out")) $("zoom-out").onclick = () => { zoomAround(W / 2, H / 2, 0.8); moved(); };
   $("zoom-label").onclick = () => { zoomFactor = 1; updateFit(); moved(); };
-  $("page-label").onclick = () => togglePages();
-  $("page-add").onclick = addPage;
+  if ($("page-label")) $("page-label").onclick = () => togglePages();
+  if ($("page-add")) $("page-add").onclick = addPage;
   $("pp-add").onclick = addPage;
   $("pp-close").onclick = () => togglePages(false);
   $("img-btn").onclick = () => $("file-image").click();
@@ -3604,6 +3745,128 @@
   $("file-pdf").onchange = e => { const f = e.target.files[0]; e.target.value = ""; importPdf(f); };
   $("back").onclick = () => { channel && channel.send("bye", { u: me.id }); location.hash = ""; location.reload(); };
   $("title").onclick = renameBoard;
+
+  const lockBtn = $("tool-lock");
+  if (lockBtn) {
+    lockBtn.onclick = () => {
+      toolLock = !toolLock;
+      store.set("nt.toolLock", toolLock);
+      lockBtn.classList.toggle("locked", toolLock);
+      toast(toolLock ? "Tool lock on" : "Tool lock off", 1000);
+    };
+    if (toolLock) lockBtn.classList.add("locked");
+  }
+
+  const libBtn = $("library-btn");
+  if (libBtn) libBtn.onclick = () => togglePages();
+
+  const mmToggle = $("minimap-toggle");
+  if (mmToggle) {
+    mmToggle.onclick = () => {
+      const mm = $("minimap");
+      if (mm) {
+        mm.classList.toggle("hidden");
+        renderMinimap();
+      }
+    };
+  }
+
+  const mmCanvas = $("minimap-canvas");
+  if (mmCanvas) {
+    const handleMm = e => {
+      const s = currentSlot(); if (!s) return;
+      const rect = mmCanvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      const mw = mmCanvas.width, mh = mmCanvas.height;
+      const pw = s.page.w, ph = s.page.h;
+      const scale = Math.min(mw / pw, mh / ph) * 0.9;
+      const ox = (mw - pw * scale) / 2, oy = (mh - ph * scale) / 2;
+      const targetX = s.x + (mx - ox) / scale - (W / zoom) / 2;
+      const targetY = s.y + (my - oy) / scale - (H / zoom) / 2;
+      scrollTo(targetY, targetX);
+      moved();
+    };
+    mmCanvas.addEventListener("pointerdown", e => {
+      handleMm(e);
+      const onMove = ev => handleMm(ev);
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  }
+
+  const pCollapse = $("props-collapse-btn");
+  if (pCollapse) pCollapse.onclick = () => $("props").classList.toggle("collapsed");
+  document.querySelectorAll(".rail-opt").forEach(b => b.addEventListener("click", () => {
+    $("props").classList.remove("collapsed");
+  }));
+
+  document.querySelectorAll("#stroke-widths button").forEach(b => b.addEventListener("click", () => {
+    const sz = { thin: 2, medium: 4, thick: 8 }[b.dataset.w] || 4;
+    penSize = sz; store.set("nt.penSize", sz);
+    buildPalette(); render();
+  }));
+
+  document.querySelectorAll("#pressure-row button").forEach(b => b.addEventListener("click", () => {
+    penKind = b.dataset.pressure === "dynamic" ? K.FOUNTAIN : K.BALLPOINT;
+    store.set("nt.penKind", penKind);
+    buildPalette(); render();
+  }));
+
+  const opInp = $("opacity-slider");
+  if (opInp) opInp.addEventListener("input", e => {
+    strokeOpacity = Number(e.target.value);
+    store.set("nt.opacity", strokeOpacity);
+    const opV = $("opacity-val");
+    if (opV) opV.textContent = strokeOpacity + "%";
+    render();
+  });
+
+  const helpBtn = $("help-btn");
+  if (helpBtn) helpBtn.onclick = shortcutsDialog;
+
+  function setTheme(th) {
+    if (th === "light") {
+      document.documentElement.setAttribute("data-theme", "light");
+      document.documentElement.style.colorScheme = "light";
+    } else if (th === "dark") {
+      document.documentElement.setAttribute("data-theme", "dark");
+      document.documentElement.style.colorScheme = "dark";
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+      document.documentElement.style.colorScheme = "";
+    }
+    store.set("nt.theme", th);
+    document.querySelectorAll("#theme-switch button").forEach(b => b.classList.toggle("active", b.dataset.theme === th));
+    desk = deskColor();
+    render();
+  }
+  const curTheme = store.get("nt.theme", "system");
+  setTheme(curTheme);
+  document.querySelectorAll("#theme-switch button").forEach(b => b.addEventListener("click", () => setTheme(b.dataset.theme)));
+
+  function setCanvasBg(bg) {
+    canvasBg = bg;
+    store.set("nt.canvasBg", bg);
+    canvas.style.background = bg || "";
+    document.querySelectorAll(".bg-swatch").forEach(b => b.classList.toggle("active", b.dataset.bg === bg));
+    render();
+  }
+  if (canvasBg) setCanvasBg(canvasBg);
+  document.querySelectorAll(".bg-swatch").forEach(b => b.addEventListener("click", () => setCanvasBg(b.dataset.bg)));
+
+  function exportJson() {
+    const cs = currentSlot(); if (!cs) return;
+    const all = [...pageItems(cs.page.key).values()].map(it => it.data);
+    const blob = new Blob([JSON.stringify({ type: "excalidraw", version: 2, source: "notetaker", elements: all }, null, 2)], { type: "application/json" });
+    const u = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = u; a.download = (title || "drawing") + ".json"; a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 1000);
+  }
+
   $("share").onclick = () => {
     const link = linkFor(code);
     const people = [...peers.values()].map(p => `<div class="p">${avatarEl(p.n, p.c, p.a, "", "").outerHTML}<span>${esc(p.n)}</span><small>here now</small></div>`).join("");
@@ -3649,16 +3912,37 @@
   });
   $("menu").addEventListener("click", e => {
     const a = e.target.closest("button"); if (!a) return;
+    if (a.dataset.theme || a.classList.contains("bg-swatch")) return;
     $("menu").classList.add("hidden");
     document.body.classList.remove("menu-open");
-    $("menu-btn").setAttribute("data-tip", "Menu");
+    $("menu-btn").setAttribute("data-tip", "Main menu");
+    const act = a.dataset.act;
+    if (!act) return;
     ({
-      "add-page": addPage, "page-style": () => pageStyleDialog(), "delete-page": () => deletePage(), pages: () => togglePages(true),
+      open: () => $("back").click(),
+      save: () => { exportJson(); toast("Saved", 1200); },
+      png: exportPng,
+      pdf: exportPdf,
+      collab: () => $("share").click(),
+      search: searchDialog,
+      shortcuts: shortcutsDialog,
+      "clear-page": () => {
+        const cs = currentSlot();
+        if (cs) {
+          const list = [...pageItems(cs.page.key).values()];
+          if (list.length) {
+            commit(cs.page.key, list, []);
+            toast("Canvas reset", 1200);
+          }
+        }
+      },
+      rename: renameBoard,
+      pages: () => togglePages(true),
+      "add-page": addPage, "page-style": () => pageStyleDialog(), "delete-page": () => deletePage(),
       "dup-page": () => { const cs = currentSlot(); if (cs) duplicatePage(cs.page.key); }, scan: scanIntoBoard,
       image: () => $("file-image").click(), "import-pdf": () => $("file-pdf").click(),
-      pdf: exportPdf, png: exportPng, search: searchDialog, rename: renameBoard,
-      paste: () => paste(), "select-all": selectAllOnPage, shortcuts: shortcutsDialog,
-    })[a.dataset.act]();
+      paste: () => paste(), "select-all": selectAllOnPage,
+    })[act]?.();
   });
   window.addEventListener("resize", () => { if (code) resize(); });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { desk = deskColor(); render(); });
