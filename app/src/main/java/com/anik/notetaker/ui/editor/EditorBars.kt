@@ -1,5 +1,6 @@
 package com.anik.notetaker.ui.editor
 
+import android.content.res.Configuration
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -82,7 +84,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.anik.notetaker.PenPreset
 import com.anik.notetaker.ink.DEFAULT_PALETTE
@@ -106,8 +110,10 @@ private val toolDefs: List<ToolDef>
     )
 
 /**
- * One clean top bar. Tap a tool to pick it; tap it again for its options (pen type, colour,
- * size…). Pen presets switch pen + colour + size in one tap (long-press saves the current pen).
+ * One clean top bar styled after Excalidraw's centered pill layout.
+ * Left capsule: Back + Title + Menu
+ * Center capsule: Excalidraw toolset (Hand, Select, Rect, Pen, Highlighter, Text, Image, Eraser, Ruler)
+ * Right capsule: Audio record, AI Assistant, More options
  */
 @Composable
 fun EditorTopBar(
@@ -138,64 +144,151 @@ fun EditorTopBar(
     onAi: () -> Unit,
     more: @Composable () -> Unit,
 ) {
-    // HyperOS style: no bar background; floating white capsules over the desk.
+    val config = LocalConfiguration.current
+    val isPortrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
+    val padHorizontal = if (isPortrait) 8.dp else 14.dp
+    val toolBtnSize = if (isPortrait) 34.dp else 38.dp
+    val toolIconSize = if (isPortrait) 18.dp else 20.dp
+
     Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-        val scrollState = rememberScrollState()
         Row(
-            Modifier.fillMaxWidth().height(64.dp).horizontalScroll(scrollState).padding(horizontal = 12.dp),
+            Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .padding(horizontal = padHorizontal, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Left Group: Back + Title / Page label + Menu button
             Capsule {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.width(160.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onRename).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.weight(1f))
-
-            Capsule {
-                Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    toolDefs.forEach { d -> ToolButton(d, tools, customColors, canPaste, onTools, onPenKind, onCustomColor, onPaste) }
-                    IconButton(onClick = onToggleRuler) {
-                        Icon(
-                            Icons.Default.Straighten,
-                            "Straightedge ruler",
-                            tint = if (tools.rulerEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                Row(
+                    Modifier.padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onImage) { Icon(Icons.Default.Image, "Insert image", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    VerticalDivider(Modifier.height(24.dp).padding(horizontal = 6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(end = 6.dp)) {
-                        presets.forEachIndexed { i, p ->
-                            PresetDot(p, active = p.matches(tools), onClick = { onPreset(i) }, onLongClick = { onSavePreset(i) })
+                    Column(
+                        Modifier
+                            .widthIn(min = 36.dp, max = if (isPortrait) 86.dp else 160.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onRename)
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (pageLabel.isNotBlank() && !isPortrait) {
+                            Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                    IconButton(onClick = onPages, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
+                        Icon(MenuIcon, "Menu", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
-            Spacer(Modifier.weight(1f))
 
+            // Center Group: Excalidraw Toolset Capsule (horizontally scrollable in narrow viewports)
             Capsule {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onUndo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
-                    IconButton(onClick = onRedo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
+                Row(
+                    Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = if (isPortrait) 2.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isPortrait) 1.dp else 2.dp)
+                ) {
+                    ExcalToolButton(
+                        icon = HandIcon,
+                        label = "Pan",
+                        active = tools.tool == Tool.HAND,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.HAND)) }
+                    )
+                    ExcalToolButton(
+                        icon = Icons.Default.HighlightAlt,
+                        label = "Select",
+                        active = tools.tool == Tool.LASSO,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.LASSO)) }
+                    )
+                    ExcalToolButton(
+                        icon = RectIcon,
+                        label = "Rectangle",
+                        active = tools.tool == Tool.SHAPE,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.SHAPE)) }
+                    )
+                    ExcalToolButton(
+                        icon = Icons.Default.Edit,
+                        label = "Draw",
+                        active = tools.tool == Tool.PEN,
+                        accentColor = tools.penColor,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.PEN)) }
+                    )
+                    ExcalToolButton(
+                        icon = Icons.Default.Highlight,
+                        label = "Highlighter",
+                        active = tools.tool == Tool.HIGHLIGHTER,
+                        accentColor = tools.highlighterColor,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.HIGHLIGHTER)) }
+                    )
+                    ExcalToolButton(
+                        icon = Icons.Default.TextFields,
+                        label = "Text",
+                        active = tools.tool == Tool.TEXT,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.TEXT)) }
+                    )
+                    ExcalToolButton(
+                        icon = Icons.Default.Image,
+                        label = "Image",
+                        active = false,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = onImage
+                    )
+                    ExcalToolButton(
+                        icon = EraserIcon,
+                        label = "Eraser",
+                        active = tools.tool == Tool.ERASER,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = { onTools(tools.copy(tool = Tool.ERASER)) }
+                    )
+                    ExcalToolButton(
+                        icon = Icons.Default.Straighten,
+                        label = "Ruler",
+                        active = tools.rulerEnabled,
+                        size = toolBtnSize,
+                        iconSize = toolIconSize,
+                        onClick = onToggleRuler
+                    )
                 }
             }
-            Spacer(Modifier.width(8.dp))
+
+            // Right Group: Audio record + AI Assistant + Collab/More
             Capsule {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onToggleAudioRecord) {
+                Row(
+                    Modifier.padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onToggleAudioRecord, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
                         Icon(
                             if (audioState.isRecording) Icons.Default.MicOff else Icons.Default.Mic,
                             "Record audio",
-                            tint = if (audioState.isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (audioState.isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
-                    IconButton(onClick = onPages) { Icon(Icons.Default.ViewAgenda, "Pages") }
-                    IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search in notebook") }
-                    IconButton(onClick = onAi) { Icon(Icons.Default.AutoAwesome, "AI assistant", tint = MaterialTheme.colorScheme.primary) }
+                    IconButton(onClick = onAi, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
+                        Icon(Icons.Default.AutoAwesome, "AI assistant", tint = Color(0xFF6965DB), modifier = Modifier.size(18.dp))
+                    }
                     more()
                 }
             }
@@ -212,11 +305,12 @@ fun AudioPlaybackBar(
     onClose: () -> Unit,
 ) {
     if (!audioState.isRecording && !audioState.isPlaying && audioState.activeSession == null) return
+    val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
 
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = if (isPortrait) 8.dp else 16.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -269,7 +363,7 @@ fun AudioPlaybackBar(
                         value = audioState.playPositionMs.toFloat().coerceIn(0f, maxDur),
                         onValueChange = { onSeek(it.toLong()) },
                         valueRange = 0f..maxDur,
-                        modifier = Modifier.width(180.dp)
+                        modifier = Modifier.width(if (isPortrait) 100.dp else 180.dp)
                     )
                     Text(
                         formatAudioTime(audioState.playDurationMs),
@@ -318,7 +412,7 @@ private fun ToolButton(
     }
     Box {
         Box(
-            Modifier.size(44.dp).clip(CircleShape)
+            Modifier.size(40.dp).clip(CircleShape)
                 .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f) else Color.Transparent)
                 .clickable { if (active) open = true else onTools(tools.copy(tool = d.tool)) },
             contentAlignment = Alignment.Center,
@@ -498,6 +592,388 @@ fun AddIcon() = Icon(Icons.Default.Add, null)
 
 @Composable
 fun MoreIcon() = Icon(Icons.Default.MoreVert, "More")
+
+@Composable
+fun ExcalToolButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    accentColor: Int? = null,
+    size: Dp = 38.dp,
+    iconSize: Dp = 20.dp,
+    onClick: () -> Unit
+) {
+    val activeBg = Color(0xFFECECFC)
+    val activeTint = Color(0xFF6965DB)
+    val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Box(
+        Modifier
+            .size(size)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) activeBg else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            label,
+            tint = if (active) activeTint else inactiveTint,
+            modifier = Modifier.size(iconSize)
+        )
+        if (active && accentColor != null) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 3.dp)
+                    .size(width = 14.dp, height = 3.dp)
+                    .clip(CircleShape)
+                    .background(Color(accentColor))
+            )
+        }
+    }
+}
+
+val EXCAL_STROKE_COLORS = listOf(
+    0xFF1E1E1E.toInt(), 0xFFE03131.toInt(), 0xFF2F9E44.toInt(),
+    0xFF1971C2.toInt(), 0xFFF08C00.toInt(), 0xFFCED4DA.toInt(),
+)
+val EXCAL_FILL_COLORS = listOf(
+    0x00000000, 0xFFFFC9C9.toInt(), 0xFFB2F2BB.toInt(),
+    0xFFA5D8FF.toInt(), 0xFFFFEC99.toInt(), 0xFFE9ECEF.toInt(),
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ExcalidrawPropertiesPanel(
+    tools: ToolState,
+    customColors: List<Int>,
+    onTools: (ToolState) -> Unit,
+    onPenKind: (PenKind) -> Unit,
+    onCustomColor: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val config = LocalConfiguration.current
+    val isPortrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
+    var collapsed by remember(isPortrait) { mutableStateOf(isPortrait) }
+
+    Surface(
+        modifier = modifier.widthIn(max = if (collapsed) 48.dp else if (isPortrait) 206.dp else 220.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        shadowElevation = 6.dp
+    ) {
+        if (collapsed) {
+            Column(
+                Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // 1. Current stroke color swatch (screenshot 4)
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(tools.penColor))
+                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                        .clickable { collapsed = false }
+                )
+                // 2. Background fill swatch
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFFA5D8FF))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                        .clickable { collapsed = false }
+                )
+                // 3. Stroke width squiggle
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { collapsed = false },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier
+                            .width(18.dp)
+                            .height((tools.penSize / 1.5f).coerceIn(2f, 6f).dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF6965DB))
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                // 4. Purple active toggle button to expand
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFFECECFC))
+                        .clickable { collapsed = false },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(ChevronRightIcon, "Expand properties", modifier = Modifier.size(18.dp), tint = Color(0xFF6965DB))
+                }
+            }
+        } else {
+            Column(
+                Modifier
+                    .width(if (isPortrait) 206.dp else 220.dp)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "PROPERTIES",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            letterSpacing = androidx.compose.ui.unit.TextUnit(0.06f, androidx.compose.ui.unit.TextUnitType.Sp)
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    IconButton(onClick = { collapsed = true }, modifier = Modifier.size(24.dp)) {
+                        Icon(ChevronLeftIcon, "Collapse", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                // Stroke section
+                Text("Stroke", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    EXCAL_STROKE_COLORS.forEach { c ->
+                        val isSel = c == tools.penColor
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(c))
+                                .border(
+                                    width = if (isSel) 2.5.dp else 1.dp,
+                                    color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(6.dp)
+                                )
+                                .clickable { onTools(tools.copy(penColor = c)) }
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                            .clickable(onClick = onCustomColor),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Palette, "Custom color", modifier = Modifier.size(15.dp))
+                    }
+                }
+
+                // Background section
+                Text("Background", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    EXCAL_FILL_COLORS.forEach { c ->
+                        val isTrans = c == 0
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isTrans) Color.Transparent else Color(c))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                        ) {
+                            if (isTrans) {
+                                Text(
+                                    "/",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.Center)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Stroke width section
+                Text("Stroke width", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val widths = listOf(2f to 2.dp, 4f to 3.5.dp, 7f to 6.dp)
+                    widths.forEach { (sz, barH) ->
+                        val active = kotlin.math.abs(tools.penSize - sz) < 1.5f
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
+                                .clickable { onTools(tools.copy(penSize = sz)) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(20.dp)
+                                    .height(barH)
+                                    .clip(CircleShape)
+                                    .background(if (active) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant)
+                            )
+                        }
+                    }
+                }
+
+                // Pressure section
+                Text("Pressure", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val isDynamic = tools.penKind == PenKind.FOUNTAIN
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (!isDynamic) MaterialTheme.colorScheme.surface else Color.Transparent)
+                            .clickable { onPenKind(PenKind.BALLPOINT) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Uniform",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (!isDynamic) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isDynamic) MaterialTheme.colorScheme.surface else Color.Transparent)
+                            .clickable { onPenKind(PenKind.FOUNTAIN) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Pressure",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDynamic) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BottomHistoryZoomDock(
+    zoomPercent: Int,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onZoomClick: () -> Unit,
+    onPagesClick: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        shadowElevation = 4.dp
+    ) {
+        Row(
+            Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onZoomClick)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    "$zoomPercent%",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            IconButton(onClick = onPagesClick, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Default.GridView, "Pages", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
+            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.AutoMirrored.Filled.Undo, "Undo", modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.AutoMirrored.Filled.Redo, "Redo", modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+val MenuIcon: ImageVector by lazy {
+    ImageVector.Builder("Menu", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M3,6h18v2H3V6z M3,11h18v2H3v-2z M3,16h18v2H3v-2z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val ChevronLeftIcon: ImageVector by lazy {
+    ImageVector.Builder("ChevronLeft", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M15.41,7.41L14,6l-6,6l6,6l1.41,-1.41L10.83,12z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val ChevronRightIcon: ImageVector by lazy {
+    ImageVector.Builder("ChevronRight", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M10,6L8.59,7.41L13.17,12l-4.58,4.59L10,18l6,-6z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val HandIcon: ImageVector by lazy {
+    ImageVector.Builder("Hand", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString(
+            "M18,11V6c0,-1.1 -0.9,-2 -2,-2s-2,0.9 -2,2v4M14,10V4c0,-1.1 -0.9,-2 -2,-2s-2,0.9 -2,2v6M10,10.5V6c0,-1.1 -0.9,-2 -2,-2s-2,0.9 -2,2v8c0,5.52 4.48,10 10,10v-3c0,-1.1 -0.9,-2 -2,-2h-2"
+        ).toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val RectIcon: ImageVector by lazy {
+    ImageVector.Builder("Rect", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M3,4h18c1.1,0 2,0.9 2,2v12c0,1.1 -0.9,2 -2,2H3c-1.1,0 -2,-0.9 -2,-2V6c0,-1.1 0.9,-2 2,-2z M5,6v12h14V6H5z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val DiamondIcon: ImageVector by lazy {
+    ImageVector.Builder("Diamond", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M12,2L22,12L12,22L2,12Z M12,4.83L4.83,12L12,19.17L19.17,12Z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
 
 /** Eraser glyph (Material "ink_eraser" shape), since the icon pack doesn't include one. */
 val EraserIcon: ImageVector by lazy {

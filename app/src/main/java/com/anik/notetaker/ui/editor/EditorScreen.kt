@@ -194,6 +194,18 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         view.tools = tools
         view.keepScreenOn = prefs.keepScreenOn
         view.textFont = prefs.textFont
+        view.onPasteUri = { _, uri, pt ->
+            busy = "Adding image…"; busyFrac = null
+            scope.launch {
+                try {
+                    val r = repo.importImageFile(notebookId, uri) ?: return@launch toast("Couldn't read that image")
+                    val bmp = withContext(Dispatchers.IO) { EditorSession.decodeSampled(repo.imageFile(notebookId, r.first), 2600) }
+                        ?: return@launch toast("Couldn't read that image")
+                    view.insertImage(r.first, bmp, pt)
+                    tools = tools.copy(tool = Tool.LASSO)
+                } finally { busy = null }
+            }
+        }
         view.onItemsAdded = { pageId, items ->
             for (it in items) audioManager.recordStroke(pageId, it.id)
         }
@@ -456,7 +468,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             onAi = { showAi = !showAi; if (showAi) showPages = false },
             more = {
                 Box {
-                    IconButton(onClick = { moreMenu = true }) { MoreIcon() }
+                    IconButton(onClick = { moreMenu = true }, modifier = Modifier.size(40.dp)) { MoreIcon() }
                     DropdownMenu(moreMenu, { moreMenu = false }) {
                         val cur = session.pages.getOrNull(pageIndex)
                         MenuSection("Page ${pageIndex + 1}")
@@ -594,16 +606,29 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
 
-            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
-                Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 3.dp, shadowElevation = 2.dp, onClick = { zoomMenu = true }) {
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (pages?.getOrNull(pageIndex)?.bookmarked == true) {
-                            Icon(Icons.Default.Bookmark, "Bookmarked", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Text("${pageIndex + 1} / ${pages?.size ?: 0}   ·   $zoom%", style = MaterialTheme.typography.labelMedium)
-                    }
+            val showProps = (tools.tool == Tool.PEN || tools.tool == Tool.HIGHLIGHTER || tools.tool == Tool.SHAPE || tools.tool == Tool.TEXT || tools.tool == Tool.LASSO || selection != null)
+            if (showProps) {
+                Box(Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 12.dp)) {
+                    ExcalidrawPropertiesPanel(
+                        tools = tools,
+                        customColors = customColors,
+                        onTools = { t -> tools = t; if (readOnly) readOnly = false },
+                        onPenKind = { k -> tools = tools.copy(penKind = k, penSize = prefs.penSize(k)) },
+                        onCustomColor = { pickColor = true }
+                    )
                 }
+            }
+
+            Box(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = 14.dp)) {
+                BottomHistoryZoomDock(
+                    zoomPercent = zoom,
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    onZoomClick = { zoomMenu = true },
+                    onPagesClick = { showPages = !showPages; if (showPages) showAi = false },
+                    onUndo = { session.undo() },
+                    onRedo = { session.redo() }
+                )
                 DropdownMenu(zoomMenu, { zoomMenu = false }) {
                     MoreMenuItem("Go to page…") { zoomMenu = false; goToPage = true }
                     pages.orEmpty().withIndex().filter { it.value.bookmarked }.take(12).forEach { (i, _) ->
@@ -649,7 +674,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                             } else current?.let { pageText(it, fresh = true) }.orEmpty()
                             StudyAssistant.run(prefs.aiApiKey, prefs.aiModel, action, text, question)
                         },
-                        onInsert = { view.insertText(it, 24f); tools = tools.copy(tool = Tool.LASSO) },
+                        onInsert = { view.insertText(it, 20f); tools = tools.copy(tool = Tool.LASSO) },
                         onCopy = { copyToClipboard(it); toast("Copied") },
                         onSettings = onSettings,
                         onClose = { showAi = false },
