@@ -283,7 +283,7 @@ fun PageStyleDialog(page: Page, onDismiss: () -> Unit, onApply: (Template, Int, 
 
 // ---------------------------------------------------------------------------- text
 
-private val TEXT_SIZES = floatArrayOf(14f, 18f, 22f, 28f, 36f, 48f, 64f, 80f, 96f, 128f, 160f)
+private val TEXT_SIZES = floatArrayOf(12f, 14f, 16f, 18f, 20f, 24f, 28f, 36f, 48f, 64f)
 
 /** Floating bar shown while a text box is being typed in on the page. */
 @Composable

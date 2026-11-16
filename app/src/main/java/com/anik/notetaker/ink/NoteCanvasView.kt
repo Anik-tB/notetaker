@@ -1745,22 +1745,57 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         deleteSelection()
     }
 
-    val canPaste get() = clipboard?.isNotEmpty() == true
+    val canPaste get() = clipboard?.isNotEmpty() == true || hasSystemClip()
+
+    private fun hasSystemClip(): Boolean {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return false
+        val clip = cm.primaryClip ?: return false
+        return clip.itemCount > 0 && (clip.getItemAt(0).text?.isNotEmpty() == true || clip.getItemAt(0).uri != null)
+    }
+
+    var onPasteUri: ((pageId: Long, uri: android.net.Uri, point: PointF) -> Unit)? = null
 
     private var pasteTarget: Pair<Long, PointF>? = null
 
     fun paste() {
-        val items = clipboard ?: return
+        val items = clipboard
+        if (items != null && items.isNotEmpty()) {
+            val target = pasteTarget
+            pasteTarget = null
+            val slot = target?.let { slotById(it.first) } ?: currentSlot() ?: return
+            val src = RectF(items.first().bounds).apply { items.forEach { union(it.bounds) } }
+            // At the long-pressed point, else the centre of the visible part of the page.
+            val c = target?.second ?: toPage(slot, width / 2f, height / 2f)
+            val m = Matrix().apply { setTranslate(c.x.coerceIn(0f, slot.page.width) - src.centerX(), c.y.coerceIn(0f, slot.page.height) - src.centerY()) }
+            val copies = items.map { it.transformed(m) }
+            session?.apply(EditAction(slot.page.id, emptyList(), copies))
+            select(slot.page.id, copies)
+            return
+        }
         val target = pasteTarget
         pasteTarget = null
         val slot = target?.let { slotById(it.first) } ?: currentSlot() ?: return
-        val src = RectF(items.first().bounds).apply { items.forEach { union(it.bounds) } }
-        // At the long-pressed point, else the centre of the visible part of the page.
         val c = target?.second ?: toPage(slot, width / 2f, height / 2f)
-        val m = Matrix().apply { setTranslate(c.x.coerceIn(0f, slot.page.width) - src.centerX(), c.y.coerceIn(0f, slot.page.height) - src.centerY()) }
-        val copies = items.map { it.transformed(m) }
-        session?.apply(EditAction(slot.page.id, emptyList(), copies))
-        select(slot.page.id, copies)
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount == 0) return
+        val clipItem = clip.getItemAt(0)
+        val uri = clipItem.uri
+        if (uri != null) {
+            onPasteUri?.invoke(slot.page.id, uri, c)
+            return
+        }
+        val text = clipItem.text?.toString()
+        if (!text.isNullOrBlank()) {
+            val size = lastTextSize
+            val maxW = (slot.page.width - c.x - 40f).coerceIn(200f, 680f)
+            val w = fitTextWidth(text, size, false, maxW, textFont)
+            val x = (c.x - w / 2f).coerceIn(40f, (slot.page.width - w - 40f).coerceAtLeast(40f))
+            val y = (c.y - size).coerceIn(40f, (slot.page.height - 40f).coerceAtLeast(40f))
+            val newItem = TextItem(newItemId(), x, y, w, text, size, lastTextColor, false, textFont)
+            session?.apply(EditAction(slot.page.id, emptyList(), listOf(newItem)))
+            select(slot.page.id, listOf(newItem))
+        }
     }
 
     /** Replaces the selected ink with a typed text box (Convert handwriting to text). */
@@ -1805,7 +1840,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var textEditor: android.widget.EditText? = null
     private var editorZoom = 0f
     private val editorPad = (6f * density).toInt()
-    private var lastTextSize = 28f
+    private var lastTextSize = 20f
     private var lastTextColor = 0xFF111111.toInt()
     /** Font for new text boxes and sticky notes (the hand-drawn one unless switched). */
     var textFont = Fonts.HAND
@@ -1901,7 +1936,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (camY != before) { surface.invalidate(); reportPage() }
     }
 
-    private fun textMaxWidth(page: Page, x: Float) = (page.width - x - 40f).coerceAtLeast(200f)
+    private fun textMaxWidth(page: Page, x: Float) = (page.width - x - 40f).coerceIn(200f, 680f)
 
     /** Width that hugs the text (so its frame and tap area match what you see), wrapping at [maxW]. */
     private fun fitTextWidth(text: String, size: Float, bold: Boolean, maxW: Float, font: Int = Fonts.SANS): Float {
@@ -1962,41 +1997,46 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     /** Adds a text box near the top-left of what's visible on the current page, selected. */
-    fun insertText(text: String, size: Float = 26f, color: Int = 0xFF111111.toInt()) {
+    fun insertText(text: String, size: Float = 20f, color: Int = 0xFF111111.toInt()) {
         val slot = currentSlot() ?: return
         val p = toPage(slot, 48f * density, 48f * density)
         val x = p.x.coerceIn(40f, slot.page.width * 0.5f)
         val y = p.y.coerceIn(40f, slot.page.height - 100f)
-        val item = TextItem(newItemId(), x, y, (slot.page.width - x - 60f).coerceAtLeast(300f), text, size, color, false, textFont)
+        val maxW = (slot.page.width - x - 40f).coerceIn(200f, 680f)
+        val w = fitTextWidth(text, size, false, maxW, textFont)
+        val item = TextItem(newItemId(), x, y, w, text, size, color, false, textFont)
         session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
         onItemsAdded?.invoke(slot.page.id, listOf(item))
         select(slot.page.id, listOf(item))
     }
 
     /** Adds a sticky note in the middle of the view and asks for its text. */
-    fun insertSticky(color: Int, size: Float = 260f) {
+    fun insertSticky(color: Int, size: Float = 150f) {
         val slot = currentSlot() ?: return
         val c = toPage(slot, width / 2f, height / 2f)
         val x = (c.x - size / 2).coerceIn(0f, (slot.page.width - size).coerceAtLeast(0f))
         val y = (c.y - size / 2).coerceIn(0f, (slot.page.height - size).coerceAtLeast(0f))
-        val item = StickyItem(newItemId(), x, y, size, size, color, size / 6f, "", textFont)
+        val fontSize = (size / 7.5f).coerceIn(14f, 28f)
+        val item = StickyItem(newItemId(), x, y, size, size, color, fontSize, "", textFont)
         session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
         onItemsAdded?.invoke(slot.page.id, listOf(item))
         listener?.onStickyEdit(slot.page.id, item)
     }
 
     /** Places an image on the current page, centred, and selects it so it can be moved/resized. */
-    fun insertImage(fileName: String, bitmap: Bitmap) {
+    fun insertImage(fileName: String, bitmap: Bitmap, targetPoint: PointF? = null) {
         val slot = currentSlot() ?: return
         val page = slot.page
-        val maxW = page.width * 0.6f
-        val maxH = page.height * 0.5f
-        val s = min(maxW / bitmap.width, maxH / bitmap.height)
+        val maxW = page.width * 0.38f
+        val maxH = page.height * 0.32f
+        val s = minOf(1f, maxW / bitmap.width.coerceAtLeast(1), maxH / bitmap.height.coerceAtLeast(1))
         val w = bitmap.width * s
         val h = bitmap.height * s
-        val c = toPage(slot, width / 2f, height / 2f)
-        val cx = c.x.coerceIn(w / 2, page.width - w / 2)
-        val cy = c.y.coerceIn(h / 2, page.height - h / 2)
+        val target = targetPoint ?: pasteTarget?.second
+        pasteTarget = null
+        val c = target ?: toPage(slot, width / 2f, height / 2f)
+        val cx = c.x.coerceIn(w / 2, (page.width - w / 2).coerceAtLeast(w / 2))
+        val cy = c.y.coerceIn(h / 2, (page.height - h / 2).coerceAtLeast(h / 2))
         val item = ImageItem(newItemId(), fileName, RectF(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2))
         item.bitmap = bitmap
         session?.apply(EditAction(page.id, emptyList(), listOf(item)))

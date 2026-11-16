@@ -74,8 +74,8 @@ object Wire {
             in DataItem.KINDS -> DataItem(id, JSONObject(data.toString()))
             "sticky" -> StickyItem(
                 id, data.optDouble("x").toFloat(), data.optDouble("y").toFloat(),
-                data.optDouble("w", 220.0).toFloat().coerceAtLeast(40f), data.optDouble("h", 220.0).toFloat().coerceAtLeast(40f),
-                data.optInt("c", StickyItem.COLORS[0]), data.optDouble("s", 36.0).toFloat().coerceIn(8f, 400f), data.optString("v"),
+                data.optDouble("w", 150.0).toFloat().coerceAtLeast(40f), data.optDouble("h", 150.0).toFloat().coerceAtLeast(40f),
+                data.optInt("c", StickyItem.COLORS[0]), data.optDouble("s", 20.0).toFloat().coerceIn(8f, 400f), data.optString("v"),
                 data.optInt("f", Fonts.SANS),
             )
             "ink" -> {

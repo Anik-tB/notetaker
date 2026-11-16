@@ -863,11 +863,11 @@ class CollabSession(
                 val v = a.optString("v")
                 val box: RectF
                 if (a.optInt("st") == 1) {
-                    val h = a.optDouble("h", 220.0).toFloat()
-                    peerRenderer.drawSticky(canvas, com.anik.notetaker.ink.StickyItem(-7L, x, y, w, h, a.optInt("c"), a.optDouble("ss", 36.0).toFloat(), v, a.optInt("f", 0)))
+                    val h = a.optDouble("h", 150.0).toFloat()
+                    peerRenderer.drawSticky(canvas, com.anik.notetaker.ink.StickyItem(-7L, x, y, w, h, a.optInt("c"), a.optDouble("ss", 20.0).toFloat(), v, a.optInt("f", 0)))
                     box = RectF(x - 3, y - 3, x + w + 3, y + h + 3)
                 } else {
-                    val t = com.anik.notetaker.ink.TextItem(-(v.hashCode().toLong() and 0xFFFFFFF) - 10, x, y, w, v, a.optDouble("s", 26.0).toFloat(), a.optInt("c", 0xFF111111.toInt()), a.optBoolean("b"), a.optInt("f", 0))
+                    val t = com.anik.notetaker.ink.TextItem(-(v.hashCode().toLong() and 0xFFFFFFF) - 10, x, y, w, v, a.optDouble("s", 20.0).toFloat(), a.optInt("c", 0xFF111111.toInt()), a.optBoolean("b"), a.optInt("f", 0))
                     peerRenderer.drawText(canvas, t)
                     box = RectF(x - 4, y - 2, x + w + 4, y + t.measuredHeight + 2)
                 }
