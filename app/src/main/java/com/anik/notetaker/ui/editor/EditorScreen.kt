@@ -155,7 +155,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     /** 0…1 when the busy job knows how far it is (PDF export), else null (spinner bar). */
     var busyFrac by remember { mutableStateOf<Float?>(null) }
     var readOnly by remember { mutableStateOf(false) }
-    var moreMenu by remember { mutableStateOf(false) }
     var pendingScrollTo by remember { mutableStateOf(startPageId) }
     var firstLayout by remember { mutableStateOf(true) }
     val versions = remember { mutableStateMapOf<Long, Int>() }
@@ -497,62 +496,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             onPages = { showPages = !showPages; if (showPages) showAi = false },
             onSearch = { showSearch = true },
             onAi = { showAi = !showAi; if (showAi) showPages = false },
-            onToggleProps = { showProps = !showProps },
-            more = {
-                Box {
-                    IconButton(onClick = { moreMenu = true }, modifier = Modifier.size(40.dp)) { MoreIcon() }
-                    DropdownMenu(moreMenu, { moreMenu = false }) {
-                        val cur = session.pages.getOrNull(pageIndex)
-                        MenuSection("Page ${pageIndex + 1}")
-                        MoreMenuItem("Add page after this", Icons.Default.Add) { moreMenu = false; addPageAfter(null) }
-                        MoreMenuItem("Duplicate this page", Icons.Default.ContentCopy) {
-                            moreMenu = false; cur?.let { p -> scope.launch { session.saveNow(); pendingScrollTo = repo.duplicatePage(p).id } }
-                        }
-                        MoreMenuItem(if (cur?.bookmarked == true) "Remove bookmark" else "Bookmark this page",
-                            if (cur?.bookmarked == true) Icons.Default.BookmarkRemove else Icons.Default.BookmarkAdd) {
-                            moreMenu = false
-                            cur?.let { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } }
-                        }
-                        MoreMenuItem("Template & paper…", Icons.Default.Wallpaper) { moreMenu = false; styleFor = cur }
-                        MoreMenuItem("All pages…", Icons.Default.GridView) { moreMenu = false; showPages = true; showAi = false }
-                        MoreMenuItem("Clear this page", Icons.Default.Clear) { moreMenu = false; cur?.let { session.clearPage(it.id) } }
-                        MoreMenuItem("Delete this page", Icons.Default.Delete, danger = true) {
-                            moreMenu = false
-                            if ((pages?.size ?: 0) <= 1) toast("A notebook needs at least one page") else deleteFor = cur
-                        }
-                        HorizontalDivider()
-                        MenuSection("Insert")
-                        MoreMenuItem("Sticky note", Icons.Default.StickyNote2) {
-                            moreMenu = false; view.insertSticky(com.anik.notetaker.ink.StickyItem.COLORS[0])
-                        }
-                        MoreMenuItem("Scan document…", Icons.Default.DocumentScanner) { moreMenu = false; startScan() }
-                        MoreMenuItem("PDF pages…", Icons.Default.PictureAsPdf) { moreMenu = false; pdfInsert.launch(arrayOf("application/pdf")) }
-                        MoreMenuItem("Images as pages…", Icons.Default.Image) {
-                            moreMenu = false; imagesAsPages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        }
-                        HorizontalDivider()
-                        MenuSection("Share & export")
-                        MoreMenuItem(if (collab == null) "Collaborate live…" else "Shared live · invite…", Icons.Default.Groups) {
-                            moreMenu = false; showCollab = true
-                        }
-                        MoreMenuItem("Share as PDF", Icons.Default.Share) { moreMenu = false; sharePdf() }
-                        MoreMenuItem("Save PDF to device…", Icons.Default.Download) {
-                            moreMenu = false; savePdf.launch((notebook?.title ?: "notes") + ".pdf")
-                        }
-                        MoreMenuItem("Share this page as image", Icons.Default.Image) { moreMenu = false; sharePagePng() }
-                        HorizontalDivider()
-                        MenuSection("View")
-                        MoreMenuItem(if (tools.tool == Tool.LASER) "Laser pointer: on" else "Laser pointer (presenting)", Icons.Default.FlashOn) {
-                            moreMenu = false
-                            tools = tools.copy(tool = if (tools.tool == Tool.LASER) Tool.PEN else Tool.LASER)
-                        }
-                        MoreMenuItem(if (readOnly) "Turn off read-only" else "Read-only mode", if (readOnly) Icons.Default.LockOpen else Icons.Default.Lock) {
-                            moreMenu = false; readOnly = !readOnly
-                        }
-                        MoreMenuItem("Settings", Icons.Default.Settings) { moreMenu = false; onSettings() }
-                    }
-                }
-            },
+            onToggleProps = { showProps = !showProps }
         )
         AudioPlaybackBar(
             audioState = audioState,

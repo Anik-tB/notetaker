@@ -1014,8 +1014,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             canvas.drawCircle(cursorX, cursorY, 2f * density, penCenterWhiteDot)
             penCenterColorDot.color = 0xFFD93025.toInt()
             canvas.drawCircle(cursorX, cursorY, 1.2f * density, penCenterColorDot)
-        } else if (hovering && cursorX >= 0 && mode == Mode.NONE) {
-            val hTool = effectiveHoverTool()
+        } else if (cursorX >= 0 && (hovering || mode == Mode.INK)) {
+            val hTool = if (mode == Mode.INK) tools.tool else effectiveHoverTool()
             when (hTool) {
                 Tool.PEN, Tool.HIGHLIGHTER -> {
                     val isHighlighter = hTool == Tool.HIGHLIGHTER
@@ -1517,6 +1517,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             sink.strokePoint(p.x, p.y, e.getPressure(idx))
         }
         requestUnbufferedDispatch(e)
+        cursorX = inputX; cursorY = inputY
+        overlayView.invalidate()
         mode = Mode.INK
         holdPoints.clear()
         if (tools.holdToShape && tool != Tool.SHAPE) {
@@ -1531,6 +1533,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val edge = rulerActiveEdge
         val inputX = if (edge != null) snapToRuler(e.getX(idx), e.getY(idx), edge).x else e.getX(idx)
         val inputY = if (edge != null) snapToRuler(e.getX(idx), e.getY(idx), edge).y else e.getY(idx)
+        cursorX = inputX; cursorY = inputY
+        overlayView.invalidate()
         predictor.record(e)
         val prediction = predictor.predict()
         try {
@@ -1599,6 +1603,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             }
         }
         strokeId = null
+        overlayView.invalidate()
     }
 
     private fun startShape(x: Float, y: Float) {
@@ -1611,7 +1616,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         shapeCurX = x
         shapeCurY = y
         mode = Mode.SHAPE_DRAG
-        surface.invalidate()
+        overlayView.invalidate()
     }
 
     private fun commitShapeDrag(cancelled: Boolean) {
