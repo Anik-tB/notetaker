@@ -913,14 +913,14 @@ private fun SidebarContent(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp, top = 6.dp, bottom = 22.dp)) {
             Box(
                 Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFFC026D3)))),
+                    .background(Brush.linearGradient(listOf(Color(0xFF0F0C20), Color(0xFF221A45)))),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     androidx.compose.ui.res.painterResource(com.anik.notetaker.R.drawable.ic_launcher_fg),
                     null,
                     tint = Color.Unspecified,
-                    modifier = Modifier.requiredSize(66.dp)
+                    modifier = Modifier.requiredSize(54.dp)
                 )
             }
             Spacer(Modifier.width(12.dp))

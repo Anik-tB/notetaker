@@ -1,23 +1,132 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <!-- Semi-translucent whiteboard sheet -->
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Ambient Glow behind motif -->
     <path
-        android:fillColor="#26FFFFFF"
-        android:strokeColor="#59FFFFFF"
-        android:strokeWidth="1.5"
-        android:strokeLineJoin="round"
-        android:pathData="M24,28 h60 a8,8 0 0,1 8,8 v44 a8,8 0 0,1 -8,8 h-60 a8,8 0 0,1 -8,-8 v-44 a8,8 0 0,1 8,-8 z" />
-    <!-- Dynamic handwriting ink loop -->
+        android:pathData="M54,54m-30,0a30,30 0 1,0 60,0a30,30 0 1,0 -60,0"
+        android:fillAlpha="0.18">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="54"
+                android:gradientRadius="30"
+                android:startColor="#FF8B5CF6"
+                android:endColor="#008B5CF6" />
+        </aapt:attr>
+    </path>
+
+    <!-- Ink Touchpoint Glow at bottom -->
     <path
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="5.8"
+        android:pathData="M28,80m-10,0a10,3.5 0 1,0 20,0a10,3.5 0 1,0 -20,0"
+        android:fillAlpha="0.6">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="28"
+                android:centerY="80"
+                android:gradientRadius="10"
+                android:startColor="#FF38BDF8"
+                android:endColor="#0038BDF8" />
+        </aapt:attr>
+    </path>
+
+    <!-- 1. LEFT STEM OF 'N' -->
+    <path
+        android:pathData="M26,34 c0,-6 4,-10 10,-10 s10,4 10,10 v38 c0,6 -4,10 -10,10 s-10,-4 -10,-10 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="26"
+                android:startY="24"
+                android:endX="46"
+                android:endY="82"
+                android:startColor="#FF38BDF8"
+                android:centerColor="#FF6366F1"
+                android:endColor="#FF4338CA" />
+        </aapt:attr>
+    </path>
+    <!-- Left stem highlight -->
+    <path
+        android:pathData="M27,34 c0,-5 3,-9 9,-9 h1 c-5,1 -9,5 -9,10 v36 c0,5 4,9 9,10 h-1 c-6,0 -9,-4 -9,-10 Z"
+        android:fillColor="#4DFFFFFF" />
+
+    <!-- 2. RIGHT STEM OF 'N' -->
+    <path
+        android:pathData="M62,34 c0,-6 4,-10 10,-10 s10,4 10,10 v38 c0,6 -4,10 -10,10 s-10,-4 -10,-10 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="62"
+                android:startY="24"
+                android:endX="82"
+                android:endY="82"
+                android:startColor="#FFFDE68A"
+                android:centerColor="#FFF59E0B"
+                android:endColor="#FFD97706" />
+        </aapt:attr>
+    </path>
+    <!-- Right stem highlight -->
+    <path
+        android:pathData="M63,34 c0,-5 3,-9 9,-9 h1 c-5,1 -9,5 -9,10 v36 c0,5 4,9 9,10 h-1 c-6,0 -9,-4 -9,-10 Z"
+        android:fillColor="#59FFFFFF" />
+
+    <!-- 3. DIAGONAL CROSSING RIBBON -->
+    <path
+        android:pathData="M30,26 c4,-4 10,-3 14,1 l34,42 c4,4 4,10 0,14 s-10,3 -14,-1 L30,40 c-4,-4 -4,-10 0,-14 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="30"
+                android:startY="24"
+                android:endX="78"
+                android:endY="82"
+                android:startColor="#FFA855F7"
+                android:centerColor="#FFD946EF"
+                android:endColor="#FFFB7185" />
+        </aapt:attr>
+    </path>
+
+    <!-- 4. FOUNTAIN PEN NIB EMBLEM AT THE CORE -->
+    <!-- Nib Body -->
+    <path
+        android:pathData="M61.07,46.93 L52.59,38.44 L43.39,41.27 L52.59,65.31 L63.9,56.12 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="43"
+                android:startY="38"
+                android:endX="64"
+                android:endY="65"
+                android:startColor="#FFFFFFFF"
+                android:centerColor="#FFFEF08A"
+                android:endColor="#FFF59E0B" />
+        </aapt:attr>
+    </path>
+    <!-- Nib Slit and Breather Hole -->
+    <path
+        android:strokeColor="#FF78350F"
+        android:strokeWidth="1.2"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M38.19,67.75 c0,-13.06 2.75,-25.44 8.94,-25.44 S53.31,54.00 53.31,67.75 c0,-15.12 4.12,-26.81 10.31,-26.81 s6.19,11.69 6.19,20.62 c0,6.88 3.44,8.94 6.88,4.12" />
-    <!-- Golden amber ink accent droplet -->
+        android:pathData="M52.59,65.31 L54.71,51.17" />
     <path
-        android:fillColor="#FFFBBF24"
-        android:pathData="M68.58,38.88 a4.67,4.67 0 1,0 9.35,0 a4.67,4.67 0 1,0 -9.35,0" />
+        android:fillColor="#FF78350F"
+        android:pathData="M53.71,50.17 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" />
+
+    <!-- 5. LUMINOUS DIGITAL SPARKLE STAR (Top Right) -->
+    <path
+        android:fillColor="#FFFDE68A"
+        android:pathData="M88,20 c0,-5 4,-6 9,-6 c-5,0 -9,-1 -9,-6 c0,5 -4,6 -9,6 c5,0 9,1 9,6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M86.5,14 a1.5,1.5 0 1,0 3,0 a1.5,1.5 0 1,0 -3,0" />
+
+    <!-- 6. ACTIVE INK DROPLET (Bottom Left) -->
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M25.2,80 a2.8,2.8 0 1,0 5.6,0 a2.8,2.8 0 1,0 -5.6,0" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M26.8,80 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0" />
 </vector>
