@@ -1159,9 +1159,6 @@ fun ExcalidrawPropertiesPanel(
         }
     }
 }
-        }
-    }
-}
 
 @Composable
 fun BottomHistoryZoomDock(
