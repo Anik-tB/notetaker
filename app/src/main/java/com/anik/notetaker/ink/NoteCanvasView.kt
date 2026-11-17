@@ -355,8 +355,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         val anchorDocY = if (oldh > 0) (camY + oldh / 3f) / zoom else 0f
+        val anchorDocX = if (oldw > 0) (camX + oldw / 2f) / zoom else 0f
         updateFit()
         camY = if (oldh > 0) anchorDocY * zoom - h / 3f else 0f
+        camX = if (oldw > 0) anchorDocX * zoom - w / 2f else (docWidth * zoom - w) / 2f
         clamp()
         surface.invalidate()
         // The keyboard opened or closed: keep the text being typed in view.

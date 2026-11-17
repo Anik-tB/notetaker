@@ -170,236 +170,189 @@ fun EditorTopBar(
 ) {
     val config = LocalConfiguration.current
     val isPortrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
-    val padHorizontal = if (isPortrait) 8.dp else 14.dp
-    val toolBtnSize = if (isPortrait) 34.dp else 38.dp
-    val toolIconSize = if (isPortrait) 18.dp else 20.dp
 
-    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
-        Row(
+    if (isPortrait) {
+        Column(
             Modifier
                 .fillMaxWidth()
-                .height(60.dp)
-                .padding(horizontal = padHorizontal, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .background(MaterialTheme.colorScheme.background)
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Left Group: Back to notebooks, Title with page count, & Document Menu
-            Capsule {
-                Row(
-                    Modifier.padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to notebooks", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
-                    }
-                    VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
-                    Column(
-                        Modifier
-                            .widthIn(min = 40.dp, max = if (isPortrait) 120.dp else 180.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onRename)
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+            // Row 1: Document info (Left) and Utility actions (Right)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Left Group: Back to notebooks, Title with page count, & Document Menu
+                Capsule {
+                    Row(
+                        Modifier.padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(title.ifBlank { "Notes" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (pageLabel.isNotBlank()) {
-                            Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to notebooks", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                        VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
+                        Column(
+                            Modifier
+                                .widthIn(min = 60.dp, max = 200.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onRename)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(title.ifBlank { "Notes" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (pageLabel.isNotBlank()) {
+                                Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                        VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
+                        IconButton(onClick = onMenu, modifier = Modifier.size(36.dp)) {
+                            Icon(MenuIcon, "Notebook menu", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
                         }
                     }
-                    VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
-                    IconButton(onClick = onMenu, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
-                        Icon(MenuIcon, "Notebook menu", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                }
+
+                // Right Group: Pages overview, Search, Audio record, AI Assistant, Properties
+                Capsule {
+                    Row(
+                        Modifier.padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(onClick = onPages, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.GridView, "Pages overview", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onSearch, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Search, "Find on canvas", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onToggleAudioRecord, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                if (audioState.isRecording) Icons.Default.MicOff else Icons.Default.Mic,
+                                "Record audio note",
+                                tint = if (audioState.isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(onClick = onAi, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.AutoAwesome, "AI assistant", tint = Color(0xFF6965DB), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onToggleProps, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                TuneIcon,
+                                "Tool properties",
+                                tint = if (propsOpen) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        more?.invoke()
                     }
                 }
             }
 
-            // Center Group: Clean, logically grouped whiteboard toolset
-            Capsule {
-                Row(
-                    Modifier
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = if (isPortrait) 4.dp else 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (isPortrait) 2.dp else 3.dp)
-                ) {
-                    // Group 1: Navigation & Selection
-                    ExcalToolButton(
-                        icon = HandIcon,
-                        label = "Pan / Hand (H)",
-                        active = tools.tool == Tool.HAND,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.HAND)) }
-                    )
-                    ExcalToolButton(
-                        icon = Icons.Default.HighlightAlt,
-                        label = "Select / Lasso (V)",
-                        active = tools.tool == Tool.LASSO,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.LASSO)) }
-                    )
-
-                    VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp))
-
-                    // Group 2: Inking (Pen, Highlighter, Eraser)
-                    ExcalToolButton(
-                        icon = Icons.Default.Edit,
-                        label = "Draw / Pen (P)",
-                        active = tools.tool == Tool.PEN,
-                        accentColor = tools.penColor,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.PEN)) }
-                    )
-                    ExcalToolButton(
-                        icon = Icons.Default.Highlight,
-                        label = "Highlighter (H)",
-                        active = tools.tool == Tool.HIGHLIGHTER,
-                        accentColor = tools.highlighterColor,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.HIGHLIGHTER)) }
-                    )
-                    ExcalToolButton(
-                        icon = EraserIcon,
-                        label = "Eraser (E)",
-                        active = tools.tool == Tool.ERASER,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.ERASER)) }
-                    )
-
-                    VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp))
-
-                    // Group 3: Shapes (Rectangle, Diamond, Ellipse, Arrow, Line)
-                    ExcalToolButton(
-                        icon = RectIcon,
-                        label = "Rectangle (R / 2)",
-                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.RECT,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.RECT)) }
-                    )
-                    ExcalToolButton(
-                        icon = DiamondIcon,
-                        label = "Diamond (D / 3)",
-                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.DIAMOND,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.DIAMOND)) }
-                    )
-                    ExcalToolButton(
-                        icon = EllipseIcon,
-                        label = "Ellipse (O / 4)",
-                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.ELLIPSE,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.ELLIPSE)) }
-                    )
-                    ExcalToolButton(
-                        icon = ArrowIcon,
-                        label = "Arrow (A / 5)",
-                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.ARROW,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.ARROW)) }
-                    )
-                    ExcalToolButton(
-                        icon = LineIcon,
-                        label = "Line (L / 6)",
-                        active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.LINE,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.LINE)) }
-                    )
-
-                    VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp))
-
-                    // Group 4: Content (Text, Image)
-                    ExcalToolButton(
-                        icon = Icons.Default.TextFields,
-                        label = "Text (T)",
-                        active = tools.tool == Tool.TEXT,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = Tool.TEXT)) }
-                    )
-                    ExcalToolButton(
-                        icon = Icons.Default.Image,
-                        label = "Insert image",
-                        active = false,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = onImage
-                    )
-
-                    VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp))
-
-                    // Group 5: Utilities (Ruler, Laser pointer)
-                    ExcalToolButton(
-                        icon = Icons.Default.Straighten,
-                        label = "Ruler",
-                        active = tools.rulerEnabled,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = onToggleRuler
-                    )
-                    ExcalToolButton(
-                        icon = Icons.Default.FlashOn,
-                        label = "Laser pointer",
-                        active = tools.tool == Tool.LASER,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(tool = if (tools.tool == Tool.LASER) Tool.PEN else Tool.LASER)) }
-                    )
-
-                    VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp))
-
-                    // Group 6: Tool Lock toggle
-                    ExcalToolButton(
-                        icon = if (tools.toolLock) Icons.Default.Lock else Icons.Default.LockOpen,
-                        label = if (tools.toolLock) "Keep tool selected (Locked)" else "Tool lock (Click to lock)",
-                        active = tools.toolLock,
-                        size = toolBtnSize,
-                        iconSize = toolIconSize,
-                        onClick = { onTools(tools.copy(toolLock = !tools.toolLock)) }
+            // Row 2: Center Whiteboard Toolset Capsule (full width scrollable & centered)
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Capsule {
+                    WhiteboardToolCluster(
+                        tools = tools,
+                        toolBtnSize = 34.dp,
+                        toolIconSize = 18.dp,
+                        onTools = onTools,
+                        onImage = onImage,
+                        onToggleRuler = onToggleRuler
                     )
                 }
             }
+        }
+    } else {
+        // Landscape Mode: 3 elegant floating capsules in a single row
+        Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(60.dp)
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Left Group: Back to notebooks, Title with page count, & Document Menu
+                Capsule {
+                    Row(
+                        Modifier.padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to notebooks", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                        VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
+                        Column(
+                            Modifier
+                                .widthIn(min = 40.dp, max = 180.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onRename)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(title.ifBlank { "Notes" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (pageLabel.isNotBlank()) {
+                                Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                        VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
+                        IconButton(onClick = onMenu, modifier = Modifier.size(38.dp)) {
+                            Icon(MenuIcon, "Notebook menu", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                }
 
-            // Right Group: Pages overview, Search, Audio record, AI Assistant, Properties
-            Capsule {
-                Row(
-                    Modifier.padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    IconButton(onClick = onPages, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
-                        Icon(Icons.Default.GridView, "Pages overview", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onSearch, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
-                        Icon(Icons.Default.Search, "Find on canvas", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = onToggleAudioRecord, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
-                        Icon(
-                            if (audioState.isRecording) Icons.Default.MicOff else Icons.Default.Mic,
-                            "Record audio note",
-                            tint = if (audioState.isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                // Center Group: Clean, logically grouped whiteboard toolset
+                Box(Modifier.weight(1f, fill = false), contentAlignment = Alignment.Center) {
+                    Capsule {
+                        WhiteboardToolCluster(
+                            tools = tools,
+                            toolBtnSize = 38.dp,
+                            toolIconSize = 20.dp,
+                            onTools = onTools,
+                            onImage = onImage,
+                            onToggleRuler = onToggleRuler
                         )
                     }
-                    IconButton(onClick = onAi, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
-                        Icon(Icons.Default.AutoAwesome, "AI assistant", tint = Color(0xFF6965DB), modifier = Modifier.size(18.dp))
+                }
+
+                // Right Group: Pages overview, Search, Audio record, AI Assistant, Properties
+                Capsule {
+                    Row(
+                        Modifier.padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(onClick = onPages, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.GridView, "Pages overview", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onSearch, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Search, "Find on canvas", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onToggleAudioRecord, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                if (audioState.isRecording) Icons.Default.MicOff else Icons.Default.Mic,
+                                "Record audio note",
+                                tint = if (audioState.isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(onClick = onAi, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.AutoAwesome, "AI assistant", tint = Color(0xFF6965DB), modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = onToggleProps, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                TuneIcon,
+                                "Tool properties",
+                                tint = if (propsOpen) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        more?.invoke()
                     }
-                    IconButton(onClick = onToggleProps, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
-                        Icon(
-                            TuneIcon,
-                            "Tool properties",
-                            tint = if (propsOpen) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    more?.invoke()
                 }
             }
         }
