@@ -546,6 +546,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0x99000000.toInt()
     }
     private val eraserFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22000000 }
+    private val penCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0x88000000.toInt()
+    }
+    private val penCursorInner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val penCursorWhiteRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 2.5f * density; color = 0xAAFFFFFF.toInt()
+    }
     private val laserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
@@ -931,6 +940,22 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val r = tools.eraserSize * density / 2f
             canvas.drawCircle(cursorX, cursorY, r, eraserFill)
             canvas.drawCircle(cursorX, cursorY, r, eraserPaint)
+        } else if (hovering && cursorX >= 0 && mode == Mode.NONE) {
+            val hTool = effectiveHoverTool()
+            if (hTool == Tool.PEN || hTool == Tool.HIGHLIGHTER || hTool == Tool.SHAPE) {
+                val isHighlighter = hTool == Tool.HIGHLIGHTER
+                val r = if (isHighlighter) {
+                    (tools.highlighterSize * density / 2f).coerceIn(4f * density, 32f * density)
+                } else {
+                    (tools.penSize * density / 2f).coerceIn(2.5f * density, 20f * density)
+                }
+                val c = if (isHighlighter) tools.highlighterColor else tools.penColor
+                // Draw high-visibility dual ring (outer white, inner dark) with filled center
+                canvas.drawCircle(cursorX, cursorY, r + 0.5f * density, penCursorWhiteRing)
+                canvas.drawCircle(cursorX, cursorY, r, penCursorPaint)
+                penCursorInner.color = if (isHighlighter) (c and 0x00FFFFFF) or 0x66000000 else c
+                canvas.drawCircle(cursorX, cursorY, (r * 0.7f).coerceAtLeast(1.5f * density), penCursorInner)
+            }
         }
         drawLaser(canvas)
         drawRuler(canvas)
@@ -1127,8 +1152,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     override fun onHoverEvent(e: MotionEvent): Boolean {
-        if (!isPen(e, 0)) return super.onHoverEvent(e)
-        lastStylusTime = e.eventTime
+        val isStylus = isPen(e, 0)
+        val isMouse = e.isFromSource(InputDevice.SOURCE_CLASS_POINTER) || e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
+        if (!isStylus && !isMouse) return super.onHoverEvent(e)
+        if (isStylus) lastStylusTime = e.eventTime
         hoverButtons = e.buttonState
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
@@ -1141,7 +1168,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 cursorX = -1f
             }
         }
-        if (effectiveHoverTool() == Tool.ERASER || showingEraserCursor) surface.invalidate()
+        surface.invalidate()
         showingEraserCursor = hovering && effectiveHoverTool() == Tool.ERASER
         return true
     }

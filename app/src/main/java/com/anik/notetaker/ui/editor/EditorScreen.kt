@@ -98,6 +98,7 @@ import com.anik.notetaker.ink.EditorSession
 import com.anik.notetaker.ink.InkItem
 import com.anik.notetaker.ink.NoteCanvasView
 import com.anik.notetaker.ink.Tool
+import com.anik.notetaker.ink.ShapeKind
 import com.anik.notetaker.ink.TextItem
 import com.anik.notetaker.recognition.HandwritingRecognizer
 import com.anik.notetaker.ui.ColorPickerDialog
@@ -140,6 +141,10 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var showPages by remember { mutableStateOf(false) }
     var showAi by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
+    var showProps by remember { mutableStateOf(false) }
+    var showHelp by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
+    var menuDrawer by remember { mutableStateOf(false) }
     var styleFor by remember { mutableStateOf<Page?>(null) }
     var deleteFor by remember { mutableStateOf<Page?>(null) }
     var renaming by remember { mutableStateOf(false) }
@@ -248,7 +253,18 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 else { toolBeforeButton = tools.tool; tools.copy(tool = target) }
             }
         }
-        KeyBus.handler = { e -> handleKey(e, view, session, { tools }, { tools = it }, { showAi }) }
+        KeyBus.handler = { e ->
+            handleKey(
+                e, view, session,
+                getTools = { tools },
+                setTools = { tools = it },
+                aiOpen = { showAi },
+                onSearch = { showSearch = true },
+                onHelp = { showHelp = true },
+                onHome = onClose,
+                onPages = { showPages = true }
+            )
+        }
         onDispose {
             audioManager.release()
             collab?.close()
@@ -447,9 +463,17 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             pageLabel = if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else "",
             tools = tools, presets = presets, customColors = customColors,
             canUndo = canUndo, canRedo = canRedo, canPaste = view.canPaste,
+            propsOpen = showProps,
             onBack = onClose,
+            onMenu = { menuDrawer = true },
             onRename = { renaming = true },
-            onTools = { t -> tools = t; if (readOnly) readOnly = false },
+            onTools = { t ->
+                if (tools.tool == t.tool && (t.tool == Tool.PEN || t.tool == Tool.HIGHLIGHTER || t.tool == Tool.SHAPE || t.tool == Tool.ERASER)) {
+                    showProps = !showProps
+                }
+                tools = t
+                if (readOnly) readOnly = false
+            },
             onPenKind = { k -> tools = tools.copy(penKind = k, penSize = prefs.penSize(k)) },
             onCustomColor = { pickColor = true },
             onPreset = { i -> tools = presets[i].applyTo(tools); readOnly = false },
@@ -474,6 +498,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             onPages = { showPages = !showPages; if (showPages) showAi = false },
             onSearch = { showSearch = true },
             onAi = { showAi = !showAi; if (showAi) showPages = false },
+            onToggleProps = { showProps = !showProps },
             more = {
                 Box {
                     IconButton(onClick = { moreMenu = true }, modifier = Modifier.size(40.dp)) { MoreIcon() }
@@ -614,15 +639,26 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
 
-            val showProps = (tools.tool == Tool.PEN || tools.tool == Tool.HIGHLIGHTER || tools.tool == Tool.SHAPE || tools.tool == Tool.TEXT || tools.tool == Tool.LASSO || tools.tool == Tool.ERASER || selection != null)
+            val curPage = session.pages.getOrNull(pageIndex)
+            val curPaperColor = curPage?.paperColor ?: com.anik.notetaker.data.PaperColors.WHITE
+
             if (showProps) {
                 Box(Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 12.dp)) {
                     ExcalidrawPropertiesPanel(
                         tools = tools,
+                        currentPaperColor = curPaperColor,
                         customColors = customColors,
                         onTools = { t -> tools = t; if (readOnly) readOnly = false },
                         onPenKind = { k -> tools = tools.copy(penKind = k, penSize = prefs.penSize(k)) },
-                        onCustomColor = { pickColor = true }
+                        onPaperColor = { c ->
+                            curPage?.let { p ->
+                                scope.launch {
+                                    repo.updatePageStyle(p, Template.of(p.template), c, p.infinite)
+                                }
+                            }
+                        },
+                        onCustomColor = { pickColor = true },
+                        onClose = { showProps = false }
                     )
                 }
             }
@@ -836,12 +872,73 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 session.saveNow()
                 val ids = session.pages.map { it.id }
                 repo.search(q).filter { it.notebookId == notebookId }
-                    .mapNotNull { h -> ids.indexOf(h.pageId).takeIf { it >= 0 }?.let { NotebookHit(it, h.snippet) } }
-                    .sortedBy { it.index }
+                .mapNotNull { h -> ids.indexOf(h.pageId).takeIf { it >= 0 }?.let { NotebookHit(it, h.snippet) } }
+                .sortedBy { it.index }
             },
             onDismiss = { showSearch = false },
             onGo = { showSearch = false; view.scrollToPage(it, smooth = true) },
         )
+    }
+
+    if (menuDrawer) {
+        val cur = session.pages.getOrNull(pageIndex)
+        EditorMenuDialog(
+            notebookTitle = notebook?.title ?: "Notebook",
+            pageLabel = if ((pages?.size ?: 0) > 0) "Page ${pageIndex + 1} of ${pages?.size ?: 1}" else "",
+            curPageBookmarked = cur?.bookmarked == true,
+            currentPaperColor = cur?.paperColor ?: com.anik.notetaker.data.PaperColors.WHITE,
+            readOnly = readOnly,
+            laserActive = tools.tool == Tool.LASER,
+            collabActive = collab != null,
+            onHome = onClose,
+            onSavePdf = { savePdf.launch((notebook?.title ?: "notes") + ".pdf") },
+            onShareImage = { sharePagePng() },
+            onCollab = { showCollab = true },
+            onSearch = { showSearch = true },
+            onAllPages = { showPages = true; showAi = false },
+            onAddPage = { addPageAfter(null) },
+            onDuplicatePage = { cur?.let { p -> scope.launch { session.saveNow(); pendingScrollTo = repo.duplicatePage(p).id } } },
+            onRename = { renaming = true },
+            onPaperColor = { c ->
+                cur?.let { p ->
+                    scope.launch {
+                        repo.updatePageStyle(p, Template.of(p.template), c, p.infinite)
+                    }
+                }
+            },
+            onPageStyle = { styleFor = cur },
+            onBookmark = { cur?.let { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } } },
+            onResetCanvas = { confirmReset = true },
+            onDeletePage = {
+                if ((pages?.size ?: 0) <= 1) toast("A notebook needs at least one page") else deleteFor = cur
+            },
+            onInsertSticky = { view.insertSticky(com.anik.notetaker.ink.StickyItem.COLORS[0]) },
+            onScan = { startScan() },
+            onInsertPdf = { pdfInsert.launch(arrayOf("application/pdf")) },
+            onInsertImages = { imagesAsPages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onToggleLaser = { tools = tools.copy(tool = if (tools.tool == Tool.LASER) Tool.PEN else Tool.LASER) },
+            onToggleReadOnly = { readOnly = !readOnly },
+            onHelp = { showHelp = true },
+            onSettings = onSettings,
+            onDismiss = { menuDrawer = false }
+        )
+    }
+
+    if (showHelp) {
+        HelpShortcutsDialog(onDismiss = { showHelp = false })
+    }
+
+    if (confirmReset) {
+        ConfirmDialog(
+            title = "Reset the canvas?",
+            message = "All drawings, handwriting and items on this page will be cleared. (You can undo with Ctrl+Z).",
+            confirm = "Reset",
+            onDismiss = { confirmReset = false }
+        ) {
+            confirmReset = false
+            session.pages.getOrNull(pageIndex)?.let { session.clearPage(it.id) }
+            toast("Canvas reset. Tap Undo or Ctrl+Z to revert.")
+        }
     }
 
     // Remember the pen size per pen type.
@@ -851,7 +948,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 /**
  * Hardware keys. The Xiaomi Focus Pen's button arrives as NUMPAD_ADD from a Bluetooth device
  * named "Xiaomi Focus Pen"; hold = temporary eraser (or chosen tool), click = toggle.
- * Keyboard: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, Ctrl+C/X/V for selections, Delete, Esc, PgUp/PgDn.
+ * Keyboard: Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z, Ctrl+C/X/V for selections, Delete, Esc, PgUp/PgDn,
+ * single-key shortcuts: V, P, H, E, R, D, O, A, L, T, G, ?.
  */
 private fun handleKey(
     e: android.view.KeyEvent,
@@ -860,6 +958,10 @@ private fun handleKey(
     getTools: () -> com.anik.notetaker.ink.ToolState,
     setTools: (com.anik.notetaker.ink.ToolState) -> Unit,
     aiOpen: () -> Boolean,
+    onSearch: () -> Unit,
+    onHelp: () -> Unit,
+    onHome: () -> Unit,
+    onPages: () -> Unit,
 ): Boolean {
     val down = e.action == android.view.KeyEvent.ACTION_DOWN
     val fromPen = e.device?.name?.contains("Focus Pen", ignoreCase = true) == true
@@ -884,6 +986,49 @@ private fun handleKey(
     if (view.isEditingText) return false // typing on the page: keys belong to the text box
     if (aiOpen()) return false // let the AI text field have the keyboard
     val ctrl = e.isCtrlPressed
+
+    // Single-key shortcuts (when not holding ctrl)
+    if (!ctrl && !e.isAltPressed && !e.isMetaPressed) {
+        when (e.keyCode) {
+            android.view.KeyEvent.KEYCODE_V, android.view.KeyEvent.KEYCODE_1 -> {
+                setTools(getTools().copy(tool = Tool.LASSO)); return true
+            }
+            android.view.KeyEvent.KEYCODE_P, android.view.KeyEvent.KEYCODE_7 -> {
+                setTools(getTools().copy(tool = Tool.PEN)); return true
+            }
+            android.view.KeyEvent.KEYCODE_H, android.view.KeyEvent.KEYCODE_8 -> {
+                setTools(getTools().copy(tool = Tool.HIGHLIGHTER)); return true
+            }
+            android.view.KeyEvent.KEYCODE_E, android.view.KeyEvent.KEYCODE_0 -> {
+                setTools(getTools().copy(tool = Tool.ERASER)); return true
+            }
+            android.view.KeyEvent.KEYCODE_R, android.view.KeyEvent.KEYCODE_2 -> {
+                setTools(getTools().copy(tool = Tool.SHAPE, shapeKind = ShapeKind.RECT)); return true
+            }
+            android.view.KeyEvent.KEYCODE_D, android.view.KeyEvent.KEYCODE_3 -> {
+                setTools(getTools().copy(tool = Tool.SHAPE, shapeKind = ShapeKind.DIAMOND)); return true
+            }
+            android.view.KeyEvent.KEYCODE_O, android.view.KeyEvent.KEYCODE_4 -> {
+                setTools(getTools().copy(tool = Tool.SHAPE, shapeKind = ShapeKind.ELLIPSE)); return true
+            }
+            android.view.KeyEvent.KEYCODE_A, android.view.KeyEvent.KEYCODE_5 -> {
+                setTools(getTools().copy(tool = Tool.SHAPE, shapeKind = ShapeKind.ARROW)); return true
+            }
+            android.view.KeyEvent.KEYCODE_L, android.view.KeyEvent.KEYCODE_6 -> {
+                setTools(getTools().copy(tool = Tool.SHAPE, shapeKind = ShapeKind.LINE)); return true
+            }
+            android.view.KeyEvent.KEYCODE_T, android.view.KeyEvent.KEYCODE_9 -> {
+                setTools(getTools().copy(tool = Tool.TEXT)); return true
+            }
+            android.view.KeyEvent.KEYCODE_G -> {
+                onPages(); return true
+            }
+            android.view.KeyEvent.KEYCODE_SLASH -> {
+                if (e.isShiftPressed) { onHelp(); return true }
+            }
+        }
+    }
+
     return when {
         ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_Z && e.isShiftPressed -> { session.redo(); true }
         ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_Z -> { session.undo(); true }
@@ -892,6 +1037,8 @@ private fun handleKey(
         ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_X && view.hasSelection -> { view.cutSelection(); true }
         ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_V && view.canPaste -> { view.paste(); true }
         ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_D && view.hasSelection -> { view.duplicateSelection(); true }
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_F -> { onSearch(); true }
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_H -> { onHome(); true }
         (e.keyCode == android.view.KeyEvent.KEYCODE_DEL || e.keyCode == android.view.KeyEvent.KEYCODE_FORWARD_DEL) && view.hasSelection -> { view.deleteSelection(); true }
         e.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && view.hasSelection -> { view.clearSelection(); true }
         e.keyCode == android.view.KeyEvent.KEYCODE_PAGE_UP -> { view.scrollToPage((view.currentPageIndex - 1).coerceAtLeast(0), smooth = true); true }

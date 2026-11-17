@@ -31,10 +31,32 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkRemove
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.StickyNote2
+import androidx.compose.material.icons.filled.Wallpaper
 import com.anik.notetaker.data.PdfBookmark
 import com.anik.notetaker.data.PdfSource
 import androidx.compose.material3.AlertDialog
@@ -469,5 +491,235 @@ fun AiPanel(
                 }
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------- Notebook Drawer Menu & Shortcuts
+
+@Composable
+fun EditorMenuDialog(
+    notebookTitle: String,
+    pageLabel: String,
+    curPageBookmarked: Boolean,
+    currentPaperColor: Int = com.anik.notetaker.data.PaperColors.WHITE,
+    readOnly: Boolean,
+    laserActive: Boolean,
+    collabActive: Boolean,
+    onHome: () -> Unit,
+    onSavePdf: () -> Unit,
+    onShareImage: () -> Unit,
+    onCollab: () -> Unit,
+    onSearch: () -> Unit,
+    onAllPages: () -> Unit,
+    onAddPage: () -> Unit,
+    onDuplicatePage: () -> Unit,
+    onRename: () -> Unit,
+    onPaperColor: (Int) -> Unit,
+    onPageStyle: () -> Unit,
+    onBookmark: () -> Unit,
+    onResetCanvas: () -> Unit,
+    onDeletePage: () -> Unit,
+    onInsertSticky: () -> Unit,
+    onScan: () -> Unit,
+    onInsertPdf: () -> Unit,
+    onInsertImages: () -> Unit,
+    onToggleLaser: () -> Unit,
+    onToggleReadOnly: () -> Unit,
+    onHelp: () -> Unit,
+    onSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(notebookTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (pageLabel.isNotBlank()) {
+                        Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Close, "Close")
+                }
+            }
+        },
+        text = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                MenuSection("Storage & Export")
+                EditorMenuItem("All notebooks / Home", Icons.AutoMirrored.Filled.ArrowBack, shortcut = "Ctrl+H") { onDismiss(); onHome() }
+                EditorMenuItem("Save PDF to device…", Icons.Default.Download) { onDismiss(); onSavePdf() }
+                EditorMenuItem("Export page as image", Icons.Default.Image, shortcut = "Ctrl+Shift+E") { onDismiss(); onShareImage() }
+                EditorMenuItem(if (collabActive) "Shared live · invite…" else "Collaborate live…", Icons.Default.Groups) { onDismiss(); onCollab() }
+
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                MenuSection("Canvas & Tools")
+                EditorMenuItem("Find on canvas", Icons.Default.Search, shortcut = "Ctrl+F") { onDismiss(); onSearch() }
+                EditorMenuItem("All pages…", Icons.Default.GridView, shortcut = "G") { onDismiss(); onAllPages() }
+                EditorMenuItem("Help & shortcuts", HelpIcon, shortcut = "?") { onDismiss(); onHelp() }
+                EditorMenuItem("Reset the canvas", Icons.Default.Delete, danger = true) { onDismiss(); onResetCanvas() }
+
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                MenuSection("Preferences")
+                Text(
+                    "Canvas background",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 12.dp, top = 2.dp, bottom = 4.dp)
+                )
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    com.anik.notetaker.data.PaperColors.all.forEach { c ->
+                        val isSel = c == currentPaperColor
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(c))
+                                .border(
+                                    width = if (isSel) 2.5.dp else 1.dp,
+                                    color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onPaperColor(c) }
+                        )
+                    }
+                }
+                EditorMenuItem("Rename notebook…", Icons.Default.Edit) { onDismiss(); onRename() }
+                EditorMenuItem("Page template & paper…", Icons.Default.Wallpaper) { onDismiss(); onPageStyle() }
+                EditorMenuItem(if (curPageBookmarked) "Remove bookmark" else "Bookmark this page", Icons.Default.Bookmark) { onDismiss(); onBookmark() }
+                EditorMenuItem(if (laserActive) "Laser pointer: on" else "Laser pointer (presenting)", Icons.Default.FlashOn) { onDismiss(); onToggleLaser() }
+                EditorMenuItem(if (readOnly) "Turn off read-only" else "Read-only mode", if (readOnly) Icons.Default.LockOpen else Icons.Default.Lock) { onDismiss(); onToggleReadOnly() }
+                EditorMenuItem("Settings", Icons.Default.Settings) { onDismiss(); onSettings() }
+
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                MenuSection("Page Actions & Insert")
+                EditorMenuItem("Add page after this", Icons.Default.Add) { onDismiss(); onAddPage() }
+                EditorMenuItem("Duplicate this page", Icons.Default.ContentCopy) { onDismiss(); onDuplicatePage() }
+                EditorMenuItem("Delete this page", Icons.Default.Delete, danger = true) { onDismiss(); onDeletePage() }
+                EditorMenuItem("Sticky note", Icons.Default.StickyNote2) { onDismiss(); onInsertSticky() }
+                EditorMenuItem("Scan document…", Icons.Default.DocumentScanner) { onDismiss(); onScan() }
+                EditorMenuItem("PDF pages…", Icons.Default.PictureAsPdf) { onDismiss(); onInsertPdf() }
+                EditorMenuItem("Images as pages…", Icons.Default.Image) { onDismiss(); onInsertImages() }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+private fun EditorMenuItem(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    shortcut: String? = null,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Icon(icon, null, tint = color, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = color, fontWeight = if (danger) FontWeight.SemiBold else FontWeight.Normal)
+        }
+        if (shortcut != null) {
+            Text(
+                shortcut,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+            )
+        }
+    }
+}
+
+@Composable
+fun HelpShortcutsDialog(onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(HelpIcon, null, modifier = Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text("Help & Shortcuts")
+            }
+        },
+        text = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 500.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("GESTURES & STYLUS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                ShortcutRow("Focus Pen click", "Toggle between drawing tool & eraser")
+                ShortcutRow("Focus Pen hold", "Temporary eraser while drawing")
+                ShortcutRow("2-finger tap", "Undo last stroke")
+                ShortcutRow("3-finger tap", "Redo last stroke")
+                ShortcutRow("Hold end of stroke", "Convert rough drawing to shape")
+                ShortcutRow("Pinch 2 fingers", "Zoom canvas in / out")
+                ShortcutRow("Drag 2 fingers", "Pan / scroll page")
+
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("KEYBOARD SHORTCUTS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                ShortcutRow("P or 7", "Draw (Pen)")
+                ShortcutRow("H or 8", "Highlighter")
+                ShortcutRow("E or 0", "Eraser")
+                ShortcutRow("V or 1", "Select (Lasso)")
+                ShortcutRow("R or 2", "Rectangle shape")
+                ShortcutRow("D or 3", "Diamond shape")
+                ShortcutRow("O or 4", "Ellipse / Circle")
+                ShortcutRow("A or 5", "Arrow")
+                ShortcutRow("L or 6", "Line")
+                ShortcutRow("T or 9", "Text box")
+                ShortcutRow("Ctrl + Z", "Undo")
+                ShortcutRow("Ctrl + Y / Ctrl+Shift+Z", "Redo")
+                ShortcutRow("Ctrl + C / X / V", "Copy / Cut / Paste")
+                ShortcutRow("Ctrl + D", "Duplicate selection")
+                ShortcutRow("Delete", "Delete selection")
+                ShortcutRow("Ctrl + F", "Find on canvas")
+                ShortcutRow("?", "Show shortcuts help")
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Got it") } }
+    )
+}
+
+@Composable
+private fun ShortcutRow(key: String, desc: String) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)) {
+            Text(key, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
     }
 }
