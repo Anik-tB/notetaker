@@ -171,29 +171,28 @@ fun EditorTopBar(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left Group: Back + Title / Page label + Menu button
+            // Left Group: Standalone Excalidraw menu square pill (and title on wide landscape)
             Capsule {
                 Row(
-                    Modifier.padding(horizontal = 4.dp),
+                    Modifier.padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", modifier = Modifier.size(18.dp))
+                    IconButton(onClick = onPages, modifier = Modifier.size(if (isPortrait) 36.dp else 40.dp)) {
+                        Icon(MenuIcon, "Menu", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
                     }
-                    Column(
-                        Modifier
-                            .widthIn(min = 36.dp, max = if (isPortrait) 86.dp else 160.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onRename)
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (pageLabel.isNotBlank() && !isPortrait) {
-                            Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (!isPortrait) {
+                        Column(
+                            Modifier
+                                .widthIn(min = 36.dp, max = 150.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onRename)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (pageLabel.isNotBlank()) {
+                                Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
-                    }
-                    IconButton(onClick = onPages, modifier = Modifier.size(if (isPortrait) 34.dp else 38.dp)) {
-                        Icon(MenuIcon, "Menu", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -657,8 +656,9 @@ fun ExcalToolButton(
     iconSize: Dp = 20.dp,
     onClick: () -> Unit
 ) {
-    val activeBg = Color(0xFFECECFC)
-    val activeTint = Color(0xFF6965DB)
+    val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val activeBg = if (isDark) Color(0xFF363654) else Color(0xFFECECFC)
+    val activeTint = if (isDark) Color(0xFFA5A1F2) else Color(0xFF6965DB)
     val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
@@ -972,18 +972,22 @@ fun BottomHistoryZoomDock(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
+            val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val minimapActiveBg = if (isDark) Color(0xFF363654) else Color(0xFFECECFC)
+            val minimapActiveTint = if (isDark) Color(0xFFA5A1F2) else Color(0xFF6965DB)
+
             IconButton(
                 onClick = onToggleMinimap,
                 modifier = Modifier
                     .size(34.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (minimapOpen) Color(0xFFECECFC) else Color.Transparent)
+                    .background(if (minimapOpen) minimapActiveBg else Color.Transparent)
             ) {
                 Icon(
                     MinimapIcon,
                     "Toggle minimap",
                     modifier = Modifier.size(18.dp),
-                    tint = if (minimapOpen) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = if (minimapOpen) minimapActiveTint else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
