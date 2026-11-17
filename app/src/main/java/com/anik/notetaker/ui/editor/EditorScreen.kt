@@ -582,7 +582,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
 
-            val curPage = session.pages.getOrNull(pageIndex)
+            val curPage = view.currentPage ?: session.pages.getOrNull(pageIndex)
             val curPaperColor = curPage?.paperColor ?: com.anik.notetaker.data.PaperColors.WHITE
 
             if (showProps) {
@@ -594,7 +594,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                         onTools = { t -> tools = t; if (readOnly) readOnly = false },
                         onPenKind = { k -> tools = tools.copy(penKind = k, penSize = prefs.penSize(k)) },
                         onPaperColor = { c ->
-                            curPage?.let { p ->
+                            val target = view.currentPage ?: curPage
+                            target?.let { p ->
                                 scope.launch {
                                     repo.updatePageStyle(p, Template.of(p.template), c, p.infinite)
                                 }
@@ -824,10 +825,10 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     }
 
     if (menuDrawer) {
-        val cur = session.pages.getOrNull(pageIndex)
+        val cur = view.currentPage ?: session.pages.getOrNull(pageIndex)
         EditorMenuDialog(
             notebookTitle = notebook?.title ?: "Notebook",
-            pageLabel = if ((pages?.size ?: 0) > 0) "Page ${pageIndex + 1} of ${pages?.size ?: 1}" else "",
+            pageLabel = if ((pages?.size ?: 0) > 0) "Page ${(cur?.position ?: pageIndex) + 1} of ${pages?.size ?: 1}" else "",
             curPageBookmarked = cur?.bookmarked == true,
             currentPaperColor = cur?.paperColor ?: com.anik.notetaker.data.PaperColors.WHITE,
             readOnly = readOnly,
@@ -843,7 +844,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             onDuplicatePage = { cur?.let { p -> scope.launch { session.saveNow(); pendingScrollTo = repo.duplicatePage(p).id } } },
             onRename = { renaming = true },
             onPaperColor = { c ->
-                cur?.let { p ->
+                val target = view.currentPage ?: cur
+                target?.let { p ->
                     scope.launch {
                         repo.updatePageStyle(p, Template.of(p.template), c, p.infinite)
                     }

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
@@ -67,11 +68,13 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
 import com.anik.notetaker.audio.AudioState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -81,6 +84,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1043,58 +1047,85 @@ fun ExcalidrawPropertiesPanel(
                     // Pen / Shape / Draw
                     // Stroke color section
                     Text("Stroke color", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val colors = (EXCAL_STROKE_COLORS + customColors.takeLast(2)).distinct()
-                        colors.forEach { c ->
-                            val isSel = c == tools.penColor
+                    @OptIn(ExperimentalMaterial3Api::class)
+                    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val colors = (EXCAL_STROKE_COLORS + customColors.takeLast(2)).distinct()
+                            colors.forEach { c ->
+                                val isSel = c == tools.penColor
+                                Box(
+                                    Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(Color(c))
+                                        .border(
+                                            width = if (isSel) 2.5.dp else 1.dp,
+                                            color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
+                                            shape = RoundedCornerShape(7.dp)
+                                        )
+                                        .clickable { onTools(tools.copy(penColor = c)) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSel) {
+                                        val dark = (0.299 * Color(c).red + 0.587 * Color(c).green + 0.114 * Color(c).blue) < 0.5
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = if (dark) Color.White else Color.Black,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Box(
                                 Modifier
-                                    .size(26.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(c))
-                                    .border(
-                                        width = if (isSel) 2.5.dp else 1.dp,
-                                        color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
-                                    .clickable { onTools(tools.copy(penColor = c)) }
-                            )
-                        }
-                        Box(
-                            Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
-                                .clickable(onClick = onCustomColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Palette, "Custom color", modifier = Modifier.size(15.dp))
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(7.dp))
+                                    .clickable(onClick = onCustomColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Palette, "Custom color", modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
 
                     // Background / Paper color section (WORKING ONCLICK!)
                     Text("Canvas background", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PaperColors.all.forEach { c ->
-                            val isSel = c == currentPaperColor
-                            Box(
-                                Modifier
-                                    .size(26.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(c))
-                                    .border(
-                                        width = if (isSel) 2.5.dp else 1.dp,
-                                        color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
-                                    .clickable { onPaperColor(c) }
-                            )
+                    @OptIn(ExperimentalMaterial3Api::class)
+                    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PaperColors.all.forEach { c ->
+                                val isSel = c == currentPaperColor
+                                Box(
+                                    Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(Color(c))
+                                        .border(
+                                            width = if (isSel) 2.5.dp else 1.dp,
+                                            color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
+                                            shape = RoundedCornerShape(7.dp)
+                                        )
+                                        .clickable { onPaperColor(c) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isSel) {
+                                        Icon(
+                                            Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = if (PaperColors.isDark(c)) Color.White else Color.Black,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

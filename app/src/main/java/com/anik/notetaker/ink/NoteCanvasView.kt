@@ -557,21 +557,6 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0x99000000.toInt()
     }
     private val eraserFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22000000 }
-    private val penCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 1.2f * density; color = 0xAA000000.toInt()
-    }
-    private val penCursorInner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
-    private val penCursorWhiteRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 2.2f * density; color = 0xCCFFFFFF.toInt()
-    }
-    private val penCenterWhiteDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL; color = Color.WHITE
-    }
-    private val penCenterColorDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-    }
     private val laserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
@@ -1010,52 +995,6 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val r = tools.eraserSize * density / 2f
             canvas.drawCircle(cursorX, cursorY, r, eraserFill)
             canvas.drawCircle(cursorX, cursorY, r, eraserPaint)
-            // Precise center pinpoint
-            canvas.drawCircle(cursorX, cursorY, 2f * density, penCenterWhiteDot)
-            penCenterColorDot.color = 0xFFD93025.toInt()
-            canvas.drawCircle(cursorX, cursorY, 1.2f * density, penCenterColorDot)
-        } else if (cursorX >= 0 && (hovering || mode == Mode.INK)) {
-            val hTool = if (mode == Mode.INK) tools.tool else effectiveHoverTool()
-            when (hTool) {
-                Tool.PEN, Tool.HIGHLIGHTER -> {
-                    val isHighlighter = hTool == Tool.HIGHLIGHTER
-                    val r = if (isHighlighter) {
-                        (tools.highlighterSize * density / 2f).coerceIn(4f * density, 32f * density)
-                    } else {
-                        (tools.penSize * density / 2f).coerceIn(2.5f * density, 24f * density)
-                    }
-                    val c = if (isHighlighter) tools.highlighterColor else tools.penColor
-
-                    // 1. Precise outer size-indicator ring (dual ring for visibility on any background)
-                    canvas.drawCircle(cursorX, cursorY, r + 0.5f * density, penCursorWhiteRing)
-                    penCursorPaint.color = 0xAA000000.toInt()
-                    canvas.drawCircle(cursorX, cursorY, r, penCursorPaint)
-
-                    // 2. High-precision center pinpoint dot (exact contact coordinate)
-                    canvas.drawCircle(cursorX, cursorY, 2f * density, penCenterWhiteDot)
-                    penCenterColorDot.color = c
-                    canvas.drawCircle(cursorX, cursorY, 1.2f * density, penCenterColorDot)
-                }
-                Tool.SHAPE -> {
-                    // Precision crosshair + center targeting dot for shape accuracy
-                    val arm = 6f * density
-                    penCursorPaint.color = tools.penColor
-                    penCursorPaint.strokeWidth = 1.2f * density
-                    canvas.drawLine(cursorX - arm, cursorY, cursorX - 2f * density, cursorY, penCursorPaint)
-                    canvas.drawLine(cursorX + 2f * density, cursorY, cursorX + arm, cursorY, penCursorPaint)
-                    canvas.drawLine(cursorX, cursorY - arm, cursorX, cursorY - 2f * density, penCursorPaint)
-                    canvas.drawLine(cursorX, cursorY + 2f * density, cursorX, cursorY + arm, penCursorPaint)
-                    canvas.drawCircle(cursorX, cursorY, 2f * density, penCenterWhiteDot)
-                    penCenterColorDot.color = tools.penColor
-                    canvas.drawCircle(cursorX, cursorY, 1.2f * density, penCenterColorDot)
-                }
-                else -> {
-                    // Precision dot for lasso / other tools
-                    canvas.drawCircle(cursorX, cursorY, 2.2f * density, penCenterWhiteDot)
-                    penCenterColorDot.color = 0xFF2F6BFF.toInt()
-                    canvas.drawCircle(cursorX, cursorY, 1.3f * density, penCenterColorDot)
-                }
-            }
         }
         drawLaser(canvas)
         drawRuler(canvas)
@@ -1295,8 +1234,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 cursorY = -1f
             }
         }
-        overlayView.invalidate()
-        showingEraserCursor = hovering && effectiveHoverTool() == Tool.ERASER
+        val isEraserHover = hovering && effectiveHoverTool() == Tool.ERASER
+        if (isEraserHover || showingEraserCursor) {
+            overlayView.invalidate()
+        }
+        showingEraserCursor = isEraserHover
         return true
     }
 
@@ -1517,8 +1459,6 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             sink.strokePoint(p.x, p.y, e.getPressure(idx))
         }
         requestUnbufferedDispatch(e)
-        cursorX = inputX; cursorY = inputY
-        overlayView.invalidate()
         mode = Mode.INK
         holdPoints.clear()
         if (tools.holdToShape && tool != Tool.SHAPE) {
@@ -1533,8 +1473,6 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val edge = rulerActiveEdge
         val inputX = if (edge != null) snapToRuler(e.getX(idx), e.getY(idx), edge).x else e.getX(idx)
         val inputY = if (edge != null) snapToRuler(e.getX(idx), e.getY(idx), edge).y else e.getY(idx)
-        cursorX = inputX; cursorY = inputY
-        overlayView.invalidate()
         predictor.record(e)
         val prediction = predictor.predict()
         try {
@@ -1603,7 +1541,6 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             }
         }
         strokeId = null
-        overlayView.invalidate()
     }
 
     private fun startShape(x: Float, y: Float) {

@@ -25,14 +25,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -106,13 +109,15 @@ fun TemplatePreview(template: Template, paper: Int, modifier: Modifier = Modifie
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun TemplatePicker(template: Template, paper: Int, onTemplate: (Template) -> Unit, onPaper: (Int) -> Unit) {
     Text("Paper", style = MaterialTheme.typography.titleSmall)
     Spacer(Modifier.height(6.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PaperColors.all.forEach { ColorDot(it, it == paper) { onPaper(it) } }
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PaperColors.all.forEach { ColorDot(it, it == paper) { onPaper(it) } }
+        }
     }
     Spacer(Modifier.height(14.dp))
     Text("Template", style = MaterialTheme.typography.titleSmall)
@@ -151,8 +156,11 @@ fun NewNotebookDialog(onDismiss: () -> Unit, onCreate: (NewNotebookSpec) -> Unit
                 Spacer(Modifier.height(14.dp))
                 Text("Cover", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CoverColors.all.forEach { ColorDot(it, it == cover) { cover = it } }
+                @OptIn(ExperimentalMaterial3Api::class)
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CoverColors.all.forEach { ColorDot(it, it == cover) { cover = it } }
+                    }
                 }
                 Spacer(Modifier.height(14.dp))
                 Text("Page size", style = MaterialTheme.typography.titleSmall)
