@@ -1147,8 +1147,9 @@
 
   // ------------------------------------------------------------------ frame
 
+  const isEditing = () => { const ed = $("editor"); return !!(ed && !ed.classList.contains("hidden")); };
   let pending = false;
-  function render() { if (!pending && code) { pending = true; requestAnimationFrame(draw); } }
+  function render() { if (!pending && (code || isEditing())) { pending = true; requestAnimationFrame(draw); } }
   const deskColor = () => getComputedStyle(document.documentElement).getPropertyValue("--desk").trim() || "#e9eaed";
   let desk = "#e9eaed";
 
@@ -1411,7 +1412,7 @@
     const mctx = mm.getContext("2d");
     const mw = mm.width, mh = mm.height;
     mctx.clearRect(0, 0, mw, mh);
-    const s = currentSlot();
+    const s = currentSlot() || slots[0];
     if (!s) return;
     const pw = s.page.w, ph = s.page.h;
     const scale = Math.min(mw / pw, mh / ph) * 0.9;
@@ -1443,11 +1444,13 @@
       }
     }
 
-    const vx = ox + (camX - s.x) * scale;
-    const vy = oy + (camY - s.y) * scale;
-    const vw = (W / zoom) * scale;
-    const vh = (H / zoom) * scale;
-    mctx.fillStyle = "rgba(105, 101, 219, 0.15)";
+    const relLeft = (camX / zoom) - s.left;
+    const relTop = (camY / zoom) - s.top;
+    const vx = Math.max(0, ox + relLeft * scale);
+    const vy = Math.max(0, oy + relTop * scale);
+    const vw = Math.min(mw - vx, (W / zoom) * scale);
+    const vh = Math.min(mh - vy, (H / zoom) * scale);
+    mctx.fillStyle = "rgba(105, 101, 219, 0.18)";
     mctx.fillRect(vx, vy, vw, vh);
     mctx.strokeStyle = "#6965db";
     mctx.lineWidth = 1.5;
@@ -2764,7 +2767,7 @@
   window.addEventListener("keydown", e => {
     if (editing && e.key === "Escape") { e.preventDefault(); closeText(true); return; }
     const field = e.target.tagName === "INPUT" || (e.target.tagName === "TEXTAREA" && e.target !== ta);
-    if (!code || editing || field || !$("modal").classList.contains("hidden")) return;
+    if ((!code && !isEditing()) || editing || field || !$("modal").classList.contains("hidden")) return;
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (mod && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && k === "y") { e.preventDefault(); redo(); return; }
@@ -3799,7 +3802,14 @@
   $("img-btn").onclick = () => $("file-image").click();
   $("file-image").onchange = e => { const f = e.target.files[0]; e.target.value = ""; insertImageFile(f); };
   $("file-pdf").onchange = e => { const f = e.target.files[0]; e.target.value = ""; importPdf(f); };
-  $("back").onclick = () => { channel && channel.send("bye", { u: me.id }); location.hash = ""; location.reload(); };
+  const goHome = () => {
+    if (channel) channel.send("bye", { u: me.id });
+    location.hash = "";
+    showHome();
+  };
+  if ($("back")) $("back").onclick = goHome;
+  const hb = $("home-btn");
+  if (hb) hb.onclick = goHome;
   $("title").onclick = renameBoard;
 
   const lockBtn = $("tool-lock");
@@ -3830,17 +3840,24 @@
   const mmCanvas = $("minimap-canvas");
   if (mmCanvas) {
     const handleMm = e => {
-      const s = currentSlot(); if (!s) return;
+      const s = currentSlot() || slots[0]; if (!s) return;
       const rect = mmCanvas.getBoundingClientRect();
       const mx = e.clientX - rect.left, my = e.clientY - rect.top;
       const mw = mmCanvas.width, mh = mmCanvas.height;
       const pw = s.page.w, ph = s.page.h;
       const scale = Math.min(mw / pw, mh / ph) * 0.9;
       const ox = (mw - pw * scale) / 2, oy = (mh - ph * scale) / 2;
-      const targetX = s.x + (mx - ox) / scale - (W / zoom) / 2;
-      const targetY = s.y + (my - oy) / scale - (H / zoom) / 2;
-      scrollTo(targetY, targetX);
-      moved();
+      const pageX = clamp((mx - ox) / scale, 0, pw);
+      const pageY = clamp((my - oy) / scale, 0, ph);
+      const targetX = (s.left + pageX) * zoom - W / 2;
+      const targetY = (s.top + pageY) * zoom - H / 2;
+      if (!Number.isNaN(targetX) && !Number.isNaN(targetY)) {
+        camX = targetX;
+        camY = targetY;
+        clampCam();
+        render();
+        renderMinimap();
+      }
     };
     mmCanvas.addEventListener("pointerdown", e => {
       handleMm(e);
@@ -4005,7 +4022,8 @@
     const act = a.dataset.act;
     if (!act) return;
     ({
-      open: () => $("back").click(),
+      home: goHome,
+      open: goHome,
       save: () => { exportJson(); toast("Saved", 1200); },
       png: exportPng,
       pdf: exportPdf,
@@ -4030,7 +4048,6 @@
       paste: () => paste(), "select-all": selectAllOnPage,
     })[act]?.();
   });
-  const isEditing = () => !$("editor").classList.contains("hidden");
   window.addEventListener("resize", () => { if (isEditing()) resize(); });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { desk = deskColor(); render(); });
 
@@ -4128,6 +4145,8 @@
     if (c) start(); else showHome();
   };
   $("new-nb").onclick = newNotebookDialog;
+  const twb = $("try-whiteboard");
+  if (twb) twb.onclick = () => openLocalEditor();
   const btc = $("back-to-canvas");
   if (btc) btc.onclick = () => {
     if (code) openEditor(code);
@@ -4137,16 +4156,22 @@
   async function start() {
     refreshMe();
     if (auth.user) initUserChannel();
-    const c = parseCode(location.hash.slice(1));
+    const hash = location.hash.slice(1);
+    const c = parseCode(hash);
     if (c) {
       try {
         await openEditor(c);
         return;
       } catch (e) {
         console.warn("Could not join shared notebook:", e);
+        location.hash = "";
       }
     }
-    openLocalEditor();
+    if (hash === "whiteboard") {
+      openLocalEditor();
+      return;
+    }
+    showHome();
   }
   start();
 })();
