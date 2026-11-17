@@ -125,7 +125,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     val zoomScale: Float get() = zoom
 
-    fun redrawOverlay() = surface.postInvalidateOnAnimation()
+    fun redrawOverlay() = overlayView.postInvalidateOnAnimation()
 
     /** Page and the page point at the centre of the screen (what this user is looking at). */
     fun viewport(): Triple<Long, Float, Float>? {
@@ -172,6 +172,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val renderer = ItemRenderer()
 
     private val surface = Surface(context)
+    private inner class OverlayView(context: Context) : View(context) {
+        init {
+            isClickable = false
+            isFocusable = false
+        }
+        override fun onDraw(canvas: Canvas) {
+            drawOverlays(canvas)
+        }
+    }
+    private val overlayView = OverlayView(context)
     private var inProgress = newInProgressView()
 
     private fun newInProgressView() = InProgressStrokesView(context).also { v ->
@@ -262,6 +272,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     init {
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(inProgress, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(overlayView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         isFocusable = true
         isFocusableInTouchMode = true
     }
@@ -547,13 +558,19 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
     private val eraserFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22000000 }
     private val penCursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0x88000000.toInt()
+        style = Paint.Style.STROKE; strokeWidth = 1.2f * density; color = 0xAA000000.toInt()
     }
     private val penCursorInner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
     private val penCursorWhiteRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 2.5f * density; color = 0xAAFFFFFF.toInt()
+        style = Paint.Style.STROKE; strokeWidth = 2.2f * density; color = 0xCCFFFFFF.toInt()
+    }
+    private val penCenterWhiteDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL; color = Color.WHITE
+    }
+    private val penCenterColorDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
     private val laserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
@@ -780,7 +797,6 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     canvas.restore()
                 }
             }
-            drawOverlays(canvas)
             positionTextEditor()
             if (deferred) postInvalidateOnAnimation()
             if (frame % 60 == 0L) releaseOffscreenTiles()
@@ -994,21 +1010,51 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val r = tools.eraserSize * density / 2f
             canvas.drawCircle(cursorX, cursorY, r, eraserFill)
             canvas.drawCircle(cursorX, cursorY, r, eraserPaint)
+            // Precise center pinpoint
+            canvas.drawCircle(cursorX, cursorY, 2f * density, penCenterWhiteDot)
+            penCenterColorDot.color = 0xFFD93025.toInt()
+            canvas.drawCircle(cursorX, cursorY, 1.2f * density, penCenterColorDot)
         } else if (hovering && cursorX >= 0 && mode == Mode.NONE) {
             val hTool = effectiveHoverTool()
-            if (hTool == Tool.PEN || hTool == Tool.HIGHLIGHTER || hTool == Tool.SHAPE) {
-                val isHighlighter = hTool == Tool.HIGHLIGHTER
-                val r = if (isHighlighter) {
-                    (tools.highlighterSize * density / 2f).coerceIn(4f * density, 32f * density)
-                } else {
-                    (tools.penSize * density / 2f).coerceIn(2.5f * density, 20f * density)
+            when (hTool) {
+                Tool.PEN, Tool.HIGHLIGHTER -> {
+                    val isHighlighter = hTool == Tool.HIGHLIGHTER
+                    val r = if (isHighlighter) {
+                        (tools.highlighterSize * density / 2f).coerceIn(4f * density, 32f * density)
+                    } else {
+                        (tools.penSize * density / 2f).coerceIn(2.5f * density, 24f * density)
+                    }
+                    val c = if (isHighlighter) tools.highlighterColor else tools.penColor
+
+                    // 1. Precise outer size-indicator ring (dual ring for visibility on any background)
+                    canvas.drawCircle(cursorX, cursorY, r + 0.5f * density, penCursorWhiteRing)
+                    penCursorPaint.color = 0xAA000000.toInt()
+                    canvas.drawCircle(cursorX, cursorY, r, penCursorPaint)
+
+                    // 2. High-precision center pinpoint dot (exact contact coordinate)
+                    canvas.drawCircle(cursorX, cursorY, 2f * density, penCenterWhiteDot)
+                    penCenterColorDot.color = c
+                    canvas.drawCircle(cursorX, cursorY, 1.2f * density, penCenterColorDot)
                 }
-                val c = if (isHighlighter) tools.highlighterColor else tools.penColor
-                // Draw high-visibility dual ring (outer white, inner dark) with filled center
-                canvas.drawCircle(cursorX, cursorY, r + 0.5f * density, penCursorWhiteRing)
-                canvas.drawCircle(cursorX, cursorY, r, penCursorPaint)
-                penCursorInner.color = if (isHighlighter) (c and 0x00FFFFFF) or 0x66000000 else c
-                canvas.drawCircle(cursorX, cursorY, (r * 0.7f).coerceAtLeast(1.5f * density), penCursorInner)
+                Tool.SHAPE -> {
+                    // Precision crosshair + center targeting dot for shape accuracy
+                    val arm = 6f * density
+                    penCursorPaint.color = tools.penColor
+                    penCursorPaint.strokeWidth = 1.2f * density
+                    canvas.drawLine(cursorX - arm, cursorY, cursorX - 2f * density, cursorY, penCursorPaint)
+                    canvas.drawLine(cursorX + 2f * density, cursorY, cursorX + arm, cursorY, penCursorPaint)
+                    canvas.drawLine(cursorX, cursorY - arm, cursorX, cursorY - 2f * density, penCursorPaint)
+                    canvas.drawLine(cursorX, cursorY + 2f * density, cursorX, cursorY + arm, penCursorPaint)
+                    canvas.drawCircle(cursorX, cursorY, 2f * density, penCenterWhiteDot)
+                    penCenterColorDot.color = tools.penColor
+                    canvas.drawCircle(cursorX, cursorY, 1.2f * density, penCenterColorDot)
+                }
+                else -> {
+                    // Precision dot for lasso / other tools
+                    canvas.drawCircle(cursorX, cursorY, 2.2f * density, penCenterWhiteDot)
+                    penCenterColorDot.color = 0xFF2F6BFF.toInt()
+                    canvas.drawCircle(cursorX, cursorY, 1.3f * density, penCenterColorDot)
+                }
             }
         }
         drawLaser(canvas)
@@ -1016,8 +1062,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         peerOverlay?.invoke(canvas)
     }
 
+    private var lastReportCursorTime = 0L
     private fun reportCursor(x: Float, y: Float) {
         val sink = liveSink ?: return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastReportCursorTime < 30L) return
+        lastReportCursorTime = now
         val slot = slotAt(x, y) ?: return
         val p = toPage(slot, x, y)
         sink.cursor(slot.page.id, p.x, p.y)
@@ -1111,6 +1161,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 scroller.forceFinished(true)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+                    requestUnbufferedDispatch(e)
+                }
                 if (textEdit != null) {
                     // Touching the page while typing: keep the text and stop there.
                     finishTextEdit()
@@ -1181,7 +1234,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     val dy = e.getY(idx) - rulerLastTouchY
                     rulerX += dx; rulerY += dy
                     rulerLastTouchX = e.getX(idx); rulerLastTouchY = e.getY(idx)
-                    surface.invalidate()
+                    overlayView.invalidate()
                     return true
                 }
                 if (rulerRotating) {
@@ -1191,7 +1244,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     val nearest = kotlin.math.round(newAngle / 45f) * 45f
                     if (kotlin.math.abs(newAngle - nearest) < 3.5f) newAngle = nearest
                     rulerAngleDeg = newAngle
-                    surface.invalidate()
+                    overlayView.invalidate()
                     return true
                 }
                 if (mode == Mode.GESTURE) gesture(e) else penMove(e)
@@ -1225,6 +1278,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val isStylus = isPen(e, 0)
         val isMouse = e.isFromSource(InputDevice.SOURCE_CLASS_POINTER) || e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE
         if (!isStylus && !isMouse) return super.onHoverEvent(e)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+            requestUnbufferedDispatch(e)
+        }
         if (isStylus) lastStylusTime = e.eventTime
         hoverButtons = e.buttonState
         when (e.actionMasked) {
@@ -1236,9 +1292,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_HOVER_EXIT -> {
                 hovering = false
                 cursorX = -1f
+                cursorY = -1f
             }
         }
-        surface.invalidate()
+        overlayView.invalidate()
         showingEraserCursor = hovering && effectiveHoverTool() == Tool.ERASER
         return true
     }
@@ -1258,6 +1315,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private fun isDrawingTool(t: Tool) = t != Tool.HAND
 
     private fun beginPen(e: MotionEvent, idx: Int, finger: Boolean, force: Tool? = null) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
+            requestUnbufferedDispatch(e)
+        }
         activePointer = e.getPointerId(idx)
         fingerInk = finger
         penDownTime = e.eventTime
@@ -1361,7 +1421,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             Mode.SHAPE_DRAG -> {
                 shapeCurX = e.getX(idx)
                 shapeCurY = e.getY(idx)
-                surface.invalidate()
+                overlayView.invalidate()
             }
             Mode.SEL_MOVE -> {
                 if (!selDragging && hypot(e.getX(idx) - downX, e.getY(idx) - downY) > touchSlop) {
@@ -1392,7 +1452,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         when (mode) {
             Mode.INK -> inkUp(e, cancelled)
             Mode.ERASE -> eraseUp()
-            Mode.LASSO -> if (cancelled) { lassoSlot = null; marqueeActive = false; surface.invalidate() } else marqueeUp()
+            Mode.LASSO -> if (cancelled) { lassoSlot = null; marqueeActive = false; overlayView.invalidate() } else marqueeUp()
             Mode.SHAPE_DRAG -> commitShapeDrag(cancelled)
             Mode.SEL_MOVE -> {
                 if (!cancelled && !selDragging && selTapSelects) tapInsideSelection(downX, downY)
@@ -1851,7 +1911,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (lassoSlot == null) return
         marqueeX = e.getX(idx); marqueeY = e.getY(idx)
         if (!marqueeActive && hypot(marqueeX - downX, marqueeY - downY) > touchSlop) marqueeActive = true
-        if (marqueeActive) surface.invalidate()
+        if (marqueeActive) overlayView.invalidate()
     }
 
     private fun marqueeUp() {
@@ -1859,7 +1919,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         lassoSlot = null
         val wasActive = marqueeActive
         marqueeActive = false
-        surface.invalidate()
+        overlayView.invalidate()
         if (!wasActive) return // a tap on empty paper: the old selection is already cleared
         val content = session?.content(slot.page.id) ?: return
         val a = toPage(slot, downX, downY)
@@ -2328,10 +2388,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             laser += LaserPoint((e.getHistoricalX(idx, h) + camX) / zoom, (e.getHistoricalY(idx, h) + camY) / zoom, e.getHistoricalEventTime(h), false)
         }
         laser += LaserPoint((e.getX(idx) + camX) / zoom, (e.getY(idx) + camY) / zoom, e.eventTime, false)
-        surface.invalidate()
+        overlayView.invalidate()
     }
 
-    private fun laserUp() = surface.invalidate()
+    private fun laserUp() = overlayView.invalidate()
 
     private fun drawLaser(canvas: Canvas) {
         if (laser.isEmpty()) return
@@ -2353,7 +2413,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 canvas.drawLine(a.x * zoom - camX, a.y * zoom - camY, b.x * zoom - camX, b.y * zoom - camY, laserPaint)
             }
         }
-        if (laser.isNotEmpty()) surface.postInvalidateOnAnimation()
+        if (laser.isNotEmpty()) overlayView.postInvalidateOnAnimation()
     }
 
     // ------------------------------------------------------------------ finger gestures
