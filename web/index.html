@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=2.5">
+<link rel="stylesheet" href="style.css?v=3.0">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="preload" href="fonts/Excalifont-Regular.woff2" as="font" type="font/woff2" crossorigin>
 </head>
@@ -48,6 +48,7 @@
     <div class="hero">
       <div><h1 id="greet">Welcome back</h1><p>Pick up where you left off, or start something new.</p></div>
       <div class="hero-actions">
+        <button id="back-to-canvas" class="btn secondary lg"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Back to canvas</button>
         <button id="join-btn" class="btn secondary lg"><svg class="i" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5M15 12H3"/></svg>Join with code</button>
         <button id="new-nb" class="btn primary lg"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New notebook</button>
       </div>
@@ -79,11 +80,11 @@
       <button id="menu-btn" class="pill excal-square-btn" data-tip="Main menu" aria-label="Main menu">
         <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
       </button>
-      <div class="pill excal-title-pill" id="title-pill">
+      <div class="pill excal-title-pill hidden" id="title-pill">
         <button id="back" class="tool small-back" data-tip="All notebooks" aria-label="All notebooks"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
         <span class="vsep"></span>
         <span id="status-dot" class="dot"></span>
-        <span id="title" data-tip="Rename notebook">NoteTaker Live</span>
+        <span id="title" data-tip="Rename notebook">Whiteboard</span>
       </div>
     </div>
 
@@ -317,7 +318,7 @@
 <div id="tasks"></div>
 
 <script src="config.js"></script>
-<script src="app.js?v=2.5"></script>
+<script src="app.js?v=3.0"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {

@@ -1526,9 +1526,18 @@
 
   // ------------------------------------------------------------------ local edits, outbox, undo
 
+  function saveLocal() {
+    if (code) return;
+    const pm = items.get("page-1");
+    if (!pm) return;
+    const arr = [...pm.values()].map(it => ({ id: it.id, data: it.data }));
+    store.set("nt.local_items", arr);
+  }
+
   function commit(key, removed, added, record = true) {
     const addedIds = new Set(added.map(i => i.id));
     applyChange(key, removed.map(i => i.id), added);
+    if (!code) saveLocal();
     if (record) { undoStack.push({ key, removed, added }); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0; }
     const del = removed.filter(i => !addedIds.has(i.id) && !isLocalImg(i));
     const sendable = added.filter(i => !isLocalImg(i));
@@ -1553,6 +1562,7 @@
   }
   async function flush() {
     if (flushing) { scheduleFlush(false, 300); return; }
+    if (!code) { saveLocal(); return; }
     if (!outbox.size) return;
     flushing = true;
     const snap = new Map(outbox);
@@ -3911,7 +3921,29 @@
     setTimeout(() => URL.revokeObjectURL(u), 1000);
   }
 
-  $("share").onclick = () => {
+  async function shareLocalBoard() {
+    if (!API || !KEY) { toast("Backend not connected in web/config.js", 2500); return; }
+    try {
+      toast("Starting live collaboration…", 1500);
+      const c = randomKey(12);
+      await rpc("nt_create_board", { p_code: c, p_title: title || "Whiteboard" });
+      const pRows = pages.map(p => ({ key: p.key, pos: p.pos, w: p.w, h: p.h, tpl: p.tpl, paper: p.paper, inf: p.inf, bg: p.bg }));
+      await rpc("nt_pages", { p_code: c, p_put: pRows, p_del: [] });
+      const put = [];
+      for (const [pk, pm] of items) for (const [id, it] of pm) put.push({ key: pk, id, t: it.data.t, c: it.data.c, d: it.data });
+      if (put.length) await rpc("nt_items", { p_code: c, p_put: put, p_del: [] });
+      code = c;
+      location.hash = "#" + c;
+      channel = new Channel("nt-" + code, onBroadcast, ok => { setStatus(ok ? "live" : "offline"); if (ok) { sync(); lastSent = 0; } });
+      channel.connect();
+      await sync();
+      showShareModal();
+    } catch (err) {
+      toast("Could not share: " + err.message, 3000);
+    }
+  }
+
+  function showShareModal() {
     const link = linkFor(code);
     const people = [...peers.values()].map(p => `<div class="p">${avatarEl(p.n, p.c, p.a, "", "").outerHTML}<span>${esc(p.n)}</span><small>here now</small></div>`).join("");
     const close = modal(`<h3>Share “${esc(title)}”</h3>
@@ -3927,7 +3959,15 @@
       if (a === "close") c();
     });
     void close;
-    const inp = $("share-url"); inp.onfocus = () => inp.select();
+    const inp = $("share-url"); if (inp) { inp.onfocus = () => inp.select(); inp.select(); }
+  }
+
+  $("share").onclick = () => {
+    if (!code) {
+      shareLocalBoard();
+    } else {
+      showShareModal();
+    }
   };
   function shortcutsDialog() {
     const rows = [["Select / move", "V / L"], ["Pan canvas", "Space + drag"], ["Pen", "P"], ["Highlighter", "H"], ["Eraser", "E"], ["Sticky note", "N"], ["Text", "T"], ["Shapes", "S"],
@@ -3988,14 +4028,15 @@
       paste: () => paste(), "select-all": selectAllOnPage,
     })[act]?.();
   });
-  window.addEventListener("resize", () => { if (code) resize(); });
+  const isEditing = () => !$("editor").classList.contains("hidden");
+  window.addEventListener("resize", () => { if (isEditing()) resize(); });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { desk = deskColor(); render(); });
 
   // Coming back to the tab / app: browsers may have dropped canvas memory (blank, dark board) and
   // the realtime socket may be dead without telling us. Repaint everything and re-check the connection.
   let hiddenAt = 0;
   function wake() {
-    if (!code) return;
+    if (!isEditing()) return;
     const away = hiddenAt ? Date.now() - hiddenAt : 0; hiddenAt = 0;
     caches.forEach(pc => pc.tiles.forEach(t => {
       if (t.ctx && t.ctx.isContextLost && t.ctx.isContextLost()) { t.canvas = null; t.ctx = null; }
@@ -4048,6 +4089,31 @@
     window.addEventListener("online", () => { if (channel) channel.check(); });
   }
 
+  function openLocalEditor() {
+    code = null;
+    document.body.classList.add("editing");
+    $("home").classList.add("hidden"); $("editor").classList.remove("hidden");
+    desk = deskColor(); loadFonts();
+    setTitle("Whiteboard");
+    setStatus("offline");
+    if (!pages.length) {
+      pages = [{ key: "page-1", pos: 0, w: 2400, h: 1600, tpl: "BLANK", paper: PAPERS[0], inf: true }];
+      const saved = store.get("nt.local_items", null);
+      items.clear();
+      if (saved && Array.isArray(saved)) {
+        const pm = new Map();
+        saved.forEach(it => { const item = makeItem(it.id, "page-1", it.data); pm.set(it.id, item); });
+        items.set("page-1", pm);
+      }
+    }
+    outbox = new Map();
+    undoStack.length = 0; redoStack.length = 0;
+    resize(); setTool("pen"); updateUndo();
+    setInterval(tick, TICK_MS);
+    setInterval(() => auth.refresh(), 60000);
+    window.addEventListener("online", () => { if (channel) channel.check(); });
+  }
+
   // home wiring
   $("google").onclick = () => auth.signIn();
   $("guest").onclick = async () => {
@@ -4058,18 +4124,25 @@
     if (c) start(); else showHome();
   };
   $("new-nb").onclick = newNotebookDialog;
+  const btc = $("back-to-canvas");
+  if (btc) btc.onclick = () => {
+    if (code) openEditor(code);
+    else openLocalEditor();
+  };
 
   async function start() {
-    if (!API || !KEY) { showHome("This site isn't connected to Supabase yet (web/config.js)."); return; }
-    const err = auth.fromRedirect();
-    if (auth.session) await auth.refresh();
     refreshMe();
     if (auth.user) initUserChannel();
     const c = parseCode(location.hash.slice(1));
-    const allowed = auth.user || store.get("nt.guest", false);
-    if (c && allowed) {
-      try { await openEditor(c); } catch (e) { location.hash = ""; showHome(e.message); }
-    } else showHome(err ? "Google sign-in failed: " + err : "");
+    if (c) {
+      try {
+        await openEditor(c);
+        return;
+      } catch (e) {
+        console.warn("Could not join shared notebook:", e);
+      }
+    }
+    openLocalEditor();
   }
   start();
 })();
