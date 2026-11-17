@@ -46,7 +46,7 @@
   // time-ordered ids (z-order) with a random part, so two people creating something in the same
   // millisecond (browser or pad) don't get the same id
   const newId = () => String(idSeq = Math.max(idSeq + 1, Date.now() * 1000 + Math.floor(Math.random() * 1000)));
-  const hashColor = s => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) | 0; return PEER_COLORS[(h & 0x7fffffff) % PEER_COLORS.length]; };
+  const hashColor = s => { const str = String(s || "nb"); let h = 0; for (const ch of str) h = (h * 31 + ch.charCodeAt(0)) | 0; return PEER_COLORS[(h & 0x7fffffff) % PEER_COLORS.length]; };
   const css = (argb, alpha) => {
     const c = argb >>> 0;
     const a = alpha != null ? alpha : ((c >>> 24) & 255) / 255;
@@ -490,7 +490,7 @@
         if (g !== group) { group = g; const h = document.createElement("div"); h.className = "group-title"; h.textContent = g; list.appendChild(h); }
       }
       const el = document.createElement("div"); el.className = "nb"; el.tabIndex = 0;
-      const c1 = hashColor(b.code), c2 = hashColor(b.code + "x");
+      const c1 = hashColor(b.code || b.title || "nb"), c2 = hashColor((b.code || b.title || "nb") + "x");
       const people = b.people || [];
       const faces = people.slice(0, 4).map(p => p.avatar
         ? `<img src="${esc(p.avatar)}" alt="" title="${esc(p.name || "")}" referrerpolicy="no-referrer">`
@@ -632,6 +632,7 @@
   // ================================================================== EDITOR STATE
 
   let code = null, title = "", channel = null, since = null;
+  let canvasBg = store.get("nt.canvasBg", "");
   let pages = [];                 // [{key,pos,w,h,tpl,paper,inf,bg}] in order
   const items = new Map();        // pageKey -> Map(id -> item)
   let outbox = new Map();         // id -> {page, del}
@@ -1014,7 +1015,7 @@
 
   /** Paper, background/template and all items of page rows [top, bottom), in page units. */
   function paintPage(c, page, top, bottom, skip, left = 0, right = page.w) {
-    c.fillStyle = css(page.paper); c.fillRect(left, top, right - left, bottom - top);
+    c.fillStyle = canvasBg || css(page.paper); c.fillRect(left, top, right - left, bottom - top);
     // Clip a little past the tile: the canvas edge cuts it cleanly, so tiles meet without hairline gaps.
     c.save(); c.beginPath(); c.rect(left - 6, top - 6, right - left + 12, bottom - top + 12); c.clip();
     const bg = page.bg ? image(page.bg, page.key) : null;
@@ -1132,7 +1133,7 @@
     if (!t.canvas) { t.canvas = document.createElement("canvas"); t.ctx = t.canvas.getContext("2d"); }
     if (t.canvas.width !== w || t.canvas.height !== h) { t.canvas.width = w; t.canvas.height = h; }
     const c = t.ctx;
-    c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = css(page.paper); c.fillRect(0, 0, w, h);
+    c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = canvasBg || css(page.paper); c.fillRect(0, 0, w, h);
     c.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
     paintPage(c, page, top, bottom, hiddenIds(page.key), left, right);
     t.scale = scale; t.valid = true;
@@ -1183,7 +1184,7 @@
       updatePageLabel(); placeSelbar();
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = desk; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = canvasBg || desk; ctx.fillRect(0, 0, W, H);
     const target = Math.min(zoom * dpr, MAX_SCALE);
     const t0 = performance.now();
     let budgetLeft = true;
@@ -1694,8 +1695,8 @@
   }
   function setTitle(t) {
     title = t; $("title").textContent = t; document.title = t + " · NoteTaker Live";
-    if (!auth.user) {
-      const rec = store.get("nt.recent", []).filter(r => r.code !== code);
+    if (!auth.user && code) {
+      const rec = (store.get("nt.recent", []) || []).filter(r => r.code !== code);
       rec.unshift({ code, title: t, opened: new Date().toISOString() });
       store.set("nt.recent", rec.slice(0, 50));
     }
@@ -1849,7 +1850,6 @@
   let toolLock = store.get("nt.toolLock", false);
   let fillColor = store.get("nt.fillColor", "transparent");
   let strokeOpacity = store.get("nt.opacity", 100);
-  let canvasBg = store.get("nt.canvasBg", "");
   const EXCAL_STROKES = ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00", "#ced4da"];
   const EXCAL_FILLS = ["transparent", "#ffc9c9", "#b2f2bb", "#a5d8ff", "#ffec99", "#e9ecef"];
   let penColor = store.get("nt.penColor", EXCAL_STROKES[0]), hlColor = store.get("nt.hlColor", HL_COLORS[0]);
@@ -1914,25 +1914,6 @@
       }
       b.classList.toggle("active", act);
     });
-
-    const hintEl = $("tool-hint");
-    if (hintEl) {
-      const hints = {
-        pen: "Click and drag to draw freely",
-        shape: {
-          rect: "Click and drag to create rectangle, Shift for square",
-          diamond: "Click and drag to create diamond, Shift for square",
-          ellipse: "Click and drag to create ellipse, Shift for circle",
-          arrow: "Click and drag to create arrow, Shift to snap angle",
-          line: "Click and drag to create line, Shift to snap angle"
-        }[shapeKind] || "Click and drag to draw shape",
-        text: "Click anywhere to type, double click to edit",
-        lasso: "Click and drag to select elements",
-        hand: "Click and drag to pan the canvas",
-        eraser: "Click and drag to erase elements"
-      };
-      hintEl.textContent = hints[tool] || "Click and drag, release when you're finished";
-    }
 
     const isEraser = tool === "eraser";
     const showProps = ["pen", "shape", "text", "sticky", "lasso", "eraser"].includes(tool) || !!sel;
@@ -2825,6 +2806,10 @@
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (mod && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && k === "y") { e.preventDefault(); redo(); return; }
+    if (mod && k === "h") { e.preventDefault(); goHome(); return; }
+    if (mod && k === "o") { e.preventDefault(); const fo = $("file-open"); if (fo) fo.click(); else goHome(); return; }
+    if (mod && k === "s") { e.preventDefault(); saveLocal(); exportJson(); toast("Saved to " + (title || "drawing") + ".json", 1200); return; }
+    if (mod && e.shiftKey && k === "e") { e.preventDefault(); exportPng(); return; }
     if (mod && k === "d" && sel) { e.preventDefault(); duplicateSelection(); return; }
     if (mod && k === "a") { e.preventDefault(); selectAllOnPage(); return; }
     if (mod && k === "f") { e.preventDefault(); searchDialog(); return; }
@@ -4121,12 +4106,78 @@
   function setCanvasBg(bg) {
     canvasBg = bg;
     store.set("nt.canvasBg", bg);
-    canvas.style.background = bg || "";
+    if (bg) {
+      document.documentElement.style.setProperty("--desk", bg);
+      desk = bg;
+    } else {
+      document.documentElement.style.removeProperty("--desk");
+      desk = deskColor();
+    }
     document.querySelectorAll(".bg-swatch").forEach(b => b.classList.toggle("active", b.dataset.bg === bg));
+    caches.forEach(pc => pc.tiles.forEach(tl => tl.valid = false));
     render();
   }
   if (canvasBg) setCanvasBg(canvasBg);
   document.querySelectorAll(".bg-swatch").forEach(b => b.addEventListener("click", () => setCanvasBg(b.dataset.bg)));
+
+  function importJsonFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = e => {
+      try {
+        const parsed = JSON.parse(e.target.result);
+        const cs = currentSlot();
+        if (!cs) return;
+        const elements = parsed.elements || (Array.isArray(parsed) ? parsed : null);
+        if (elements && Array.isArray(elements) && elements.length > 0) {
+          const added = elements.map(el => ({
+            id: el.id || newId(),
+            data: el
+          }));
+          commit(cs.page.key, [], added);
+          render();
+          const fname = file.name.replace(/\.[^/.]+$/, "");
+          if (fname && (!title || title === "Whiteboard")) {
+            setTitle(fname);
+          }
+          toast(`Opened ${elements.length} elements from ${file.name}`, 1500);
+        } else if (parsed.pages && Array.isArray(parsed.pages)) {
+          pages = parsed.pages;
+          items.clear();
+          if (parsed.items && Array.isArray(parsed.items)) {
+            for (const it of parsed.items) {
+              let pm = items.get(it.page);
+              if (!pm) items.set(it.page, pm = new Map());
+              pm.set(it.id, makeItem(it.id, it.page, it.data));
+            }
+          }
+          if (parsed.title) setTitle(parsed.title);
+          relayout();
+          render();
+          toast(`Opened notebook: ${parsed.title || file.name}`, 1500);
+        } else {
+          toast("No drawings found in file", 2000);
+        }
+      } catch (err) {
+        toast("Could not open file: " + err.message, 2500);
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  const fileOpen = $("file-open");
+  if (fileOpen) {
+    fileOpen.onchange = e => {
+      const f = e.target.files[0];
+      e.target.value = "";
+      if (!f) return;
+      if (f.type === "application/pdf" || f.name.endsWith(".pdf")) {
+        importPdf(f);
+      } else {
+        importJsonFile(f);
+      }
+    };
+  }
 
   function exportJson() {
     const cs = currentSlot(); if (!cs) return;
@@ -4220,25 +4271,47 @@
     if (!act) return;
     ({
       home: goHome,
-      open: goHome,
-      save: () => { exportJson(); toast("Saved", 1200); },
+      open: () => {
+        const fo = $("file-open");
+        if (fo) fo.click();
+        else goHome();
+      },
+      save: () => {
+        saveLocal();
+        exportJson();
+        toast("Saved to " + (title || "drawing") + ".json", 1200);
+      },
       png: exportPng,
       pdf: exportPdf,
       collab: () => $("share").click(),
+      rename: renameBoard,
+      pages: () => togglePages(true),
       search: searchDialog,
       shortcuts: shortcutsDialog,
       "clear-page": () => {
         const cs = currentSlot();
-        if (cs) {
-          const list = [...pageItems(cs.page.key).values()];
-          if (list.length) {
+        if (!cs) return;
+        const list = [...pageItems(cs.page.key).values()];
+        if (!list.length) {
+          toast("Canvas is already empty", 1200);
+          return;
+        }
+        modal(`<h3>Reset the canvas?</h3>
+          <p class="muted" style="margin: 8px 0 16px; font-size: 13.5px; line-height: 1.5;">This will clear all ${list.length} element${list.length > 1 ? "s" : ""} on this canvas. You can undo this action anytime with <kbd>Ctrl+Z</kbd>.</p>
+          <div class="row end" style="gap: 8px;">
+            <button class="link" data-a="close">Cancel</button>
+            <button class="primary danger" data-a="confirm-clear" style="background: var(--danger); border-color: var(--danger); color: #fff;">Clear canvas</button>
+          </div>`, (a, c) => {
+          if (a === "confirm-clear") {
+            c();
             commit(cs.page.key, list, []);
             toast("Canvas reset", 1200);
+            render();
+          } else if (a === "close") {
+            c();
           }
-        }
+        });
       },
-      rename: renameBoard,
-      pages: () => togglePages(true),
       "add-page": addPage, "page-style": () => pageStyleDialog(), "delete-page": () => deletePage(),
       "dup-page": () => { const cs = currentSlot(); if (cs) duplicatePage(cs.page.key); }, scan: scanIntoBoard,
       image: () => $("file-image").click(), "import-pdf": () => $("file-pdf").click(),
