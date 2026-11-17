@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=3.3">
+<link rel="stylesheet" href="style.css?v=3.4">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="preload" href="fonts/Excalifont-Regular.woff2" as="font" type="font/woff2" crossorigin>
 </head>
@@ -228,7 +228,9 @@
   </div>
 
   <div id="bottom-dock" class="pill excal-bottom-dock">
-    <button id="zoom-label" class="dock-btn zoom-btn" data-tip="Zoom options" aria-label="Zoom">100%</button>
+    <button id="zoom-out" class="dock-btn" data-tip="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+    <button id="zoom-label" class="dock-btn zoom-btn" data-tip="Reset zoom (100%)" aria-label="Reset zoom">100%</button>
+    <button id="zoom-in" class="dock-btn" data-tip="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
     <button id="minimap-toggle" class="dock-btn" data-tip="Toggle canvas minimap" aria-label="Minimap">
       <svg viewBox="0 0 24 24"><path d="M4 6a2 2 0 012-2h4a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM12 6a2 2 0 012-2h4a2 2 0 012 2v12a2 2 0 01-2 2h-4a2 2 0 01-2-2V6z"/></svg>
     </button>
@@ -321,7 +323,7 @@
 <div id="tasks"></div>
 
 <script src="config.js"></script>
-<script src="app.js?v=3.3"></script>
+<script src="app.js?v=3.4"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {

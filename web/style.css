@@ -449,8 +449,97 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .bg-swatch.active { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px #6965db; }
 
 #selbar { position: fixed; z-index: 6; padding: 4px; }
-.more-pop { top: auto; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 66px); right: auto; left: 50%; transform: translateX(-50%); width: min(400px, calc(100vw - 24px)); animation: none; }
+.more-pop {
+  position: fixed;
+  top: calc(max(12px, env(safe-area-inset-top)) + 52px);
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(340px, calc(100vw - 24px));
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  z-index: 20;
+  padding: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+  animation: none;
+}
 .more-sec { font-size: 11px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .05em; padding: 8px 10px 4px; }
+.more-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  padding: 4px 0 8px;
+}
+.more-tool-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 500;
+  transition: all 0.15s ease;
+}
+.more-tool-btn:hover {
+  background: var(--surface-3);
+  border-color: #6965db;
+  color: #6965db;
+}
+.more-tool-btn svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  fill: none;
+}
+.more-tool-btn .key {
+  font-size: 9px;
+  color: var(--muted);
+  font-family: monospace;
+}
+.more-acts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+}
+.more-act-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition: background 0.15s ease;
+}
+.more-act-btn:hover {
+  background: var(--surface-2);
+  color: #6965db;
+}
+.more-act-btn svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  fill: none;
+  flex-shrink: 0;
+}
 .emojis { display: flex; flex-wrap: wrap; gap: 2px; padding: 2px 6px 4px; }
 .emojis button { font-size: 22px; padding: 4px 6px !important; border-radius: 10px; transition: transform .1s; }
 .emojis button:hover { transform: scale(1.18); }

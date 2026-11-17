@@ -338,15 +338,8 @@
   async function showHome(err) {
     document.body.classList.remove("editing");
     $("home").classList.remove("hidden"); $("editor").classList.add("hidden");
-    const user = auth.user, guest = store.get("nt.guest", false);
-    const invite = parseCode(location.hash.slice(1));
+    const user = auth.user, guest = store.get("nt.guest", true);
     renderAccount(user, guest);
-    if (!user && !guest) {
-      $("signin").classList.remove("hidden"); $("library").classList.add("hidden");
-      if (invite) { $("signin-title").textContent = "You're invited to a shared notebook"; $("signin-text").textContent = "Sign in with Google to open it and write together, live."; }
-      $("signin-error").textContent = err || "";
-      return;
-    }
     $("signin").classList.add("hidden"); $("library").classList.remove("hidden");
     const h = new Date().getHours(), first = (me.name || "").split(" ")[0];
     $("greet").textContent = `${h < 5 ? "Working late" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"}${first && first !== "Guest" ? ", " + first : ""}`;
@@ -365,10 +358,10 @@
       <div id="acct-menu" class="popover acct-menu hidden">
         <div class="who"><b>${esc(user ? user.name : me.name)}</b><small>${esc(user ? user.email || "" : "Notebooks are remembered in this browser only")}</small></div>
         ${user ? `<button id="signout"><svg class="i" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4M10 17l-5-5 5-5M5 12h12"/></svg>Sign out</button>`
-          : `<button id="signout">${'<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg>'}Sign in with Google</button>`}
+          : `<button id="signout"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg>Sign in with Google</button>`}
       </div>`;
     $("acct-btn").onclick = e => { e.stopPropagation(); $("acct-menu").classList.toggle("hidden"); };
-    $("signout").onclick = () => user ? auth.signOut() : (store.del("nt.guest"), showHome());
+    $("signout").onclick = () => user ? auth.signOut() : auth.signIn();
   }
   document.addEventListener("click", e => { const m = $("acct-menu"); if (m && !e.target.closest("#account")) m.classList.add("hidden"); });
 
@@ -433,13 +426,26 @@
     };
     inp.click();
   }
-  /** Creates a shared notebook with one page; returns its code. */
+  /** Creates a notebook with one page; returns its code. Supports offline / local storage. */
   async function createBoard(title, { tpl, paper = PAPERS[0], w, h, inf }) {
     const c = randomKey(12);
     const finalTitle = title || "Notes · " + new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    await rpc("nt_create_board", { p_code: c, p_title: finalTitle });
-    await rpc("nt_pages", { p_code: c, p_put: [{ key: randomKey(10), pos: 0, w, h, tpl, paper, inf }], p_del: [] });
-    broadcastUserLive("board_added", { code: c, title: finalTitle, pages: 1 });
+    let isServer = false;
+    if (API && KEY && auth.user) {
+      try {
+        await rpc("nt_create_board", { p_code: c, p_title: finalTitle });
+        await rpc("nt_pages", { p_code: c, p_put: [{ key: randomKey(10), pos: 0, w, h, tpl, paper, inf }], p_del: [] });
+        broadcastUserLive("board_added", { code: c, title: finalTitle, pages: 1 });
+        isServer = true;
+      } catch (e) {
+        console.warn("Server create failed, falling back to local:", e);
+      }
+    }
+    const initPage = { key: randomKey(10), pos: 0, w: w || 2400, h: h || 1600, tpl: tpl || "BLANK", paper, inf: !!inf };
+    const boardState = { code: c, title: finalTitle, pages: [initPage], items: [], updated: Date.now(), opened: Date.now(), isLocal: !isServer };
+    store.set("nt.board." + c, boardState);
+    const recent = store.get("nt.recent", []) || [];
+    store.set("nt.recent", [{ code: c, title: finalTitle, pages: 1, updated: Date.now(), opened: Date.now(), isLocal: !isServer }, ...recent.filter(b => b.code !== c)]);
     return c;
   }
 
@@ -531,16 +537,26 @@
         close();
         const t = await prompt2("Rename notebook", b.title);
         if (t && t !== b.title) {
-          await rpc("nt_rename_board", { p_code: b.code, p_title: t });
+          if (auth.user && !b.isLocal && API && KEY) {
+            try { await rpc("nt_rename_board", { p_code: b.code, p_title: t }); } catch {}
+          }
           b.title = t;
+          const localB = store.get("nt.board." + b.code, null);
+          if (localB) { localB.title = t; store.set("nt.board." + b.code, localB); }
+          const recent = store.get("nt.recent", []) || [];
+          const idx = recent.findIndex(r => r.code === b.code);
+          if (idx >= 0) { recent[idx].title = t; store.set("nt.recent", recent); }
           broadcastUserLive("board_renamed", { code: b.code, title: t });
           loadLibrary();
         }
       }
       if (a === "leave") {
         close();
-        if (auth.user) await rpc("nt_leave_board", { p_code: b.code });
-        store.set("nt.recent", store.get("nt.recent", []).filter(r => r.code !== b.code));
+        if (auth.user && !b.isLocal && API && KEY) {
+          try { await rpc("nt_leave_board", { p_code: b.code }); } catch {}
+        }
+        store.del("nt.board." + b.code);
+        store.set("nt.recent", (store.get("nt.recent", []) || []).filter(r => r.code !== b.code));
         broadcastUserLive("board_removed", { code: b.code });
         loadLibrary();
       }
@@ -1532,7 +1548,22 @@
   // ------------------------------------------------------------------ local edits, outbox, undo
 
   function saveLocal() {
-    if (code) return;
+    if (code) {
+      const allItems = [];
+      for (const [pk, pm] of items) {
+        for (const it of pm.values()) allItems.push({ id: it.id, page: pk, data: it.data });
+      }
+      store.set("nt.board." + code, { code, title, pages, items: allItems, updated: Date.now() });
+      const recent = store.get("nt.recent", []) || [];
+      const idx = recent.findIndex(r => r.code === code);
+      if (idx >= 0) {
+        recent[idx].updated = Date.now();
+        recent[idx].pages = pages.length;
+        recent[idx].title = title;
+        store.set("nt.recent", recent);
+      }
+      return;
+    }
     const pm = items.get("page-1");
     if (!pm) return;
     const arr = [...pm.values()].map(it => ({ id: it.id, data: it.data }));
@@ -1542,16 +1573,18 @@
   function commit(key, removed, added, record = true) {
     const addedIds = new Set(added.map(i => i.id));
     applyChange(key, removed.map(i => i.id), added);
-    if (!code) saveLocal();
+    saveLocal();
     if (record) { undoStack.push({ key, removed, added }); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0; }
     const del = removed.filter(i => !addedIds.has(i.id) && !isLocalImg(i));
     const sendable = added.filter(i => !isLocalImg(i));
-    for (const it of sendable) outbox.set(it.id, { page: key, del: false });
-    for (const it of del) outbox.set(it.id, { page: key, del: true });
-    const msg = { u: me.id, pg: key, put: sendable.map(i => ({ id: i.id, data: i.data })), del: del.map(i => i.id) };
-    const big = JSON.stringify(msg).length > 200000;
-    if (!big && channel) channel.send("ops", msg);
-    scheduleFlush(big);
+    if (code && API && KEY) {
+      for (const it of sendable) outbox.set(it.id, { page: key, del: false });
+      for (const it of del) outbox.set(it.id, { page: key, del: true });
+      const msg = { u: me.id, pg: key, put: sendable.map(i => ({ id: i.id, data: i.data })), del: del.map(i => i.id) };
+      const big = JSON.stringify(msg).length > 200000;
+      if (!big && channel) channel.send("ops", msg);
+      scheduleFlush(big);
+    }
     updateUndo();
   }
   const isLocalImg = it => it.data.t === "img" && String(it.data.u).startsWith("blob:");
@@ -1567,7 +1600,12 @@
   }
   async function flush() {
     if (flushing) { scheduleFlush(false, 300); return; }
-    if (!code) { saveLocal(); return; }
+    if (!code || !API || !KEY) {
+      saveLocal();
+      outbox.clear();
+      saveOutbox();
+      return;
+    }
     if (!outbox.size) return;
     flushing = true;
     const snap = new Map(outbox);
@@ -1594,10 +1632,12 @@
   }
   const pageRow = p => ({ key: p.key, pos: p.pos, w: p.w, h: p.h, tpl: p.tpl, paper: p.paper, inf: p.inf, bg: p.bg || null });
   async function pushPages(list, del) {
+    saveLocal();
+    if (!code || !API || !KEY) return;
     try {
       await rpc("nt_pages", { p_code: code, p_put: list.map(pageRow), p_del: del || [] });
       channel && channel.send("sync", { u: me.id });
-    } catch (e) { console.warn(e); toast("Couldn't save the page change — check your connection"); }
+    } catch (e) { console.warn(e); }
   }
   function newPageLike(last, extra) {
     return Object.assign({
@@ -3244,13 +3284,22 @@
 
   async function renameBoard() {
     const t = await prompt2("Rename notebook", title); if (!t || t === title) return;
-    try {
-      await rpc("nt_rename_board", { p_code: code, p_title: t });
-      setTitle(t);
-      channel && channel.send("sync", { u: me.id });
-      broadcastUserLive("board_renamed", { code, title: t });
+    setTitle(t);
+    if (code) {
+      const localB = store.get("nt.board." + code, null);
+      if (localB) { localB.title = t; store.set("nt.board." + code, localB); }
+      const recent = store.get("nt.recent", []) || [];
+      const idx = recent.findIndex(r => r.code === code);
+      if (idx >= 0) { recent[idx].title = t; store.set("nt.recent", recent); }
+      if (API && KEY) {
+        try {
+          await rpc("nt_rename_board", { p_code: code, p_title: t });
+          channel && channel.send("sync", { u: me.id });
+          broadcastUserLive("board_renamed", { code, title: t });
+        } catch (e) { console.warn("Remote rename skipped:", e); }
+      }
     }
-    catch (e) { toast(e.message); }
+    toast("Notebook renamed", 1200);
   }
 
   // ---------------------------------------------------------------- export
@@ -3900,6 +3949,114 @@
   const helpBtn = $("help-btn");
   if (helpBtn) helpBtn.onclick = shortcutsDialog;
 
+  const mmPageBtn = $("minimap-page-btn");
+  if (mmPageBtn) mmPageBtn.onclick = () => togglePages();
+
+  const moreBtn = $("more-btn");
+  if (moreBtn) {
+    moreBtn.onclick = e => {
+      e.stopPropagation();
+      const pop = $("more");
+      if (!pop) return;
+      const willOpen = pop.classList.contains("hidden");
+      if (willOpen) {
+        pop.innerHTML = `
+          <div class="more-sec">Extra tools</div>
+          <div class="more-grid">
+            <button class="more-tool-btn" data-mtool="sticky" title="Sticky note (N)">
+              <svg viewBox="0 0 24 24"><path d="M4 5a1 1 0 011-1h14a1 1 0 011 1v9l-6 6H5a1 1 0 01-1-1z"/><path d="M14 20v-5a1 1 0 011-1h5"/></svg>
+              <span>Sticky</span>
+              <span class="key">N</span>
+            </button>
+            <button class="more-tool-btn" data-mtool="connector" title="Connector arrow (C)">
+              <svg viewBox="0 0 24 24"><circle cx="5" cy="18" r="2.5"/><path d="M7 16L18 6"/><path d="M13 5.5h5.5V11"/></svg>
+              <span>Arrow</span>
+              <span class="key">C</span>
+            </button>
+            <button class="more-tool-btn" data-mtool="frame" title="Frame container (F)">
+              <svg viewBox="0 0 24 24"><path d="M7 3v18M17 3v18M3 7h18M3 17h18"/></svg>
+              <span>Frame</span>
+              <span class="key">F</span>
+            </button>
+            <button class="more-tool-btn" data-mtool="comment" title="Comment thread (M)">
+              <svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg>
+              <span>Comment</span>
+              <span class="key">M</span>
+            </button>
+          </div>
+          <div class="more-sec">Live reactions</div>
+          <div class="emojis">${REACTIONS.map(x => `<button data-react="${x}">${x}</button>`).join("")}</div>
+          <div class="more-sec">Stamps</div>
+          <div class="emojis">${STAMPS.map(x => `<button data-stamp="${x}">${x}</button>`).join("")}</div>
+          <hr style="border:0;border-top:1px solid var(--line);margin:6px 0">
+          <div class="more-acts">
+            <button class="more-act-btn" data-mact="templates">
+              <svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>
+              <span>Templates &amp; layouts…</span>
+            </button>
+            <button class="more-act-btn" data-mact="frames">
+              <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span>Frames &amp; present mode…</span>
+            </button>
+            <button class="more-act-btn" data-mact="timer">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              <span>Countdown timer…</span>
+            </button>
+            <button class="more-act-btn" data-mact="vote">
+              <svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg>
+              <span>Vote on sticky notes…</span>
+            </button>
+          </div>
+        `;
+        pop.classList.remove("hidden");
+      } else {
+        pop.classList.add("hidden");
+      }
+    };
+  }
+  const popMore = $("more");
+  if (popMore) {
+    popMore.addEventListener("click", e => {
+      const b = e.target.closest("button"); if (!b) return;
+      if (b.dataset.react) { sendReaction(b.dataset.react); return; }
+      if (b.dataset.stamp) {
+        stampEmoji = b.dataset.stamp;
+        store.set("nt.stamp", stampEmoji);
+        setTool("emoji");
+        toast(`Click to stamp ${stampEmoji} — Esc to stop`, 2000);
+        popMore.classList.add("hidden");
+        return;
+      }
+      if (b.dataset.mtool) {
+        setTool(b.dataset.mtool);
+        popMore.classList.add("hidden");
+        return;
+      }
+      if (b.dataset.mact) {
+        popMore.classList.add("hidden");
+        ({ templates: templatesDialog, frames: framesDialog, timer: timerDialog, vote: voteDialog })[b.dataset.mact]?.();
+        return;
+      }
+    });
+  }
+  document.addEventListener("click", e => {
+    if (!e.target.closest("#more") && !e.target.closest("#more-btn")) {
+      $("more")?.classList.add("hidden");
+    }
+  });
+
+  const pPrev = $("present-prev");
+  if (pPrev) pPrev.onclick = () => { if (presenting) present(presenting.i - 1); };
+  const pNext = $("present-next");
+  if (pNext) pNext.onclick = () => { if (presenting) present(presenting.i + 1); };
+  const pStop = $("present-stop");
+  if (pStop) pStop.onclick = () => stopPresent();
+
+  const timerPill = $("timer-pill");
+  if (timerPill) timerPill.onclick = timerDialog;
+  const voteEnd = $("vote-end");
+  if (voteEnd) voteEnd.onclick = endVote;
+
   function setTheme(th) {
     if (th === "light") {
       document.documentElement.setAttribute("data-theme", "light");
@@ -4084,21 +4241,60 @@
   // ================================================================== START
 
   async function openEditor(c) {
-    const b = await rpc("nt_join", { p_code: c });
-    if (!b) throw new Error("No shared notebook with that code.");
+    let b = null;
+    let isLocal = false;
+    if (API && KEY) {
+      try {
+        b = await rpc("nt_join", { p_code: c });
+      } catch (e) {
+        console.warn("Could not join remote board:", e);
+      }
+    }
+    if (!b) {
+      const localData = store.get("nt.board." + c, null);
+      if (localData) {
+        b = { code: c, title: localData.title, isLocal: true };
+        isLocal = true;
+      } else {
+        const rec = (store.get("nt.recent", []) || []).find(r => r.code === c);
+        b = { code: c, title: rec ? rec.title : "Notebook " + c.slice(0, 4), isLocal: true };
+        isLocal = true;
+      }
+    }
     code = c;
     document.body.classList.add("editing");
     $("home").classList.add("hidden"); $("editor").classList.remove("hidden");
     desk = deskColor(); loadFonts();
-    setTitle(b.title || "Shared notebook");
+    setTitle(b.title || "Notebook");
     outbox = new Map(store.get("nt.outbox." + code, []));
-    setStatus("connecting");
+    setStatus(isLocal ? "offline" : "connecting");
     resize(); setTool("pen"); updateUndo();
-    $("loading").classList.remove("hidden");
-    channel = new Channel("nt-" + code, onBroadcast, ok => { setStatus(ok ? "live" : "offline"); if (ok) { sync(); lastSent = 0; } });
-    channel.connect();
-    await sync();
-    $("loading").classList.add("hidden");
+
+    if (isLocal) {
+      const localData = store.get("nt.board." + c, null);
+      if (localData && localData.pages && localData.pages.length) {
+        pages = localData.pages;
+        items.clear();
+        if (localData.items && Array.isArray(localData.items)) {
+          for (const it of localData.items) {
+            let pm = items.get(it.page);
+            if (!pm) items.set(it.page, pm = new Map());
+            pm.set(it.id, makeItem(it.id, it.page, it.data));
+          }
+        }
+      } else if (!pages.length) {
+        pages = [{ key: randomKey(10), pos: 0, w: 2400, h: 1600, tpl: "BLANK", paper: PAPERS[0], inf: true }];
+      }
+      relayout();
+      render();
+    } else {
+      $("loading").classList.remove("hidden");
+      channel = new Channel("nt-" + code, onBroadcast, ok => { setStatus(ok ? "live" : "offline"); if (ok) { sync(); lastSent = 0; } });
+      channel.connect();
+      await sync();
+      $("loading").classList.add("hidden");
+    }
+
     const pendingTpl = store.get("nt.pendingTpl", null);
     if (pendingTpl && TEMPLATES_BOARD[pendingTpl]) { store.del("nt.pendingTpl"); setTimeout(() => { insertTemplate(TEMPLATES_BOARD[pendingTpl]()); setTool("pen"); }, 350); }
     setInterval(tick, TICK_MS);
