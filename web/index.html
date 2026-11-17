@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=3.4">
+<link rel="stylesheet" href="style.css?v=3.5">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="preload" href="fonts/Excalifont-Regular.woff2" as="font" type="font/woff2" crossorigin>
 </head>
@@ -81,10 +81,11 @@
       <button id="menu-btn" class="pill excal-square-btn" data-tip="Main menu" aria-label="Main menu">
         <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
       </button>
-      <button id="home-btn" class="pill excal-square-btn" data-tip="All notebooks &amp; Home" aria-label="All notebooks">
-        <svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-      </button>
       <div class="pill excal-title-pill" id="title-pill">
+        <button id="home-btn" class="title-home-btn" data-tip="All notebooks &amp; Home" aria-label="All notebooks">
+          <svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        </button>
+        <span class="vsep"></span>
         <span id="status-dot" class="dot"></span>
         <span id="title" data-tip="Rename notebook">Whiteboard</span>
       </div>
@@ -94,7 +95,7 @@
     <div class="toolbar-wrapper">
       <nav id="toolbar" class="pill excal-toolbar" role="toolbar" aria-label="Canvas tools">
         <button id="tool-lock" class="tool lock-tool" data-tip="Keep tool active after drawing" aria-label="Lock tool">
-          <svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>
+          <svg viewBox="0 0 24 24" class="lock-svg"><path class="lock-shackle" d="M8 11V7a4 4 0 018 0v4"/><rect class="lock-body" x="5" y="11" width="14" height="10" rx="2"/><circle class="lock-keyhole" cx="12" cy="16" r="1.2"/></svg>
         </button>
         <span class="vsep"></span>
         <button data-tool="hand" class="tool" data-tip="Hand (Pan)" data-key="H" aria-label="Pan">
@@ -162,6 +163,19 @@
     </div>
 
     <div id="props-body" class="props-body">
+      <div class="prop-sec hidden" id="sec-eraser">
+        <div class="prop-label">Eraser size</div>
+        <div id="eraser-sizes" class="excal-btn-row">
+          <button data-esize="10" class="opt-btn" title="Thin eraser (10px)"><span class="eraser-dot small"></span></button>
+          <button data-esize="20" class="opt-btn active" title="Medium eraser (20px)"><span class="eraser-dot medium"></span></button>
+          <button data-esize="36" class="opt-btn" title="Thick eraser (36px)"><span class="eraser-dot large"></span></button>
+        </div>
+        <div class="opacity-row" style="margin-top:6px">
+          <input type="range" id="eraser-slider" min="8" max="64" value="20" step="2">
+          <span id="eraser-val">20 px</span>
+        </div>
+      </div>
+
       <div class="prop-sec" id="sec-stroke">
         <div class="prop-label">Stroke</div>
         <div id="stroke-swatches" class="swatch-row"></div>
@@ -323,7 +337,7 @@
 <div id="tasks"></div>
 
 <script src="config.js"></script>
-<script src="app.js?v=3.4"></script>
+<script src="app.js?v=3.5"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {

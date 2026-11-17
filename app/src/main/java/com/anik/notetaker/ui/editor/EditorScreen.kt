@@ -614,7 +614,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
 
-            val showProps = (tools.tool == Tool.PEN || tools.tool == Tool.HIGHLIGHTER || tools.tool == Tool.SHAPE || tools.tool == Tool.TEXT || tools.tool == Tool.LASSO || selection != null)
+            val showProps = (tools.tool == Tool.PEN || tools.tool == Tool.HIGHLIGHTER || tools.tool == Tool.SHAPE || tools.tool == Tool.TEXT || tools.tool == Tool.LASSO || tools.tool == Tool.ERASER || selection != null)
             if (showProps) {
                 Box(Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 12.dp)) {
                     ExcalidrawPropertiesPanel(

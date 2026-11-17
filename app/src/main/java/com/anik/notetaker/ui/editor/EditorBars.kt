@@ -171,14 +171,17 @@ fun EditorTopBar(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left Group: Standalone Excalidraw menu square pill (and title on wide landscape)
+            // Left Group: Back to notebooks & Menu pill (and title on wide landscape)
             Capsule {
                 Row(
                     Modifier.padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(if (isPortrait) 36.dp else 40.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to notebooks", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+                    }
                     IconButton(onClick = onPages, modifier = Modifier.size(if (isPortrait) 36.dp else 40.dp)) {
-                        Icon(MenuIcon, "Menu", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(MenuIcon, "Menu & pages", modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
                     }
                     if (!isPortrait) {
                         Column(
@@ -796,137 +799,175 @@ fun ExcalidrawPropertiesPanel(
                     }
                 }
 
-                // Stroke section
-                Text("Stroke", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    EXCAL_STROKE_COLORS.forEach { c ->
-                        val isSel = c == tools.penColor
-                        Box(
-                            Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color(c))
-                                .border(
-                                    width = if (isSel) 2.5.dp else 1.dp,
-                                    color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = RoundedCornerShape(6.dp)
-                                )
-                                .clickable { onTools(tools.copy(penColor = c)) }
-                        )
-                    }
-                    Box(
+                if (tools.tool == Tool.ERASER) {
+                    Text("Eraser size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
                         Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
-                            .clickable(onClick = onCustomColor),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Default.Palette, "Custom color", modifier = Modifier.size(15.dp))
-                    }
-                }
-
-                // Background section
-                Text("Background", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    EXCAL_FILL_COLORS.forEach { c ->
-                        val isTrans = c == 0
-                        Box(
-                            Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (isTrans) Color.Transparent else Color(c))
-                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
-                        ) {
-                            if (isTrans) {
-                                Text(
-                                    "/",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.align(Alignment.Center)
+                        val sizes = listOf(14f to 4.dp, 28f to 8.dp, 48f to 14.dp)
+                        sizes.forEach { (sz, dotSize) ->
+                            val active = kotlin.math.abs(tools.eraserSize - sz) < 6f
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
+                                    .clickable { onTools(tools.copy(eraserSize = sz)) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(dotSize)
+                                        .clip(CircleShape)
+                                        .background(if (active) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant)
                                 )
                             }
                         }
                     }
-                }
+                    Slider(
+                        value = tools.eraserSize,
+                        onValueChange = { onTools(tools.copy(eraserSize = it)) },
+                        valueRange = 8f..90f,
+                        modifier = Modifier.fillMaxWidth().height(28.dp)
+                    )
+                } else {
+                    // Stroke section
+                    Text("Stroke", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EXCAL_STROKE_COLORS.forEach { c ->
+                            val isSel = c == tools.penColor
+                            Box(
+                                Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(c))
+                                    .border(
+                                        width = if (isSel) 2.5.dp else 1.dp,
+                                        color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable { onTools(tools.copy(penColor = c)) }
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                                .clickable(onClick = onCustomColor),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Palette, "Custom color", modifier = Modifier.size(15.dp))
+                        }
+                    }
 
-                // Stroke width section
-                Text("Stroke width", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    val widths = listOf(2f to 2.dp, 4f to 3.5.dp, 7f to 6.dp)
-                    widths.forEach { (sz, barH) ->
-                        val active = kotlin.math.abs(tools.penSize - sz) < 1.5f
+                    // Background section
+                    Text("Background", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EXCAL_FILL_COLORS.forEach { c ->
+                            val isTrans = c == 0
+                            Box(
+                                Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isTrans) Color.Transparent else Color(c))
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                            ) {
+                                if (isTrans) {
+                                    Text(
+                                        "/",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.align(Alignment.Center)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Stroke width section
+                    Text("Stroke width", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val widths = listOf(2f to 2.dp, 4f to 3.5.dp, 7f to 6.dp)
+                        widths.forEach { (sz, barH) ->
+                            val active = kotlin.math.abs(tools.penSize - sz) < 1.5f
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
+                                    .clickable { onTools(tools.copy(penSize = sz)) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    Modifier
+                                        .width(20.dp)
+                                        .height(barH)
+                                        .clip(CircleShape)
+                                        .background(if (active) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant)
+                                )
+                            }
+                        }
+                    }
+
+                    // Pressure section
+                    Text("Pressure", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val isDynamic = tools.penKind == PenKind.FOUNTAIN
                         Box(
                             Modifier
                                 .weight(1f)
                                 .height(28.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
-                                .clickable { onTools(tools.copy(penSize = sz)) },
+                                .background(if (!isDynamic) MaterialTheme.colorScheme.surface else Color.Transparent)
+                                .clickable { onPenKind(PenKind.BALLPOINT) },
                             contentAlignment = Alignment.Center
                         ) {
-                            Box(
-                                Modifier
-                                    .width(20.dp)
-                                    .height(barH)
-                                    .clip(CircleShape)
-                                    .background(if (active) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "Uniform",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (!isDynamic) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    }
-                }
-
-                // Pressure section
-                Text("Pressure", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    val isDynamic = tools.penKind == PenKind.FOUNTAIN
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (!isDynamic) MaterialTheme.colorScheme.surface else Color.Transparent)
-                            .clickable { onPenKind(PenKind.BALLPOINT) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "Uniform",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (!isDynamic) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(28.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (isDynamic) MaterialTheme.colorScheme.surface else Color.Transparent)
-                            .clickable { onPenKind(PenKind.FOUNTAIN) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            "Pressure",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isDynamic) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isDynamic) MaterialTheme.colorScheme.surface else Color.Transparent)
+                                .clickable { onPenKind(PenKind.FOUNTAIN) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Pressure",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isDynamic) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }

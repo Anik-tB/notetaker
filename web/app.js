@@ -1342,8 +1342,9 @@
     // eraser ring
     if (tool === "eraser" && pointer.x != null && !panning) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.beginPath(); ctx.arc(pointer.x, pointer.y, ERASER_PX, 0, 7);
-      ctx.fillStyle = "rgba(0,0,0,0.08)"; ctx.fill(); ctx.strokeStyle = "rgba(0,0,0,0.5)"; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.beginPath(); ctx.arc(pointer.x, pointer.y, eraserSize, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(105, 101, 219, 0.12)"; ctx.fill();
+      ctx.strokeStyle = "rgba(105, 101, 219, 0.75)"; ctx.lineWidth = 1.5; ctx.stroke();
     }
     // search highlight
     if (flash && now - flash.t < 1600) {
@@ -1858,7 +1859,7 @@
   if (!TEXT_SIZES.includes(textSize)) textSize = 18;
   let customColors = store.get("nt.customColors", []);
   let textFont = store.get("nt.textFont", 1); // new text & sticky notes: 1 = hand-drawn (Excalifont), 0 = clean
-  const ERASER_PX = 14;
+  let eraserSize = store.get("nt.eraserSize", 20);
   let local = null, shapeDraft = null, lasso = null, sel = null, flash = null;
   let panning = null, spaceDown = false, sawPen = false;
   const pointer = { x: null, y: null };
@@ -1933,14 +1934,18 @@
       hintEl.textContent = hints[tool] || "Click and drag, release when you're finished";
     }
 
-    const showProps = ["pen", "shape", "text", "sticky", "lasso"].includes(tool) || !!sel;
+    const isEraser = tool === "eraser";
+    const showProps = ["pen", "shape", "text", "sticky", "lasso", "eraser"].includes(tool) || !!sel;
     const propsCard = $("props");
     if (propsCard) {
       propsCard.classList.toggle("hidden", !showProps);
-      const sStroke = $("sec-stroke"); if (sStroke) sStroke.classList.toggle("hidden", tool === "lasso" && !sel);
-      const sFill = $("sec-fill"); if (sFill) sFill.classList.toggle("hidden", !["shape", "sticky"].includes(tool) && (!sel || !sel.items.some(it => it.data.t === "sticky")));
-      const sPressure = $("sec-pressure"); if (sPressure) sPressure.classList.toggle("hidden", tool !== "pen");
-      const sFont = $("sec-font"); if (sFont) sFont.classList.toggle("hidden", tool !== "text" && (!sel || !sel.items.some(it => it.data.t === "text" || it.data.t === "sticky")));
+      const sEraser = $("sec-eraser"); if (sEraser) sEraser.classList.toggle("hidden", !isEraser);
+      const sStroke = $("sec-stroke"); if (sStroke) sStroke.classList.toggle("hidden", isEraser || (tool === "lasso" && !sel));
+      const sFill = $("sec-fill"); if (sFill) sFill.classList.toggle("hidden", isEraser || (!["shape", "sticky"].includes(tool) && (!sel || !sel.items.some(it => it.data.t === "sticky"))));
+      const sWidth = $("sec-width"); if (sWidth) sWidth.classList.toggle("hidden", isEraser);
+      const sPressure = $("sec-pressure"); if (sPressure) sPressure.classList.toggle("hidden", isEraser || tool !== "pen");
+      const sFont = $("sec-font"); if (sFont) sFont.classList.toggle("hidden", isEraser || (tool !== "text" && (!sel || !sel.items.some(it => it.data.t === "text" || it.data.t === "sticky"))));
+      const sOpacity = $("sec-opacity"); if (sOpacity) sOpacity.classList.toggle("hidden", isEraser);
     }
     updateCursor();
     $("more").classList.add("hidden");
@@ -2033,6 +2038,16 @@
       opSlider.value = strokeOpacity;
       opVal.textContent = strokeOpacity + "%";
     }
+
+    const eSlider = $("eraser-slider");
+    const eVal = $("eraser-val");
+    if (eSlider && eVal) {
+      eSlider.value = eraserSize;
+      eVal.textContent = eraserSize + " px";
+    }
+    document.querySelectorAll("#eraser-sizes .opt-btn").forEach(b => {
+      b.classList.toggle("active", Number(b.dataset.esize) === eraserSize);
+    });
   }
 
   // ---------------------------------------------------------------- ink
@@ -2142,7 +2157,7 @@
 
   function eraseAt(x, y) {
     const s = slotAt(x, y); if (!s) return;
-    const pt = toPage(s, x, y), r = ERASER_PX / zoom;
+    const pt = toPage(s, x, y), r = eraserSize / zoom;
     if (!erasing || erasing.key !== s.page.key) { finishErase(); erasing = { key: s.page.key, removed: [] }; }
     const hits = [];
     for (const it of pageItems(s.page.key).values()) {
@@ -3866,9 +3881,11 @@
       toolLock = !toolLock;
       store.set("nt.toolLock", toolLock);
       lockBtn.classList.toggle("locked", toolLock);
-      toast(toolLock ? "Tool lock on" : "Tool lock off", 1000);
+      lockBtn.classList.toggle("active", toolLock);
+      toast(toolLock ? "Tool lock: active" : "Tool lock: off", 1000);
     };
-    if (toolLock) lockBtn.classList.add("locked");
+    lockBtn.classList.toggle("locked", toolLock);
+    lockBtn.classList.toggle("active", toolLock);
   }
 
   const libBtn = $("library-btn");
@@ -3944,6 +3961,30 @@
     const opV = $("opacity-val");
     if (opV) opV.textContent = strokeOpacity + "%";
     render();
+  });
+
+  const eInp = $("eraser-slider");
+  if (eInp) eInp.addEventListener("input", e => {
+    eraserSize = Number(e.target.value) || 20;
+    store.set("nt.eraserSize", eraserSize);
+    const eV = $("eraser-val");
+    if (eV) eV.textContent = eraserSize + " px";
+    document.querySelectorAll("#eraser-sizes .opt-btn").forEach(b => {
+      b.classList.toggle("active", Number(b.dataset.esize) === eraserSize);
+    });
+    render();
+  });
+  document.querySelectorAll("#eraser-sizes .opt-btn").forEach(b => {
+    b.addEventListener("click", () => {
+      eraserSize = Number(b.dataset.esize) || 20;
+      store.set("nt.eraserSize", eraserSize);
+      if (eInp) eInp.value = eraserSize;
+      const eV = $("eraser-val");
+      if (eV) eV.textContent = eraserSize + " px";
+      document.querySelectorAll("#eraser-sizes .opt-btn").forEach(x => x.classList.remove("active"));
+      b.classList.add("active");
+      render();
+    });
   });
 
   const helpBtn = $("help-btn");
