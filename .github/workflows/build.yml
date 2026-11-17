@@ -30,14 +30,19 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/personal.keystore"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/personal.keystore"
+          else
+            echo "No KEYSTORE_B64 secret provided; generating build keystore..."
+            keytool -genkeypair -alias androiddebugkey -keypass android -keystore "$RUNNER_TEMP/personal.keystore" -storepass android -dname "CN=Android Debug,O=Android,C=US" -validity 10000 -keyalg RSA -keysize 2048
+          fi
           echo "NT_KEYSTORE=$RUNNER_TEMP/personal.keystore" >> "$GITHUB_ENV"
 
-      - name: Build release APK
-        run: ./gradlew :app:assembleRelease --console=plain
+      - name: Build APKs
+        run: ./gradlew :app:assembleRelease :app:assembleDebug --console=plain
 
       - uses: actions/upload-artifact@v4
         with:
-          name: NoteTaker-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: NoteTaker-apks
+          path: app/build/outputs/apk/**/*.apk
           retention-days: 14
