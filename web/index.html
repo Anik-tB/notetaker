@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=3.5">
+<link rel="stylesheet" href="style.css?v=3.6">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="preload" href="fonts/Excalifont-Regular.woff2" as="font" type="font/woff2" crossorigin>
 </head>
@@ -78,7 +78,7 @@
   <!-- Top bar: Left (Menu & Title), Center (Excalidraw Toolset), Right (Collab & Pages) -->
   <header id="top">
     <div class="top-left-group">
-      <button id="menu-btn" class="pill excal-square-btn" data-tip="Main menu" aria-label="Main menu">
+      <button id="menu-btn" class="excal-square-btn" data-tip="Main menu" aria-label="Main menu">
         <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
       </button>
       <div class="pill excal-title-pill" id="title-pill">
@@ -147,7 +147,7 @@
           <span>Share</span>
         </button>
       </div>
-      <button id="library-btn" class="pill excal-square-btn" data-tip="All pages" aria-label="All pages">
+      <button id="library-btn" class="excal-square-btn" data-tip="All pages" aria-label="All pages">
         <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>
       </button>
     </div>
@@ -258,7 +258,7 @@
   </div>
 
   <!-- Bottom Right Help & Shortcuts button -->
-  <button id="help-btn" class="pill excal-help-btn" data-tip="Help & shortcuts (?)" aria-label="Help">
+  <button id="help-btn" class="excal-help-btn" data-tip="Help & shortcuts (?)" aria-label="Help">
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
   </button>
 
@@ -337,7 +337,7 @@
 <div id="tasks"></div>
 
 <script src="config.js"></script>
-<script src="app.js?v=3.5"></script>
+<script src="app.js?v=3.6"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {

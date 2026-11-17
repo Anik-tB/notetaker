@@ -1,10 +1,10 @@
 // NoteTaker Live Service Worker - offline support & asset caching
-const CACHE_NAME = 'notetaker-cache-v35';
+const CACHE_NAME = 'notetaker-cache-v36';
 const PRECACHE_ASSETS = [
   './',
   'index.html',
-  'style.css?v=3.5',
-  'app.js?v=3.5',
+  'style.css?v=3.6',
+  'app.js?v=3.6',
   'config.js',
   'logo.svg',
   'pen-cursor.svg',

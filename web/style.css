@@ -458,13 +458,21 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .dock-btn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.9; }
 
 /* Bottom Right Help Button */
+#help-btn,
 .excal-help-btn {
-  position: fixed; right: 16px; bottom: 16px; z-index: 15; width: 40px; height: 40px; border-radius: 8px;
+  position: fixed !important; top: auto !important; left: auto !important; right: 16px !important; bottom: 16px !important; z-index: 15 !important;
+  width: 40px; height: 40px; border-radius: 8px;
   background: var(--surface); border: 1px solid var(--line-strong); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(0, 0, 0, 0.05);
-  cursor: pointer; display: flex; align-items: center; justify-content: center; color: var(--ink-2);
+  cursor: pointer; display: flex; align-items: center; justify-content: center; color: var(--ink-2); transition: all .12s;
 }
+#help-btn:hover,
 .excal-help-btn:hover { background: var(--surface-2); color: var(--ink); }
-.excal-help-btn svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2; }
+#help-btn svg,
+.excal-help-btn svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#help-btn[data-tip]:hover::after,
+.excal-help-btn[data-tip]:hover::after {
+  left: auto !important; right: calc(100% + 10px) !important; bottom: 50% !important; top: auto !important; transform: translateY(50%) !important;
+}
 
 /* Hamburger Menu (Screenshot 2) */
 .excal-menu {
@@ -685,7 +693,7 @@ body.presenting #toolbar:hover, body.presenting #pager:hover { opacity: 1; }
 #menu::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
 
 /* tooltips: name + shortcut */
-[data-tip] { position: relative; }
+[data-tip]:not(#help-btn):not(.excal-help-btn) { position: relative; }
 [data-tip]:hover::after {
   content: attr(data-tip) "   " attr(data-key); white-space: pre; position: absolute; z-index: 50; pointer-events: none;
   background: #1d2027; color: #f3f4f6; font-size: 12px; font-weight: 600; padding: 6px 9px; border-radius: 8px;
@@ -729,6 +737,10 @@ body.menu-open [data-tip="Menu"]::after,
   #title { display: none; }
   .excal-props-card { top: auto; bottom: 64px; left: 8px; width: min(200px, calc(100vw - 16px)); }
   .excal-minimap { display: none !important; }
+}
+
+@media (max-width: 500px) {
+  #help-btn, .excal-help-btn { display: none !important; }
 }
 
 /* ------------------------------------------------------------ v3: hand font, pages panel, progress, scan, library */
