@@ -789,7 +789,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     /** Writing paused: fold overlay strokes back into the cached bands. */
     private val mergeOverlays = Runnable {
-        if (mode == Mode.INK) { postDelayed(mergeOverlaysRef(), 800); return@Runnable }
+        if (mode == Mode.INK || mode == Mode.SHAPE_DRAG) { postDelayed(mergeOverlaysRef(), 800); return@Runnable }
         var any = false
         for (n in nodes.values) for (t in n.tiles.values) if (t.pending.isNotEmpty()) { t.valid = false; any = true }
         if (any) surface.invalidate()
@@ -919,6 +919,60 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun drawOverlays(canvas: Canvas) {
+        // live vector shape preview while dragging
+        if (mode == Mode.SHAPE_DRAG) {
+            val previewWidth = (tools.penSize * density * 0.75f).coerceIn(2f * density, 8f * density)
+            shapePreviewPaint.strokeWidth = previewWidth
+            shapePreviewPaint.color = tools.penColor
+            val l = min(downX, shapeCurX)
+            val t = min(downY, shapeCurY)
+            val r = max(downX, shapeCurX)
+            val b = max(downY, shapeCurY)
+            when (tools.shapeKind) {
+                ShapeKind.RECT -> {
+                    canvas.drawRoundRect(l, t, r, b, 4f * density, 4f * density, shapePreviewPaint)
+                }
+                ShapeKind.DIAMOND -> {
+                    val cx = (l + r) / 2f
+                    val cy = (t + b) / 2f
+                    shapePreviewPath.reset()
+                    shapePreviewPath.moveTo(cx, t)
+                    shapePreviewPath.lineTo(r, cy)
+                    shapePreviewPath.lineTo(cx, b)
+                    shapePreviewPath.lineTo(l, cy)
+                    shapePreviewPath.close()
+                    canvas.drawPath(shapePreviewPath, shapePreviewPaint)
+                }
+                ShapeKind.ELLIPSE -> {
+                    canvas.drawOval(l, t, r, b, shapePreviewPaint)
+                }
+                ShapeKind.LINE -> {
+                    canvas.drawLine(downX, downY, shapeCurX, shapeCurY, shapePreviewPaint)
+                }
+                ShapeKind.ARROW -> {
+                    canvas.drawLine(downX, downY, shapeCurX, shapeCurY, shapePreviewPaint)
+                    val dx = shapeCurX - downX
+                    val dy = shapeCurY - downY
+                    val len = hypot(dx, dy)
+                    if (len > 8f * density) {
+                        val ang = kotlin.math.atan2(dy.toDouble(), dx.toDouble()).toFloat()
+                        val headLen = minOf(len * 0.25f, 28f * density).coerceAtLeast(10f * density)
+                        val x1 = shapeCurX - headLen * kotlin.math.cos(ang - 0.45f)
+                        val y1 = shapeCurY - headLen * kotlin.math.sin(ang - 0.45f)
+                        val x2 = shapeCurX - headLen * kotlin.math.cos(ang + 0.45f)
+                        val y2 = shapeCurY - headLen * kotlin.math.sin(ang + 0.45f)
+                        shapePreviewPath.reset()
+                        shapePreviewPath.moveTo(x1, y1)
+                        shapePreviewPath.lineTo(shapeCurX, shapeCurY)
+                        shapePreviewPath.lineTo(x2, y2)
+                        canvas.drawPath(shapePreviewPath, shapePreviewPaint)
+                    }
+                }
+                ShapeKind.AUTO -> {
+                    canvas.drawRoundRect(l, t, r, b, 4f * density, 4f * density, shapePreviewPaint)
+                }
+            }
+        }
         // selection box being dragged out over empty paper
         if (mode == Mode.LASSO && lassoSlot != null && marqueeActive) {
             val l = min(downX, marqueeX); val t = min(downY, marqueeY)
@@ -971,7 +1025,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     // ------------------------------------------------------------------ input
 
-    private enum class Mode { NONE, INK, ERASE, LASSO, SEL_MOVE, SEL_SCALE, TAP, LASER, PEN_PAN, GESTURE, IGNORE, DONE }
+    private enum class Mode { NONE, INK, ERASE, LASSO, SHAPE_DRAG, SEL_MOVE, SEL_SCALE, TAP, LASER, PEN_PAN, GESTURE, IGNORE, DONE }
 
     private var mode = Mode.NONE
     private var activePointer = -1
@@ -985,6 +1039,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var cursorX = -1f
     private var cursorY = -1f
     private var showingEraserCursor = false
+
+    private var shapeSlot: Slot? = null
+    private var shapeCurX = 0f
+    private var shapeCurY = 0f
+    private val shapePreviewPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val shapePreviewPath = Path()
 
     /** Everything is handled here, except touches on the text box being typed in (caret, selection). */
     private var touchInEditor = false
@@ -1081,7 +1145,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     mode = Mode.IGNORE // palm resting while the pen is near the screen
                 } else if (tools.fingerErase && !readOnly) {
                     beginPen(e, idx, finger = true, force = Tool.ERASER)
-                } else if (tools.fingerDrawing && !readOnly && isDrawingTool(tools.tool)) {
+                } else if ((tools.fingerDrawing || tools.tool == Tool.SHAPE || tools.tool == Tool.LASSO) && !readOnly && isDrawingTool(tools.tool)) {
                     beginPen(e, idx, finger = true)
                 } else {
                     beginGesture(e)
@@ -1094,12 +1158,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                         lastStylusTime = e.eventTime
                         beginPen(e, idx, finger = false)
                     }
-                    fingerInk && (mode == Mode.INK || mode == Mode.ERASE) && e.eventTime - penDownTime < 300 -> {
+                    fingerInk && (mode == Mode.INK || mode == Mode.ERASE || mode == Mode.SHAPE_DRAG) && e.eventTime - penDownTime < 300 -> {
                         // second finger right after a finger stroke started: it's a pinch/scroll
                         if (mode == Mode.INK) {
                             strokeId?.let { inProgress.cancelStroke(it, e); strokeMeta.remove(it) }
                             strokeId = null
-                        } else eraseUp()
+                        } else if (mode == Mode.ERASE) {
+                            eraseUp()
+                        } else if (mode == Mode.SHAPE_DRAG) {
+                            shapeSlot = null
+                            mode = Mode.NONE
+                            surface.invalidate()
+                        }
                         beginGesture(e)
                     }
                     mode == Mode.GESTURE -> gesture(e)
@@ -1212,11 +1282,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
         if (readOnly) { mode = Mode.PEN_PAN; panLastX = downX; panLastY = downY; return }
         val tool = force ?: effectiveTool(e, idx)
-        if (finger || tool == Tool.LASSO || tool == Tool.TEXT) {
+        if ((finger && tool != Tool.SHAPE) || tool == Tool.LASSO || tool == Tool.TEXT) {
             armLongPress(downX, downY, pen = !finger)
         }
         when (tool) {
-            Tool.PEN, Tool.HIGHLIGHTER, Tool.SHAPE -> startInk(e, idx, tool)
+            Tool.PEN, Tool.HIGHLIGHTER -> startInk(e, idx, tool)
+            Tool.SHAPE -> startShape(downX, downY)
             Tool.ERASER -> startErase(e, idx)
             Tool.LASSO -> startSelect(e, idx)
             Tool.TEXT -> mode = Mode.TAP
@@ -1287,6 +1358,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             Mode.INK -> inkMove(e, idx)
             Mode.ERASE -> eraseMove(e, idx)
             Mode.LASSO -> lassoMove(e, idx)
+            Mode.SHAPE_DRAG -> {
+                shapeCurX = e.getX(idx)
+                shapeCurY = e.getY(idx)
+                surface.invalidate()
+            }
             Mode.SEL_MOVE -> {
                 if (!selDragging && hypot(e.getX(idx) - downX, e.getY(idx) - downY) > touchSlop) {
                     selDragging = true
@@ -1317,6 +1393,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             Mode.INK -> inkUp(e, cancelled)
             Mode.ERASE -> eraseUp()
             Mode.LASSO -> if (cancelled) { lassoSlot = null; marqueeActive = false; surface.invalidate() } else marqueeUp()
+            Mode.SHAPE_DRAG -> commitShapeDrag(cancelled)
             Mode.SEL_MOVE -> {
                 if (!cancelled && !selDragging && selTapSelects) tapInsideSelection(downX, downY)
                 commitSelectionTransform(); notifySelection()
@@ -1464,17 +1541,71 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         strokeId = null
     }
 
+    private fun startShape(x: Float, y: Float) {
+        val slot = slotAt(x, y) ?: currentSlot()
+        if (slot == null || session?.content(slot.page.id) == null) {
+            mode = Mode.IGNORE
+            return
+        }
+        shapeSlot = slot
+        shapeCurX = x
+        shapeCurY = y
+        mode = Mode.SHAPE_DRAG
+        surface.invalidate()
+    }
+
+    private fun commitShapeDrag(cancelled: Boolean) {
+        val slot = shapeSlot
+        shapeSlot = null
+        if (cancelled || slot == null) {
+            mode = Mode.NONE
+            surface.invalidate()
+            return
+        }
+        val distScreen = hypot(shapeCurX - downX, shapeCurY - downY)
+        if (distScreen < 6f * density) {
+            mode = Mode.NONE
+            surface.invalidate()
+            return
+        }
+        val p1 = toPage(slot, downX, downY)
+        val p2 = toPage(slot, shapeCurX, shapeCurY)
+        val shapes = generateShape(tools.shapeKind, listOf(p1, p2))
+        if (shapes != null) {
+            val pageId = slot.page.id
+            val kind = tools.penKind
+            val color = if (kind.isHighlighter) tools.highlighterColor else tools.penColor
+            val size = if (kind.isHighlighter) tools.highlighterSize else tools.penSize
+            val items = shapes.map { InkItem.create(kind, color, size, ShapeRecognizer.toInputs(it)) }
+            session?.apply(EditAction(pageId, emptyList(), items))
+            onItemsAdded?.invoke(pageId, items)
+            listener?.onShapeFinished()
+        }
+        mode = Mode.NONE
+        surface.invalidate()
+    }
+
     private fun generateShape(kind: ShapeKind, pts: List<PointF>): List<List<PointF>>? {
         if (pts.size < 2) return null
         val a = pts.first()
         val b = pts.last()
-        val minX = minOf(a.x, b.x)
-        val maxX = maxOf(a.x, b.x)
-        val minY = minOf(a.y, b.y)
-        val maxY = maxOf(a.y, b.y)
+        var minX = minOf(a.x, b.x)
+        var maxX = maxOf(a.x, b.x)
+        var minY = minOf(a.y, b.y)
+        var maxY = maxOf(a.y, b.y)
+        if (pts.size > 2 && kind != ShapeKind.LINE && kind != ShapeKind.ARROW) {
+            minX = pts.minOf { it.x }
+            maxX = pts.maxOf { it.x }
+            minY = pts.minOf { it.y }
+            maxY = pts.maxOf { it.y }
+        }
         val w = maxX - minX
         val h = maxY - minY
-        if (w < 4f && h < 4f) return null
+        if (kind == ShapeKind.LINE || kind == ShapeKind.ARROW) {
+            if (hypot(b.x - a.x, b.y - a.y) < 4f) return null
+        } else {
+            if (w < 4f && h < 4f) return null
+        }
 
         return when (kind) {
             ShapeKind.RECT -> {
@@ -1515,7 +1646,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             ShapeKind.ARROW -> {
                 val shaft = listOf(PointF(a.x, a.y), PointF(b.x, b.y))
                 val ang = kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble()).toFloat()
-                val len = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+                val len = hypot(b.x - a.x, b.y - a.y)
                 val headLen = minOf(len * 0.25f, 50f).coerceAtLeast(14f)
                 val headLeft = PointF(
                     b.x - headLen * kotlin.math.cos(ang - 0.45f),
@@ -1528,7 +1659,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 val head = listOf(headLeft, PointF(b.x, b.y), headRight)
                 listOf(shaft, head)
             }
-            ShapeKind.AUTO -> ShapeRecognizer.recognize(pts)
+            ShapeKind.AUTO -> ShapeRecognizer.recognize(pts) ?: listOf(listOf(
+                PointF(minX, minY),
+                PointF(maxX, minY),
+                PointF(maxX, maxY),
+                PointF(minX, maxY),
+                PointF(minX, minY)
+            ))
         }
     }
 

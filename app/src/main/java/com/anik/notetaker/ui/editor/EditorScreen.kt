@@ -237,9 +237,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             override fun onUserNavigate() { collab?.let { if (it.following.value != null) it.follow(null) } }
             override fun onViewport(info: NoteCanvasView.ViewportInfo) { viewportInfo = info }
             override fun onShapeFinished() {
-                if (!tools.toolLock && tools.tool == Tool.SHAPE) {
-                    tools = tools.copy(tool = Tool.LASSO)
-                }
+                // Keep the active shape tool selected so user can draw multiple shapes seamlessly
             }
             override fun onPenButtonClick() {
                 // Focus Pen button click: switch to the button's tool, click again to switch back.
@@ -468,7 +466,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             onMenu = { menuDrawer = true },
             onRename = { renaming = true },
             onTools = { t ->
-                if (tools.tool == t.tool && (t.tool == Tool.PEN || t.tool == Tool.HIGHLIGHTER || t.tool == Tool.SHAPE || t.tool == Tool.ERASER)) {
+                val sameTool = tools.tool == t.tool && (t.tool != Tool.SHAPE || tools.shapeKind == t.shapeKind)
+                if (sameTool && (t.tool == Tool.PEN || t.tool == Tool.HIGHLIGHTER || t.tool == Tool.SHAPE || t.tool == Tool.ERASER)) {
                     showProps = !showProps
                 }
                 tools = t
