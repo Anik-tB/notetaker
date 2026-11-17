@@ -1078,8 +1078,10 @@
   }
   function updatePageLabel() {
     const s = currentSlot();
-    $("page-label").textContent = s ? `${slots.indexOf(s) + 1} / ${slots.length}` : "–";
-    $("zoom-label").textContent = Math.round(zoom / fitZoom * 100) + "%";
+    const pl = $("page-label");
+    if (pl) pl.textContent = s ? `${slots.indexOf(s) + 1} / ${slots.length}` : "–";
+    const zl = $("zoom-label");
+    if (zl) zl.textContent = Math.round(zoom / fitZoom * 100) + "%";
     markCurrentPage();
   }
   let anim = null;
@@ -4108,7 +4110,9 @@
     }
     outbox = new Map();
     undoStack.length = 0; redoStack.length = 0;
-    resize(); setTool("pen"); updateUndo();
+    resize();
+    relayout();
+    setTool("pen"); updateUndo();
     setInterval(tick, TICK_MS);
     setInterval(() => auth.refresh(), 60000);
     window.addEventListener("online", () => { if (channel) channel.check(); });
