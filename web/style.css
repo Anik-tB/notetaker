@@ -340,7 +340,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .tool svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
 .tool:hover { background: var(--surface-2); color: var(--ink); }
 .tool.active { background: #ececfc; color: #6965db; box-shadow: none; }
-:root[data-theme="dark"] .tool.active,
+:root[data-theme="dark"] .tool.active { background: #363654; color: #a5a1f2; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .tool.active { background: #363654; color: #a5a1f2; }
 }
@@ -372,7 +372,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   100% { transform: scale(1); }
 }
 :root[data-theme="dark"] .lock-tool.active,
-:root[data-theme="dark"] .lock-tool.locked,
+:root[data-theme="dark"] .lock-tool.locked { background: #363654 !important; color: #a5a1f2 !important; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .lock-tool.active,
   :root:not([data-theme="light"]) .lock-tool.locked { background: #363654 !important; color: #a5a1f2 !important; }
@@ -428,7 +428,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 }
 .excal-swatch:hover { transform: scale(1.1); }
 .excal-swatch.active { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #6965db; }
-:root[data-theme="dark"] .excal-swatch.active,
+:root[data-theme="dark"] .excal-swatch.active { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #a5a1f2; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .excal-swatch.active { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #a5a1f2; }
 }
@@ -448,7 +448,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 }
 .opt-btn:hover { background: var(--surface); color: var(--ink); }
 .opt-btn.active { background: var(--surface); color: #6965db; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); font-weight: 600; }
-:root[data-theme="dark"] .opt-btn.active,
+:root[data-theme="dark"] .opt-btn.active { color: #a5a1f2; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .opt-btn.active { color: #a5a1f2; }
 }
@@ -544,7 +544,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   display: flex; align-items: center; justify-content: center; color: var(--muted);
 }
 .theme-btn.active { background: var(--surface); color: #6965db; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
-:root[data-theme="dark"] .theme-btn.active,
+:root[data-theme="dark"] .theme-btn.active { color: #a5a1f2; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .theme-btn.active { color: #a5a1f2; }
 }
@@ -557,7 +557,9 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   cursor: pointer; transition: transform .1s, box-shadow .1s; box-sizing: border-box !important; flex: none;
 }
 :root[data-theme="dark"] .popover button.bg-swatch,
-:root[data-theme="dark"] .bg-swatch,
+:root[data-theme="dark"] .bg-swatch {
+  border: 1.5px solid #4a505c !important;
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .popover button.bg-swatch,
   :root:not([data-theme="light"]) .bg-swatch {
@@ -571,7 +573,10 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   border-color: #6965db !important;
 }
 :root[data-theme="dark"] .popover button.bg-swatch.active,
-:root[data-theme="dark"] .bg-swatch.active,
+:root[data-theme="dark"] .bg-swatch.active {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px #a5a1f2 !important;
+  border-color: #a5a1f2 !important;
+}
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .popover button.bg-swatch.active,
   :root:not([data-theme="light"]) .bg-swatch.active {
