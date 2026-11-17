@@ -1,122 +1,160 @@
 # NoteTaker
 
-A personal handwriting notes app for the **Xiaomi Pad 7 + Xiaomi Focus Pen**, built with the same feature set as Notein.
+A personal handwriting notes app for the **Xiaomi Pad 7 + Xiaomi Focus Pen**, built with the same feature set as Notein, paired with a real-time web whiteboard client.
 
-Repo: https://github.com/Anik-tB/notetaker (private)
+- **Repo**: [https://github.com/Anik-tB/notetaker](https://github.com/Anik-tB/notetaker) (private)
+- **Live Web App**: [https://notetaker-live.ote-aker.workers.dev](https://notetaker-live.ote-aker.workers.dev)
 
 ---
 
 ## Commands
 
-All commands are run from the project folder unless noted:
+All commands are run from the project root unless noted:
 
 ```bash
 cd ~/Projects/NoteTaker
 ```
 
-`adb` lives at `~/Android/Sdk/platform-tools/adb`. To type just `adb`, add it to your PATH once:
+`adb` lives at `~/Android/Sdk/platform-tools/adb`. To run `adb` directly from anywhere, add it to your PATH:
 
 ```bash
 echo 'export PATH="$HOME/Android/Sdk/platform-tools:$PATH"' >> ~/.bashrc && source ~/.bashrc
 ```
 
-### Quick update: put the latest build on the pad
+---
 
-After a push to `main`, wait for the cloud build, then install it. Plug in the pad (USB debugging on) and run:
+### Quick Update: Put the Latest Build on the Pad
+
+After pushing to `main`, wait for the cloud build to finish, then install it. Connect the pad via USB (with USB debugging enabled) and run:
 
 ```bash
 cd ~/Projects/NoteTaker
 
-# wait for the newest main build to finish (exits with an error if it failed)
+# 1. Wait for the newest main build to finish (exits with error if it fails)
 gh run watch -R Anik-tB/notetaker --exit-status \
   $(gh run list -R Anik-tB/notetaker -b main -L 1 --json databaseId -q '.[0].databaseId')
 
-# download the APK from the newest successful main build
+# 2. Download the APK from the latest successful main build
 RUN=$(gh run list -R Anik-tB/notetaker -b main -s success -L 1 --json databaseId -q '.[0].databaseId')
-rm -rf /tmp/notetaker-apk && gh run download "$RUN" -R Anik-tB/notetaker -n NoteTaker-apk -D /tmp/notetaker-apk
+rm -rf /tmp/notetaker-apk && (
+  gh run download "$RUN" -R Anik-tB/notetaker -n NoteTaker-apk -D /tmp/notetaker-apk 2>/dev/null || \
+  gh run download "$RUN" -R Anik-tB/notetaker -n NoteTaker-apks -D /tmp/notetaker-apk
+)
 
-# install over the old app (keeps all notes)
+# 3. Locate the release APK and install over the old app (keeps all notes)
+APK=$(find /tmp/notetaker-apk -name "*release*.apk" | head -n 1)
 ~/Android/Sdk/platform-tools/adb devices -l
-~/Android/Sdk/platform-tools/adb install -r /tmp/notetaker-apk/app-release.apk
+~/Android/Sdk/platform-tools/adb install -r "$APK"
 ```
 
 `Success` means it's installed. If something goes wrong, see steps 4–5 below.
-Never uninstall to fix an install error: uninstalling deletes the notes on the pad.
+> **Note**: Never uninstall the app to fix an install error. Uninstalling deletes local notes stored on the pad.
 
-### 1. Build in the cloud (no load on the laptop)
+---
 
-Every push to `main` builds the APK on GitHub Actions.
+### 1. Build in the Cloud (No Laptop CPU Load)
+
+Every push to `main` automatically triggers GitHub Actions to build the APKs.
 
 ```bash
 git add -A
 git commit -m "describe the change"
-git push                                   # starts the cloud build
+git push origin main
 ```
 
-Run a build without changing code:
+To trigger a manual build on GitHub without modifying code:
 
 ```bash
 gh workflow run "Build APK" -R Anik-tB/notetaker
 ```
 
-### 2. Watch the build
+---
+
+### 2. Monitor Cloud Builds
 
 ```bash
-gh run list  -R Anik-tB/notetaker -L 5     # recent builds and their status
-gh run watch -R Anik-tB/notetaker          # live progress of the running build
-gh run view  -R Anik-tB/notetaker --log-failed   # errors, if a build failed
+gh run list  -R Anik-tB/notetaker -L 5           # View recent builds and their statuses
+gh run watch -R Anik-tB/notetaker                # Stream live progress of running build
+gh run view  -R Anik-tB/notetaker --log-failed   # Inspect failure logs if a build failed
 ```
 
-Or in the browser: https://github.com/Anik-tB/notetaker/actions
-(yellow dot = running, green check = done, red ✗ = failed)
+Or view directly in the browser: [GitHub Actions Builds](https://github.com/Anik-tB/notetaker/actions).
+- 🟡 Yellow: Running
+- 🟢 Green: Succeeded
+- 🔴 Red: Failed
 
-### 3. Download the built APK
+---
+
+### 3. Download the Built APK
+
+Artifacts available from each successful build:
+- `NoteTaker-apk`: Contains only `app-release.apk`
+- `NoteTaker-apks`: Contains all build outputs (`app-release.apk` and `app-debug.apk`)
 
 ```bash
 rm -rf /tmp/notetaker-apk
-gh run download <run-id> -R Anik-tB/notetaker -n NoteTaker-apk -D /tmp/notetaker-apk   # run ID from `gh run list`
+
+# Download release APK directly
+gh run download <run-id> -R Anik-tB/notetaker -n NoteTaker-apk -D /tmp/notetaker-apk
+
+# Verify downloaded APK
 ls -la /tmp/notetaker-apk/app-release.apk
 ```
 
-### 4. Install on the pad (USB debugging)
+---
 
-Pad setup, once: Settings → About tablet → tap **OS version** 7 times → Additional settings →
-Developer options → turn on **USB debugging** and **Install via USB**. Plug in and tap **Allow**
-(tick "Always allow from this computer").
+### 4. Install on the Pad (USB Debugging)
+
+**One-time Pad setup**:
+1. Open **Settings** → **About tablet**.
+2. Tap **OS version** 7 times to enable Developer Options.
+3. Go to **Additional settings** → **Developer options**.
+4. Enable **USB debugging** and **Install via USB**.
+5. Connect USB cable, allow USB debugging on the prompt, and check *"Always allow from this computer"*.
 
 ```bash
-adb devices -l                             # pad should show as "device" (not "unauthorized")
-adb install -r /tmp/notetaker-apk/app-release.apk     # -r = update, keeps all notes
-adb shell am start -n com.anik.notetaker/.MainActivity # open the app
+# Check connection (should show as "device", not "unauthorized")
+adb devices -l
+
+# Install update (retains user data and notebooks)
+adb install -r /tmp/notetaker-apk/app-release.apk
+
+# Launch NoteTaker
+adb shell am start -n com.anik.notetaker/.MainActivity
 ```
 
-If the install is blocked (`INSTALL_FAILED_USER_RESTRICTED`), copy it to the pad and tap it in Files → Downloads:
+If install is blocked by system permission (`INSTALL_FAILED_USER_RESTRICTED`), push the APK directly to internal storage and tap it in the **Files** app:
 
 ```bash
 adb push /tmp/notetaker-apk/app-release.apk /sdcard/Download/NoteTaker.apk
 ```
 
-If the pad shows "unauthorized": Developer options → **Revoke USB debugging authorizations**, replug, tap Allow, then:
+If the device shows as `unauthorized`:
+1. In Developer options, tap **Revoke USB debugging authorizations**.
+2. Re-plug USB cable and tap **Allow**.
+3. Reset adb server:
+   ```bash
+   adb kill-server && adb start-server && adb devices -l
+   ```
+
+---
+
+### 5. Debugging & Performance Profiling
 
 ```bash
-adb kill-server && adb start-server && adb devices -l
+adb logcat -d -b crash | head -50                       # View recent crash backtrace
+adb logcat -s NoteTaker                                 # Stream live app logs (including pen button events)
+adb shell dumpsys gfxinfo com.anik.notetaker | grep -E 'Total frames|Janky|percentile' # 144Hz frame stats
+adb shell dumpsys gfxinfo com.anik.notetaker reset      # Reset gfx counters before benchmarking
+adb shell dumpsys meminfo com.anik.notetaker | grep -E 'TOTAL PSS|Graphics'            # Memory consumption
+adb shell am force-stop com.anik.notetaker              # Force stop app
 ```
 
-### 5. Debugging on the pad
+---
 
-```bash
-adb logcat -d -b crash | head -50                      # last crash, if the app closed itself
-adb logcat -s NoteTaker                                # live app log (Focus Pen button presses show here)
-adb shell dumpsys gfxinfo com.anik.notetaker | grep -E 'Total frames|Janky|percentile'   # smoothness
-adb shell dumpsys gfxinfo com.anik.notetaker reset     # reset smoothness counters before a test
-adb shell dumpsys meminfo com.anik.notetaker | grep -E 'TOTAL PSS|Graphics'             # app memory
-adb shell am force-stop com.anik.notetaker             # close the app
-```
+### 6. Build on Laptop (Optional / Emergency)
 
-### 6. Build on the laptop (optional)
-
-Needs JDK 21 and the Android SDK (`local.properties` → `sdk.dir=/home/anik/Android/Sdk`).
-This build is gentle: lowest CPU priority, 2 cores, no background daemons left behind.
+Requires JDK 21 and Android SDK configured in `local.properties` (`sdk.dir=/home/anik/Android/Sdk`). Configured with gentle limits to avoid laptop heating:
 
 ```bash
 export JAVA_HOME=~/.local/share/mise/installs/java/temurin-21.0.13+9.0.LTS
@@ -125,126 +163,133 @@ nice -n 19 ./gradlew :app:assembleRelease --no-daemon --max-workers=2 \
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-If laptop RAM stays high after a build, stop leftover build processes:
+To cleanly terminate leftover Gradle daemons:
 
 ```bash
 ./gradlew --stop
 ```
 
-### 7. Signing key (one-time, already done)
+---
 
-Local and cloud builds share one signing key, so each new APK installs over the old one and keeps your notes.
-The cloud copy is stored as an encrypted repo secret:
+### 7. Keystore & App Signing
+
+Both local and cloud builds share the same signing key so that every newly built APK seamlessly installs over the existing app without requiring an uninstall:
+
+- **Cloud Secret**: Encrypted in repo secrets as `KEYSTORE_B64`.
+- **Local Keystore**: `~/.android/debug.keystore` (or generated on demand in CI).
 
 ```bash
 base64 -w0 ~/.android/debug.keystore | gh secret set KEYSTORE_B64 -R Anik-tB/notetaker
 gh secret list -R Anik-tB/notetaker
 ```
 
-Keep `~/.android/debug.keystore` backed up: if it's lost, a new APK can't update the installed app
-(you'd have to back up notes in the app, uninstall, reinstall, and restore).
+---
+
+## Web Whiteboard & Collaboration
+
+The web client (`web/`) is an Excalidraw-style vector whiteboard with live collaboration, local file support, and offline PWA capability.
+
+- **Hosted URL**: [https://notetaker-live.ote-aker.workers.dev](https://notetaker-live.ote-aker.workers.dev)
+- **Deployment**: Powered by Cloudflare Workers (static asset pipeline via `wrangler.jsonc`):
+  ```bash
+  npx wrangler deploy
+  ```
+
+### Web Client Features:
+- **Drawing Tools**: Free draw (Pen), Highlighter, Eraser (with continuous size slider & preset dots), Shapes (Rectangle, Diamond, Ellipse, Arrow, Line), Text editor, and Selection tool.
+- **Tool Locking**: Click the padlock tool icon (or double-click any tool) to lock the active tool for continuous drawing without switching back to selection.
+- **Custom Pen Cursor**: Dynamic pen icon with live ink-tip indicator synchronized to mouse and stylus input.
+- **Canvas Customization**: 5 canvas background swatches with dark mode support; Light, Dark, and System theme switches.
+- **Import & Export**:
+  - **Open / Import**: Supports `.notetaker`, `.excalidraw`, `.json` vector files, and `.pdf` documents.
+  - **Export**: Instant export to PNG, vector PDF, or JSON format.
+- **Navigation**: Integrated interactive minimap navigator with live viewport indicator and pan/zoom coordinates.
+- **Offline PWA**: Service Worker caching (`sw.js`, cache `v38`) enables full offline editing and standalone desktop installation.
+- **Live Supabase Sync**: Real-time vector stroke synchronization, collaborator presence indicators, and live multiplayer cursors.
 
 ---
 
-## Live collaboration (Supabase, free tier)
+## Xiaomi Focus Pen Button Configuration
 
-Share a notebook and write in it together in real time: ink appears while it's being drawn, with named
-cursors and "follow" (tap someone's avatar). Your friend uses a browser (`web/`) or this app (New → Join shared notebook).
+The Xiaomi Focus Pen sends Bluetooth key events (default keycode `157`). By default, HyperOS assigns this button to Mi Canvas, which intercepts the signal.
 
-| Part | Where |
-|---|---|
-| Database + access rules | `supabase/schema.sql` (run once in Supabase → SQL Editor) |
-| Android sync | `app/.../collab/` (keys in `CollabConfig.kt`) |
-| Web app | `web/` (keys in `web/config.js`), static files, no build step |
-
-One-time setup:
-
-```bash
-# 1. supabase.com → New project. SQL Editor → paste supabase/schema.sql → Run.
-# 2. Project Settings → API: copy Project URL + anon/publishable key into
-#    collab/CollabConfig.kt and web/config.js (both are public by design).
-# 3. Host the web app (free) and put its URL in CollabConfig.WEB_URL:
-npx wrangler deploy        # uses wrangler.jsonc → https://notetaker-live.ote-aker.workers.dev
-```
-
-Use: in a notebook, ⋮ → **Collaborate live…** → Start sharing → Share… the link.
-Ink and text sync; images and PDF backgrounds stay on the pad. A shared notebook reconnects by itself when opened,
-and edits made offline are sent when the connection comes back.
-Free-tier notes: projects pause after ~7 days unused (Restore in the dashboard); realtime is capped at 2M messages/month,
-and the app sends at most ~16 messages/s per person, and only while their pen or view is moving.
-
-## Xiaomi Focus Pen button
-
-The button reaches apps as a key from a Bluetooth device called "Xiaomi Focus Pen".
-HyperOS uses it for **Mi Canvas** by default, which blocks other apps from getting it.
-
-1. Open the pad's **Settings** app, search **"Focus Pen"**, open the button/shortcut options, set the button to **None / Off**.
-2. In NoteTaker: **Settings → Pen & touch → Focus Pen button** chooses the tool (eraser by default).
-   - **Click** = switch to that tool; click again to switch back.
-   - **Hold while writing** = use it temporarily.
-
-Check that presses arrive: `adb logcat -s NoteTaker`, then press the button. You should see `pen key 157 ...` lines.
+1. Open pad **Settings** → search for **Focus Pen** → set button shortcut to **None / Off**.
+2. In NoteTaker: **Settings** → **Pen & touch** → **Focus Pen button**:
+   - **Click**: Toggle between current drawing tool and eraser (or lasso/highlighter).
+   - **Hold while writing**: Temporarily activate the tool until released.
+3. Test button detection via ADB:
+   ```bash
+   adb logcat -s NoteTaker
+   ```
+   Pressing the button will output `pen key 157 ...` in the log.
 
 ---
 
-## Using the app
+## Keyboard Shortcuts
 
-| Action | How |
+| Shortcut | Action (Android & Web) |
 |---|---|
-| Tool options (pen type, colour, size) | Tap the active tool again |
-| Pen presets | Tap a dot right of the tools; **long-press** to save the current pen into it |
-| Undo / redo | Buttons, or 2-finger tap / 3-finger tap, or Ctrl+Z / Ctrl+Y |
-| Zoom, go to page | Tap the page counter at the bottom; pinch to zoom; double-tap to toggle zoom |
-| Perfect shapes | Hold the pen still at the end of a stroke, or use the Shapes tool |
-| Straightedge Ruler | Tap the ruler icon in the toolbar: drag to move, drag center dial to rotate (snaps at 45°); pen snaps to the edge |
-| Synchronized Audio Recording | Tap the mic icon: records lecture audio synced with your writing; tap any stroke or use the scrubber to seek audio |
-| PDF Outline / TOC | Pages panel (bottom bar) → **Outline** tab: hierarchical bookmarks with tap-to-jump |
-| Select & move | Select tool: tap an object, or drag a box over several; drag to move, corner dot to resize |
-| Infinite page | New notebook → page size **Infinite**, or ⋮ → Page template & paper → Infinite page |
-| Laser pointer | ⋮ → Laser pointer |
-| Library sidebar | Tap the top-left menu icon to toggle the docked sidebar in both portrait and landscape |
-| Keyboard | Ctrl+Z/Y, Ctrl+Shift+Z, Ctrl+C/X/V/D, Delete, Esc, PgUp/PgDn; Web: single keys (V, L, P, H, E, N, T, S, Space+drag) |
-| Backup | Settings → Backup & restore → Back up now (pick Google Drive to keep a copy off the pad) |
+| `V` / `1` | Select tool |
+| `P` / `7` | Pen / Freehand brush |
+| `H` / `8` | Highlighter brush |
+| `E` / `0` | Eraser tool |
+| `R` / `2` | Rectangle shape |
+| `D` / `3` | Diamond shape |
+| `O` / `4` | Ellipse / Circle shape |
+| `A` / `5` | Arrow tool |
+| `L` / `6` | Line tool |
+| `T` / `9` | Text tool |
+| `Ctrl + Z` | Undo |
+| `Ctrl + Y` / `Ctrl + Shift + Z` | Redo |
+| `Ctrl + C` / `Ctrl + X` / `Ctrl + V` | Copy / Cut / Paste |
+| `Ctrl + D` | Duplicate selection |
+| `Delete` / `Backspace` | Delete selection |
+| `Ctrl + O` | Open / Import file (`.notetaker`, `.excalidraw`, `.pdf`, `.json`) |
+| `Ctrl + Shift + E` | Export image (PNG) |
+| `Ctrl + F` | Find on canvas |
+| `?` | Show Help & Shortcuts cheatsheet |
+| `Space + Drag` | Pan canvas |
 
-## Features
+---
 
-| Area | What you get |
+## Feature Comparison Matrix
+
+| Area | Features & Specifications |
 |---|---|
-| Performance | Native 144 Hz display refresh rate locked, zero-allocation stylus stream, RGB_565 PDF caching (50% RAM savings), tile lookahead prefetch |
-| Writing | Low-latency wet ink (Jetpack Ink front-buffer + motion prediction), pressure/tilt from the Focus Pen, 144 Hz |
-| Rendering | Pages drawn in GPU-cached tiles: scrolling moves cached textures, a stroke only redraws its tile |
-| Pens | Fountain, ballpoint, pencil, marker, dashed, highlighter (drawn under ink); palette + custom colours; 5 presets |
-| Ruler | Acrylic straightedge with scale ticks (mm/cm), 360° angle dial with 45° magnetic snap, 0 ms front-buffered edge snapping |
-| Audio Sync | Synchronized lecture audio (AAC `.m4a`), per-stroke timestamp indexing, tap stroke to seek audio, floating scrubber bar |
-| Eraser | Whole-stroke or precise (pixel) erasing, size, "highlighter only" |
-| Pen button | Click to toggle eraser (or lasso/highlighter), hold for temporary use |
-| Palm rejection | Pen writes, fingers scroll and pinch-zoom; touches near a hovering pen are ignored |
-| Shapes | Line, arrow, circle, ellipse, rectangle, triangle, polygon |
-| Select tool | Select, move, resize, recolour, cut/copy/paste (across notebooks), duplicate, delete, convert handwriting to text |
-| Text & images | Text boxes (size, colour, bold), insert photos, move/resize them |
-| Pages | Continuous scrolling, infinite pages, 10 templates, 7 paper colours, page panel with thumbnails & PDF outline |
-| PDF | Import & annotate PDFs, PDF Table of Contents outline parser with chapter navigation, "Open with" PDFs, searchable text |
-| Scan | Camera document scanner into new or existing notebooks |
-| Search | Handwriting (on-device ML Kit, incl. Bengali), PDF text and typed text |
-| Export | Share/save as PDF (ink stays vector; infinite pages split into A4 sheets), page as PNG |
-| AI | Summarize, explain, quiz, flashcards, clean up, ask (Claude, your own API key in Settings) |
-| Library | Adaptive vertical/portrait tablet layouts, collapsible docked sidebar, folders, favourites, trash, sort, covers |
-| Web PWA | Installable standalone Web PWA with offline service worker, desktop single-key shortcuts, live Supabase collaboration |
-| Safety | Autosave, atomic page writes, full backup/restore zip |
+| **Display & Performance** | Native 144 Hz display refresh lock; zero-allocation stylus event loop; RGB_565 PDF render cache (50% RAM savings); predictive tile lookahead caching. |
+| **Stylus & Ink Engine** | Low-latency wet ink via Jetpack Ink front-buffer and motion prediction; pressure and tilt sensitivity from Xiaomi Focus Pen at 144 Hz. |
+| **Tiled Rendering** | GPU-cached tile system; panning and scrolling translate cached textures without full canvas re-draws. |
+| **Brushes & Presets** | Fountain pen, ballpoint, pencil, marker, dashed line, highlighter (rendered beneath ink layer); hex palette + custom color picker; 5 fast presets. |
+| **Straightedge Ruler** | Acrylic straightedge with metric millimeter/centimeter scale ticks, 360° rotation dial with 45° magnetic snap, 0 ms front-buffered edge constraint. |
+| **Lecture Audio Sync** | Synchronized audio recording (AAC `.m4a`); per-stroke timestamp indexing; tap any handwritten stroke to jump playback to that moment; interactive scrubber. |
+| **Eraser** | Object/whole-stroke erasing or precision pixel erasing; adjustable size slider; "highlighter only" filter mode. |
+| **Palm Rejection** | Multi-touch rejection: pen draws while fingers navigate, pinch-zoom, and pan; hovering stylus suppresses stray capacitive touches. |
+| **PDF Annotation** | Import multi-page PDFs; hierarchical Table of Contents (TOC) outline tree with jump-to-chapter; vector ink overlays; text search within PDFs. |
+| **Document Scanner** | Integrated camera document scanner with edge perspective correction. |
+| **On-Device OCR** | Offline handwriting recognition via Google ML Kit (including English, Bengali, and multi-language support). |
+| **AI Study Assistant** | Summarization, quiz generation, study flashcards, note cleanup, and query assistant (Claude API integration via personal API key). |
+| **Export Formats** | High-fidelity vector PDF export (infinite pages automatically sliced into A4 sheets), PNG image export, and JSON backups. |
+| **Cloud Collaboration** | Real-time Supabase integration with live cursors, remote stroke streaming, and conflict-free local caching. |
 
-## Project layout
+---
+
+## Project Structure
 
 ```
-app/src/main/java/com/anik/notetaker/
-  ink/          NoteCanvasView (input, tiled rendering, straightedge ruler), EditorSession, brushes, templates, shapes
-  audio/        AudioSyncManager (MediaRecorder AAC, stroke timestamp indexing, MediaPlayer seek)
-  data/         Room database, repository, PdfSource (RGB_565 cache), PdfOutlineParser, export/backup
-  recognition/  ML Kit handwriting recognition
-  ai/           Claude study assistant
-  ui/           Compose screens: library (responsive tablet split-view), editor (toolbar, panels, audio bar), settings
-web/            Static HTML/JS PWA client with offline service worker (sw.js), manifest.json, live collaboration
-.github/workflows/build.yml   cloud build
+NoteTaker/
+├── app/src/main/java/com/anik/notetaker/
+│   ├── ink/          # NoteCanvasView (input, tiled rendering, straightedge ruler, brushes, shapes)
+│   ├── audio/        # AudioSyncManager (MediaRecorder AAC, stroke timestamp index, MediaPlayer seek)
+│   ├── data/         # Room database, repository, PdfSource (RGB_565 cache), PdfOutlineParser
+│   ├── recognition/  # ML Kit on-device handwriting recognition
+│   ├── ai/           # Claude study assistant integration
+│   ├── collab/       # Supabase real-time client & sync engine
+│   └── ui/           # Jetpack Compose UI: library split-view, canvas editor, toolbar, settings
+├── web/              # Standalone web whiteboard PWA (sw.js, manifest.json, live collaboration)
+├── supabase/         # PostgreSQL schema and real-time publication definitions (schema.sql)
+└── .github/workflows/
+    └── build.yml     # Automated cloud build pipeline for release & debug APKs
 ```
 
-Page content is stored per page in `files/notebooks/<id>/pages/<pageId>.ink` (binary, versioned).
-Metadata and the search index live in Room (`notes.db`, schema history in `app/schemas/`).
+- **Notebook Storage**: Per-page binary stroke data is stored in `files/notebooks/<id>/pages/<pageId>.ink`.
+- **Database & Indices**: Notebook metadata, page ordering, and OCR search indices are maintained in Room (`notes.db`).
