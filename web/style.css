@@ -232,7 +232,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .acct-menu { position: absolute; top: calc(100% + 8px); right: 0; }
 
 /* ------------------------------------------------------------ editor chrome */
-#board { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+#board { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; cursor: url("pen-cursor-32.png") 0 30, crosshair; }
 .pill {
   background: var(--surface);
   border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(0, 0, 0, 0.04);
