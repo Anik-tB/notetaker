@@ -1226,6 +1226,43 @@ fun ExcalidrawPropertiesPanel(
                     )
                 } else {
                     // Pen / Shape / Draw
+                    if (tools.tool == Tool.SHAPE) {
+                        Text("Shape type", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            listOf(
+                                Triple(ShapeKind.RECT, RectIcon, "Rectangle"),
+                                Triple(ShapeKind.DIAMOND, DiamondIcon, "Diamond"),
+                                Triple(ShapeKind.ELLIPSE, EllipseIcon, "Ellipse"),
+                                Triple(ShapeKind.ARROW, ArrowIcon, "Arrow"),
+                                Triple(ShapeKind.LINE, LineIcon, "Line")
+                            ).forEach { (kind, icon, label) ->
+                                val active = tools.shapeKind == kind
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
+                                        .clickable { onTools(tools.copy(shapeKind = kind)) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        icon,
+                                        label,
+                                        tint = if (active) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Stroke color section
                     Text("Stroke color", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     @OptIn(ExperimentalMaterial3Api::class)
