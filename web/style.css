@@ -24,6 +24,12 @@
   --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.18), 0 6px 16px rgba(15, 23, 42, 0.08);
   --r-sm: 12px; --r: 18px; --r-lg: 24px; --r-full: 999px;
   --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --glass-bg: rgba(255, 255, 255, 0.72);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.52);
+  --glass-border: rgba(255, 255, 255, 0.65);
+  --glass-border-subtle: rgba(0, 0, 0, 0.08);
+  --glass-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.08), 0 2px 8px 0 rgba(0, 0, 0, 0.04), inset 0 1px 1px 0 rgba(255, 255, 255, 0.9);
+  --glass-blur: blur(20px) saturate(190%) contrast(100%);
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -47,7 +53,44 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
   --shadow-lg: 0 28px 70px rgba(0, 0, 0, 0.6);
+  --glass-bg: rgba(24, 27, 34, 0.75);
+  --glass-bg-subtle: rgba(30, 34, 42, 0.55);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-border-subtle: rgba(255, 255, 255, 0.06);
+  --glass-shadow: 0 12px 40px 0 rgba(0, 0, 0, 0.5), 0 2px 8px 0 rgba(0, 0, 0, 0.3), inset 0 1px 1px 0 rgba(255, 255, 255, 0.12);
+  --glass-blur: blur(20px) saturate(190%) contrast(100%);
   color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1013;
+    --desk: #141519;
+    --surface: #1b1d22;
+    --surface-2: #23262c;
+    --card: #1b1d22;
+    --bar: rgba(30, 32, 37, 0.92);
+    --ink: #eef0f4;
+    --ink-2: #c9ccd3;
+    --muted: #9298a3;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.14);
+    --accent: #6e93ff;
+    --accent-ink: #0b1020;
+    --accent-soft: rgba(110, 147, 255, 0.16);
+    --accent-ring: rgba(110, 147, 255, 0.4);
+    --danger: #ff6b60;
+    --ok: #3ccf8e;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
+    --shadow-lg: 0 28px 70px rgba(0, 0, 0, 0.6);
+    --glass-bg: rgba(24, 27, 34, 0.75);
+    --glass-bg-subtle: rgba(30, 34, 42, 0.55);
+    --glass-border: rgba(255, 255, 255, 0.12);
+    --glass-border-subtle: rgba(255, 255, 255, 0.06);
+    --glass-shadow: 0 12px 40px 0 rgba(0, 0, 0, 0.5), 0 2px 8px 0 rgba(0, 0, 0, 0.3), inset 0 1px 1px 0 rgba(255, 255, 255, 0.12);
+    --glass-blur: blur(20px) saturate(190%) contrast(100%);
+    color-scheme: dark;
+  }
 }
 
 :root[data-theme="light"] {
@@ -265,9 +308,9 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 
 .popover {
   position: fixed; top: calc(max(10px, env(safe-area-inset-top)) + 54px); right: 12px; z-index: 100;
-  background: var(--surface); background-color: var(--surface); opacity: 1;
-  border: 1px solid var(--line-strong); border-radius: 20px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.28), 0 4px 16px rgba(0, 0, 0, 0.12);
+  background: var(--glass-bg); opacity: 1; backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); border-radius: 20px;
+  box-shadow: var(--glass-shadow);
   display: flex; flex-direction: column; padding: 8px; min-width: 250px;
   max-width: calc(100vw - 24px); max-height: calc(100vh - 140px);
   animation: rise .14s ease forwards;
@@ -285,8 +328,8 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 /* ------------------------------------------------------------ editor chrome */
 #board { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; cursor: url("pen-cursor-32.png") 0 30, crosshair; }
 .pill {
-  background: var(--surface);
-  border: 1px solid var(--line-strong); border-radius: 999px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(0, 0, 0, 0.04);
+  background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); border-radius: 999px; box-shadow: var(--glass-shadow);
   display: flex; align-items: center; gap: 2px; padding: 4px;
 }
 .sep { width: 1px; align-self: stretch; margin: 6px 4px; background: var(--line-strong); flex: none; }
@@ -299,15 +342,16 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .top-left-group { display: flex; align-items: center; gap: 8px; pointer-events: auto; }
 .excal-square-btn {
   width: 40px; height: 40px; border-radius: 999px; display: grid; place-items: center; cursor: pointer;
-  color: var(--ink-2); background: var(--surface); border: 1px solid var(--line-strong);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07); transition: all .12s; flex: none;
+  color: var(--ink-2); background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow); transition: all .12s; flex: none;
 }
-.excal-square-btn:hover { background: var(--surface-2); color: var(--ink); }
+.excal-square-btn:hover { background: var(--surface-2); color: var(--ink); transform: translateY(-1px); }
 .excal-square-btn svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 .excal-title-pill {
   height: 40px; padding: 4px 12px 4px 6px; border-radius: 999px; display: flex; align-items: center; gap: 6px;
-  background: var(--surface); border: 1px solid var(--line-strong); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07); pointer-events: auto;
+  background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow); pointer-events: auto;
 }
 .title-home-btn {
   width: 30px; height: 30px; border-radius: 999px; border: 0; background: transparent;
@@ -332,8 +376,9 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   display: flex; flex-direction: column; align-items: center; pointer-events: none;
 }
 .excal-toolbar {
-  height: 44px; padding: 3px 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line-strong);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(0, 0, 0, 0.05);
+  height: 44px; padding: 3px 6px; border-radius: 999px;
+  background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
   display: flex; align-items: center; gap: 3px; pointer-events: auto;
 }
 .tool {
@@ -387,7 +432,8 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 #top .right { display: flex; align-items: center; gap: 8px; pointer-events: auto; }
 .excal-collab-pill {
   height: 40px; padding: 3px 10px; border-radius: 999px; display: flex; align-items: center; gap: 6px;
-  background: var(--surface); border: 1px solid var(--line-strong); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.07);
+  background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
 }
 .people-avatars { display: flex; align-items: center; gap: 4px; }
 .people-avatars:empty { display: none; }
@@ -410,8 +456,9 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 /* Left Floating Properties Card */
 .excal-props-card {
   position: fixed; left: 16px; top: 68px; z-index: 15; width: 240px; box-sizing: border-box;
-  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 20px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1); padding: 12px 14px; display: flex; flex-direction: column; gap: 12px;
+  background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); border-radius: 20px;
+  box-shadow: var(--glass-shadow); padding: 12px 14px; display: flex; flex-direction: column; gap: 12px;
   animation: rise .14s ease; transition: width .15s ease, padding .15s ease;
 }
 .props-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: -2px; }
@@ -501,7 +548,8 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 /* Bottom Left Navigation Dock */
 .excal-bottom-dock {
   position: fixed; left: 16px; bottom: 16px; z-index: 15; height: 40px; border-radius: 999px;
-  background: var(--surface); border: 1px solid var(--line-strong); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(0, 0, 0, 0.05);
+  background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
   padding: 3px 6px; display: flex; align-items: center; gap: 4px;
 }
 .dock-btn {
@@ -516,11 +564,12 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .excal-help-btn {
   position: fixed !important; top: auto !important; left: auto !important; right: 16px !important; bottom: 16px !important; z-index: 15 !important;
   width: 40px; height: 40px; border-radius: 999px;
-  background: var(--surface); border: 1px solid var(--line-strong); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(0, 0, 0, 0.05);
+  background: var(--glass-bg) !important; backdrop-filter: var(--glass-blur) !important; -webkit-backdrop-filter: var(--glass-blur) !important;
+  border: 1px solid var(--glass-border) !important; box-shadow: var(--glass-shadow) !important;
   cursor: pointer; display: flex; align-items: center; justify-content: center; color: var(--ink-2); transition: all .12s;
 }
 #help-btn:hover,
-.excal-help-btn:hover { background: var(--surface-2); color: var(--ink); }
+.excal-help-btn:hover { background: var(--surface-2); color: var(--ink); transform: scale(1.05); }
 #help-btn svg,
 .excal-help-btn svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 #help-btn[data-tip]:hover::after,
@@ -531,8 +580,9 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 /* Hamburger Menu (Screenshot 2) */
 .excal-menu {
   position: fixed; left: 16px; top: 60px; right: auto; width: 280px; border-radius: 20px;
-  background: var(--surface) !important; background-color: var(--surface) !important;
-  border: 1px solid var(--line-strong); box-shadow: 0 12px 36px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.08);
+  background: var(--glass-bg) !important; background-color: var(--glass-bg) !important;
+  backdrop-filter: var(--glass-blur) !important; -webkit-backdrop-filter: var(--glass-blur) !important;
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
   padding: 8px; display: flex; flex-direction: column; gap: 2px; z-index: 1000; animation: rise .14s ease;
 }
 .menu-sec {
@@ -590,8 +640,9 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 
 #selbar {
   position: fixed; z-index: 60; display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px;
-  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 999px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14), 0 1px 4px rgba(0, 0, 0, 0.08);
+  background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); border-radius: 999px;
+  box-shadow: var(--glass-shadow);
   width: auto; max-width: calc(100vw - 24px); overflow-x: auto; white-space: nowrap;
 }
 #selbar button.tool,

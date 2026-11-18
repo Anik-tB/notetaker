@@ -87,7 +87,12 @@ object RealtimeSync {
                                 repo.renameNotebook(nb, title)
                             }
                             runCatching {
-                                CollabSession.syncBackground(repo, localId, code)
+                                val active = CollabSession.activeSession(localId)
+                                if (active != null) {
+                                    active.requestSync(forceFull = true)
+                                } else {
+                                    CollabSession.syncBackground(repo, localId, code)
+                                }
                             }
                         }
                     }

@@ -2,6 +2,7 @@ package com.anik.notetaker.ui.editor
 
 import android.content.res.Configuration
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -633,15 +634,16 @@ fun formatAudioTime(ms: Long): String {
     return "%02d:%02d".format(m, s)
 }
 
-/** White floating pill used for every toolbar group. */
+/** Liquid Frosted Glass floating pill used for every toolbar group. */
 @Composable
 fun Capsule(content: @Composable () -> Unit) {
+    val isDark = isSystemInDarkTheme()
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 4.dp,
+        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
+        shadowElevation = 8.dp,
         tonalElevation = 0.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF))
     ) { content() }
 }
 
@@ -847,11 +849,12 @@ fun SelectionBar(
     onClose: () -> Unit,
 ) {
     var colors by remember { mutableStateOf(false) }
+    val isDark = isSystemInDarkTheme()
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
         shadowElevation = 8.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF))
     ) {
         Row(
             Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -983,13 +986,14 @@ fun ExcalidrawPropertiesPanel(
     val config = LocalConfiguration.current
     val isPortrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
     var collapsed by remember { mutableStateOf(false) }
+    val isDark = isSystemInDarkTheme()
 
     Surface(
         modifier = modifier.widthIn(max = if (collapsed) 44.dp else if (isPortrait) 220.dp else 236.dp),
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-        shadowElevation = 6.dp
+        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF)),
+        shadowElevation = 8.dp
     ) {
         if (collapsed) {
             Column(
@@ -1459,12 +1463,13 @@ fun BottomHistoryZoomDock(
     onRedo: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = isSystemInDarkTheme()
     Surface(
         modifier = modifier,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-        shadowElevation = 4.dp
+        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF)),
+        shadowElevation = 8.dp
     ) {
         Row(
             Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
@@ -1523,12 +1528,13 @@ fun CanvasMinimap(
     onNavigate: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = isSystemInDarkTheme()
     Surface(
         modifier = modifier.width(184.dp),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-        shadowElevation = 6.dp
+        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF)),
+        shadowElevation = 8.dp
     ) {
         Column(Modifier.padding(6.dp)) {
             val mapW = 172.dp

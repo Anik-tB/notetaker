@@ -13,7 +13,7 @@
   const API = (CFG.SUPABASE_URL || "").replace(/\/$/, "");
   const KEY = CFG.SUPABASE_KEY || "";
   const BUCKET = "nt-files";
-  const GAP = 36, TILE = 512, TILE_W = 512, MAX_SCALE = 2.5, TICK_MS = 50, GROW_MARGIN = 900, GROW_STEP = 600;
+  const GAP = 36, TILE = 512, TILE_W = 512, MAX_SCALE = 2.5, TICK_MS = 25, GROW_MARGIN = 900, GROW_STEP = 600;
   // Tile pixels kept in memory; past this, off-screen tiles are dropped first (keeps the GPU from losing canvases).
   const TILE_BUDGET_PX = 48e6;
   const K = { FOUNTAIN: 0, BALLPOINT: 1, PENCIL: 2, MARKER: 3, HIGHLIGHTER: 4, DASHED: 5 };
@@ -1291,9 +1291,23 @@
       ctx.lineWidth = (k === K.FOUNTAIN || k === K.PENCIL) ? size * 0.8 : size;
       ctx.lineCap = "round"; ctx.lineJoin = "round";
       if (k === K.DASHED) ctx.setLineDash([size * 3, size * 2.5]);
-      ctx.beginPath(); ctx.moveTo(pts[0], pts[1]);
-      for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
-      if (pts.length === 2) ctx.lineTo(pts[0] + 0.1, pts[1]);
+      ctx.beginPath();
+      if (pts.length === 2) {
+        ctx.moveTo(pts[0], pts[1]);
+        ctx.lineTo(pts[0] + 0.1, pts[1]);
+      } else if (pts.length === 4) {
+        ctx.moveTo(pts[0], pts[1]);
+        ctx.lineTo(pts[2], pts[3]);
+      } else {
+        ctx.moveTo(pts[0], pts[1]);
+        let i = 2;
+        for (; i < pts.length - 2; i += 2) {
+          const xc = (pts[i] + pts[i + 2]) / 2;
+          const yc = (pts[i + 1] + pts[i + 3]) / 2;
+          ctx.quadraticCurveTo(pts[i], pts[i + 1], xc, yc);
+        }
+        ctx.lineTo(pts[i], pts[i + 1]);
+      }
       ctx.stroke();
     });
   }
@@ -1446,7 +1460,7 @@
       }
       for (const st of peer.strokes.values()) {
         const total = st.pts.length / 2;
-        st.shown = st.ended ? total : Math.min(total, st.shown + Math.max(1, (total - st.shown) * 0.35));
+        st.shown = st.ended ? total : Math.min(total, st.shown + Math.max(1.5, (total - st.shown) * 0.45));
         if (st.shown < total) animating = true;
         drawPolyline(st.pg, st.k, st.c, st.sz, st.pts.slice(0, Math.max(1, Math.floor(st.shown)) * 2));
       }
@@ -1454,7 +1468,7 @@
       const s = slotOf(peer.cur.pg); if (!s) continue;
       const pt = toScreen(s, peer.cur.x, peer.cur.y);
       if (peer.sx == null || Math.hypot(pt.x - peer.sx, pt.y - peer.sy) > 600) { peer.sx = pt.x; peer.sy = pt.y; }
-      peer.sx += (pt.x - peer.sx) * 0.3; peer.sy += (pt.y - peer.sy) * 0.3;
+      peer.sx += (pt.x - peer.sx) * 0.45; peer.sy += (pt.y - peer.sy) * 0.45;
       if (Math.hypot(pt.x - peer.sx, pt.y - peer.sy) > 0.5) animating = true;
       drawCursor(peer.sx, peer.sy, peer.c, peer.n);
     }
@@ -1863,7 +1877,7 @@
     const actNews = actStr !== lastAct || (act && now - lastActAt > 1000);
     if (!strokeNews && !curDirty && !actNews && vpStr === lastVp && now - lastSent < 3000) return;
     const gap = now - lastSent, ending = out && out.ended;
-    if (!ending && gap < (strokeNews || actNews ? 66 : 100)) return;
+    if (!ending && gap < (strokeNews ? 25 : (actNews ? 40 : 80))) return;
     const msg = { u: me.id, n: me.name, c: me.color };
     if (me.avatar) msg.a = me.avatar;
     if (vp) msg.vp = vp;
@@ -2428,8 +2442,7 @@
     commit(s.page.key, [], list);
     list.filter(it => it.data.t === "conn").forEach(measure);
     refreshConnectors(s.page.key, new Set(list.map(i => i.id)));
-    if (tool !== "lasso") setTool("lasso");
-    setSelection(s.page.key, list);
+    if (tool === "lasso") setSelection(s.page.key, list);
     return list;
   }
   function pasteItems(items, at) {
@@ -2447,8 +2460,7 @@
     const x = clamp(t.x - w / 2, 40, Math.max(40, page.w - w - 40));
     const it = makeItem(newId(), page.key, Object.assign({ t: "text", x: r1(x), y: r1(clamp(t.y - size, 0, page.h - size)), w: r1(w), s: size, c: hexToArgb(penColor), b: false, v: text.slice(0, 20000) }, textFont ? { f: 1 } : {}));
     commit(page.key, [], [it]);
-    if (tool !== "lasso") setTool("lasso");
-    setSelection(page.key, [it]);
+    if (tool === "lasso") setSelection(page.key, [it]);
     toast("Pasted text — double-click it to edit", 1800);
     return true;
   }
@@ -2644,8 +2656,7 @@
     image(local, key);
     uploading.set(id, { key, p: 0 });
     commit(key, [], [it]);
-    if (tool !== "lasso") setTool("lasso");
-    setSelection(key, [it]);
+    if (tool === "lasso") setSelection(key, [it]);
     tk.set("Uploading image…", 0, "Keep working — it appears for others when done");
     try {
       const url = await upload(img.blob, img.ext, p => { const u = uploading.get(id); if (u) u.p = p; tk.set("Uploading image…", p, "Keep working — it appears for others when done"); render(); });

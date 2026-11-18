@@ -739,8 +739,8 @@ class CollabSession(
         val strokeNews = s != null && (s.pts.size > s.sent || s.ended)
         val keepAlive = now - lastSent > 3000
         if (!force && !strokeNews && !curDirty && vpStr == lastVp && !keepAlive) return
-        // ≤ ~15 messages/s while drawing, ≤ 10/s for cursor moves: busy sockets get rate-limited (lag, drops).
-        if (!force && s?.ended != true && now - lastSent < (if (strokeNews) 66L else 100L)) return
+        // ≤ ~33 messages/s while drawing, ≤ ~14/s for cursor moves: responsive and fluid.
+        if (!force && s?.ended != true && now - lastSent < (if (strokeNews) 30L else 75L)) return
         val msg = JSONObject().put("u", me.id).put("n", displayName).put("c", me.color)
         if (me.avatar.isNotBlank()) msg.put("a", me.avatar)
         if (vp != null) msg.put("vp", vp)
@@ -803,14 +803,28 @@ class CollabSession(
                 if (!view.pageMatrix(pid, m)) continue
                 val total = st.pts.size / 2
                 if (total == 0) continue
-                // Reveal points smoothly between network updates instead of in jumps.
-                st.shown = if (st.ended > 0) total.toFloat() else minOf(total.toFloat(), st.shown + max(1f, (total - st.shown) * 0.35f))
+                // Reveal points smoothly between network updates with cubic/quad bezier midpoint interpolation.
+                st.shown = if (st.ended > 0) total.toFloat() else minOf(total.toFloat(), st.shown + max(1.5f, (total - st.shown) * 0.45f))
                 if (st.shown < total) animating = true
                 val n = st.shown.toInt().coerceAtLeast(1)
                 path.rewind()
-                path.moveTo(st.pts[0], st.pts[1])
-                if (n == 1) path.lineTo(st.pts[0] + 0.1f, st.pts[1])
-                for (i in 1 until n) path.lineTo(st.pts[i * 2], st.pts[i * 2 + 1])
+                if (n == 1) {
+                    path.moveTo(st.pts[0], st.pts[1])
+                    path.lineTo(st.pts[0] + 0.1f, st.pts[1])
+                } else if (n == 2) {
+                    path.moveTo(st.pts[0], st.pts[1])
+                    path.lineTo(st.pts[2], st.pts[3])
+                } else {
+                    path.moveTo(st.pts[0], st.pts[1])
+                    var i = 1
+                    while (i < n - 1) {
+                        val xc = (st.pts[i * 2] + st.pts[(i + 1) * 2]) / 2f
+                        val yc = (st.pts[i * 2 + 1] + st.pts[(i + 1) * 2 + 1]) / 2f
+                        path.quadTo(st.pts[i * 2], st.pts[i * 2 + 1], xc, yc)
+                        i++
+                    }
+                    path.lineTo(st.pts[(n - 1) * 2], st.pts[(n - 1) * 2 + 1])
+                }
                 canvas.save()
                 canvas.concat(m)
                 inkPaint.color = st.kind.paintColor(st.color)
@@ -830,8 +844,8 @@ class CollabSession(
             pt[0] = peer.curX; pt[1] = peer.curY
             m.mapPoints(pt)
             if (peer.sx.isNaN() || hypot(pt[0] - peer.sx, pt[1] - peer.sy) > 600f * d) { peer.sx = pt[0]; peer.sy = pt[1] }
-            peer.sx += (pt[0] - peer.sx) * 0.3f
-            peer.sy += (pt[1] - peer.sy) * 0.3f
+            peer.sx += (pt[0] - peer.sx) * 0.45f
+            peer.sy += (pt[1] - peer.sy) * 0.45f
             if (hypot(pt[0] - peer.sx, pt[1] - peer.sy) > 0.5f) animating = true
             drawCursor(canvas, peer.sx, peer.sy, peer.color, peer.name, d)
         }
@@ -940,13 +954,15 @@ class CollabSession(
     }
 
     companion object {
-        const val TICK_MS = 60L
+        const val TICK_MS = 30L
         /** Realtime messages are limited in size; bigger edits are fetched from the database instead. */
         const val MAX_BROADCAST = 200_000
 
         private val joinMutex = Mutex()
         private val joiningMap = ConcurrentHashMap<String, Deferred<Long>>()
         private val activeSessions = ConcurrentHashMap<Long, CollabSession>()
+
+        fun activeSession(notebookId: Long): CollabSession? = activeSessions[notebookId]
 
         /** Downloads a shared image or background into this notebook's images folder (once); returns the local file name. */
         suspend fun downloadSharedFile(repo: Repository, notebookId: Long, store: CollabStore, url: String, prefix: String): String? {
@@ -1309,6 +1325,14 @@ class CollabSession(
             store.uploaded = true
             store.save()
             repo.dao.touchNotebook(notebookId)
+            runCatching {
+                val firstPage = repo.pages(notebookId).firstOrNull()
+                if (firstPage != null) {
+                    val firstContent = repo.loadContent(notebookId, firstPage.id)
+                    val bmp = com.anik.notetaker.ink.ItemRenderer.renderPage(repo, firstPage, firstContent.items, 360)
+                    repo.saveThumb(notebookId, bmp)
+                }
+            }
         }
     }
 }

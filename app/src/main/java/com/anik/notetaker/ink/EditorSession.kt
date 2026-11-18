@@ -176,10 +176,10 @@ class EditorSession(
     var everChanged = false
         private set
 
-    /** Area touched by an edit; text boxes reflow, so they repaint the whole page. */
+    /** Area touched by an edit; text boxes, images, and data items reflow/span, so they repaint the whole page. */
     private fun dirtyOf(a: EditAction): RectF? {
         val all = a.removed + a.added
-        if (all.isEmpty() || all.any { it is TextItem }) return null
+        if (all.isEmpty() || all.any { it is TextItem || it is DataItem || it is ImageItem }) return null
         return RectF(all.first().bounds).apply { all.forEach { union(it.bounds) } }
     }
 

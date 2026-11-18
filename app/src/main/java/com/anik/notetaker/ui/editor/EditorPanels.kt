@@ -320,7 +320,13 @@ fun TextFormatBar(
     onSize: (Float) -> Unit, onBold: (Boolean) -> Unit, onColor: (Int) -> Unit,
     onDelete: () -> Unit, onDone: () -> Unit, onFont: (Int) -> Unit = {},
 ) {
-    Surface(shape = CircleShape, tonalElevation = 4.dp, shadowElevation = 4.dp) {
+    val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+    Surface(
+        shape = CircleShape,
+        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF)),
+        shadowElevation = 8.dp
+    ) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             // Hand-drawn (Excalidraw) font ⇄ clean font
             Row(Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(3.dp)) {

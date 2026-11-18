@@ -50,12 +50,13 @@ fun CollabPresence(collab: CollabSession, onOpen: () -> Unit) {
     val status by collab.status.collectAsState()
     val peers by collab.peers.collectAsState()
     val following by collab.following.collectAsState()
+    val isDark = androidx.compose.foundation.isSystemInDarkTheme()
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 4.dp,
+        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
+        shadowElevation = 8.dp,
         tonalElevation = 0.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF))
     ) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {

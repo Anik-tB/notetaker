@@ -85,7 +85,7 @@ object Wire {
                 val batch = MutableStrokeInputBatch()
                 var lastT = 0L
                 for (i in 0 until n) {
-                    val t = maxOf(lastT, p.getLong(i * 4 + 3))
+                    val t = maxOf(lastT, p.optDouble(i * 4 + 3, 0.0).toLong())
                     lastT = t
                     batch.add(
                         InputToolType.STYLUS,
