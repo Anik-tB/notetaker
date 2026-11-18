@@ -41,53 +41,113 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material3.VerticalDivider
 import com.anik.notetaker.collab.CollabSession
 import com.anik.notetaker.collab.Supabase
+import com.anik.notetaker.ui.isAppDark
 
 /** Avatars and status of everyone in the notebook, positioned bottom-right of the screen. Tap one to follow them. */
 @Composable
-fun CollabPresence(collab: CollabSession, onOpen: () -> Unit) {
-    val status by collab.status.collectAsState()
-    val peers by collab.peers.collectAsState()
-    val following by collab.following.collectAsState()
-    val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+fun CollabPresence(collab: CollabSession?, onOpen: () -> Unit) {
+    val isDark = isAppDark
+    val status = collab?.status?.collectAsState()?.value
+    val peers = collab?.peers?.collectAsState()?.value.orEmpty()
+    val following = collab?.following?.collectAsState()?.value
+
     Surface(
         shape = CircleShape,
-        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
-        shadowElevation = 8.dp,
+        color = if (isDark) Color(0xF01E2026) else Color(0xF8FFFFFF),
+        shadowElevation = if (isDark) 4.dp else 6.dp,
         tonalElevation = 0.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF))
+        border = BorderStroke(1.dp, if (isDark) Color(0x2EFFFFFF) else Color(0x18000000))
     ) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val (dot, label) = when (status) {
-                CollabSession.Status.LIVE -> Color(0xFF2BA36B) to "Live"
-                CollabSession.Status.CONNECTING -> Color(0xFFF29D38) to "Connecting"
-                CollabSession.Status.OFFLINE -> Color(0xFF9AA0A6) to "Offline"
-                CollabSession.Status.MISSING -> Color(0xFFE0504D) to "Not found"
-            }
-            Row(Modifier.clickable(onClick = onOpen).padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).background(dot, CircleShape))
-                Spacer(Modifier.width(6.dp))
-                Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
-            }
-            for (p in peers.take(6)) {
-                val sel = following == p.id
-                Box(
-                    Modifier.size(26.dp)
-                        .border(if (sel) 2.dp else 0.dp, if (sel) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
-                        .padding(if (sel) 2.dp else 0.dp)
-                        .background(Color(p.color), CircleShape)
-                        .clickable { collab.follow(if (sel) null else p.id) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(p.name.trim().take(1).uppercase().ifBlank { "?" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+        Row(
+            Modifier
+                .height(38.dp)
+                .clickable(onClick = onOpen)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (collab != null && status != null) {
+                val (dotColor, label) = when (status) {
+                    CollabSession.Status.LIVE -> Color(0xFF10B981) to "Live"
+                    CollabSession.Status.CONNECTING -> Color(0xFFF59E0B) to "Connecting"
+                    CollabSession.Status.OFFLINE -> Color(0xFF9CA3AF) to "Offline"
+                    CollabSession.Status.MISSING -> Color(0xFFEF4444) to "Not found"
                 }
-            }
-            following?.let { id ->
-                val name = peers.firstOrNull { it.id == id }?.name ?: return@let
-                Text("Following $name", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.clickable { collab.follow(null) }.padding(end = 4.dp))
+
+                // Glowing pulse indicator for LIVE
+                Box(contentAlignment = Alignment.Center) {
+                    if (status == CollabSession.Status.LIVE) {
+                        Box(
+                            Modifier
+                                .size(14.dp)
+                                .background(dotColor.copy(alpha = 0.25f), CircleShape)
+                        )
+                    }
+                    Box(Modifier.size(8.dp).background(dotColor, CircleShape))
+                }
+
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                if (peers.isNotEmpty()) {
+                    VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
+                    for (p in peers.take(5)) {
+                        val sel = following == p.id
+                        Box(
+                            Modifier
+                                .size(24.dp)
+                                .border(if (sel) 2.dp else 0.dp, if (sel) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
+                                .padding(if (sel) 2.dp else 0.dp)
+                                .background(Color(p.color), CircleShape)
+                                .clickable { collab.follow(if (sel) null else p.id) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                p.name.trim().take(1).uppercase().ifBlank { "?" },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                following?.let { id ->
+                    val name = peers.firstOrNull { it.id == id }?.name ?: return@let
+                    Text(
+                        "Following $name",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { collab.follow(null) }.padding(start = 2.dp)
+                    )
+                }
+            } else {
+                // Inactive / Start Live pill
+                Icon(
+                    Icons.Default.Groups,
+                    contentDescription = "Live collaboration",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    "Live",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
     }

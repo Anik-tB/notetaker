@@ -2,7 +2,7 @@ package com.anik.notetaker.ui.editor
 
 import android.content.res.Configuration
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.isSystemInDarkTheme
+import com.anik.notetaker.ui.isAppDark
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -347,34 +347,37 @@ fun EditorTopBar(
     onToggleProps: () -> Unit,
 ) {
     val config = LocalConfiguration.current
-    val isPortrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
+    val screenWidth = config.screenWidthDp.dp
+    // On Xiaomi Pad 7, screenWidth is ~890-970dp in portrait and ~1450dp in landscape.
+    // In both cases (>= 780dp), all 3 capsules fit comfortably on a single row!
+    val singleRow = screenWidth >= 780.dp
 
-    if (isPortrait) {
+    if (!singleRow) {
+        // Compact / Split-screen (width < 780dp): Clean 2-row layout
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Row 1: Document info (Left) and Utility actions (Right)
+            // Row 1: Nav & Doc Title (Left) + Document Actions & Utilities (Right)
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left Group: Back to notebooks, Title with page count, & Document Menu
                 Capsule {
                     Row(
-                        Modifier.padding(horizontal = 4.dp),
+                        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to notebooks", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
                         }
                         VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
                         Column(
                             Modifier
-                                .widthIn(min = 60.dp, max = 200.dp)
+                                .widthIn(min = 60.dp, max = 180.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable(onClick = onRename)
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
@@ -391,22 +394,17 @@ fun EditorTopBar(
                     }
                 }
 
-                // Right Group: Pages overview, Search, Audio record, AI Assistant, Properties
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Capsule {
-                        Row(
-                            Modifier.padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
+                Capsule {
+                    Row(
+                        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         IconButton(onClick = onPages, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.GridView, "Pages overview", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.GridView, "Pages", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                         IconButton(onClick = onSearch, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Search, "Find on canvas", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Search, "Search", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
                         IconButton(onClick = onToggleAudioRecord, modifier = Modifier.size(36.dp)) {
                             Icon(
@@ -430,15 +428,14 @@ fun EditorTopBar(
                     }
                 }
             }
-        }
 
-        // Row 2: Center Whiteboard Toolset Capsule (full width scrollable & centered)
+            // Row 2: Whiteboard toolset centered
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Capsule {
                     WhiteboardToolCluster(
                         tools = tools,
-                        toolBtnSize = 34.dp,
-                        toolIconSize = 18.dp,
+                        toolBtnSize = 36.dp,
+                        toolIconSize = 19.dp,
                         onTools = onTools,
                         onImage = onImage,
                         onToggleRuler = onToggleRuler
@@ -447,20 +444,21 @@ fun EditorTopBar(
             }
         }
     } else {
-        // Landscape Mode: 3 elegant floating capsules in a single row
+        // Standard Tablet Layout (Xiaomi Pad 7 in portrait ~900-970dp and landscape ~1450dp):
+        // 3 elegant, perfectly proportioned Miro floating capsules in a single row
         Box(Modifier.fillMaxWidth()) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .height(58.dp)
                     .padding(horizontal = 14.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left Group: Back to notebooks, Title with page count, & Document Menu
+                // Left Capsule: Navigation + Notebook Title & Page + Menu
                 Capsule {
                     Row(
-                        Modifier.padding(horizontal = 4.dp),
+                        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
@@ -469,7 +467,7 @@ fun EditorTopBar(
                         VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
                         Column(
                             Modifier
-                                .widthIn(min = 40.dp, max = 180.dp)
+                                .widthIn(min = 50.dp, max = if (screenWidth >= 1000.dp) 200.dp else 140.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable(onClick = onRename)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -486,7 +484,7 @@ fun EditorTopBar(
                     }
                 }
 
-                // Center Group: Clean, logically grouped whiteboard toolset
+                // Center Capsule: Full Miro Whiteboard Toolset
                 Box(Modifier.weight(1f, fill = false), contentAlignment = Alignment.Center) {
                     Capsule {
                         WhiteboardToolCluster(
@@ -500,17 +498,13 @@ fun EditorTopBar(
                     }
                 }
 
-                // Right Group: Pages overview, Search, Audio record, AI Assistant, Properties
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Capsule {
-                        Row(
-                            Modifier.padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
+                // Right Capsule: Pages overview, Search, Audio record, AI Assistant, Properties
+                Capsule {
+                    Row(
+                        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         IconButton(onClick = onPages, modifier = Modifier.size(38.dp)) {
                             Icon(Icons.Default.GridView, "Pages overview", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
@@ -541,7 +535,6 @@ fun EditorTopBar(
             }
         }
     }
-}
 }
 
 @Composable
@@ -636,14 +629,22 @@ fun formatAudioTime(ms: Long): String {
 
 /** Liquid Frosted Glass floating pill used for every toolbar group. */
 @Composable
-fun Capsule(content: @Composable () -> Unit) {
-    val isDark = isSystemInDarkTheme()
+fun Capsule(
+    modifier: Modifier = Modifier,
+    shape: androidx.compose.ui.graphics.Shape = CircleShape,
+    content: @Composable () -> Unit
+) {
+    val isDark = isAppDark
     Surface(
-        shape = CircleShape,
-        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
-        shadowElevation = 8.dp,
+        modifier = modifier,
+        shape = shape,
+        color = if (isDark) Color(0xF01E2026) else Color(0xF8FFFFFF),
+        shadowElevation = if (isDark) 4.dp else 6.dp,
         tonalElevation = 0.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF))
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (isDark) Color(0x2EFFFFFF) else Color(0x18000000)
+        )
     ) { content() }
 }
 
@@ -849,12 +850,12 @@ fun SelectionBar(
     onClose: () -> Unit,
 ) {
     var colors by remember { mutableStateOf(false) }
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDark
     Surface(
         shape = CircleShape,
-        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
-        shadowElevation = 8.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF))
+        color = if (isDark) Color(0xF01E2026) else Color(0xF8FFFFFF),
+        shadowElevation = if (isDark) 4.dp else 6.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x2EFFFFFF) else Color(0x18000000))
     ) {
         Row(
             Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -933,10 +934,10 @@ fun ExcalToolButton(
     iconSize: Dp = 20.dp,
     onClick: () -> Unit
 ) {
-    val isDark = androidx.compose.foundation.isSystemInDarkTheme()
-    val activeBg = if (isDark) Color(0xFF363654) else Color(0xFFECECFC)
-    val activeTint = if (isDark) Color(0xFFA5A1F2) else Color(0xFF6965DB)
-    val inactiveTint = MaterialTheme.colorScheme.onSurfaceVariant
+    val isDark = isAppDark
+    val activeBg = if (isDark) Color(0xFF2E3248) else Color(0xFFEEF2FF)
+    val activeTint = if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
+    val inactiveTint = if (isDark) Color(0xFF9CA3AF) else Color(0xFF4B5563)
 
     Box(
         Modifier
@@ -984,16 +985,17 @@ fun ExcalidrawPropertiesPanel(
     modifier: Modifier = Modifier
 ) {
     val config = LocalConfiguration.current
-    val isPortrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
     var collapsed by remember { mutableStateOf(false) }
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDark
 
     Surface(
-        modifier = modifier.widthIn(max = if (collapsed) 44.dp else if (isPortrait) 220.dp else 236.dp),
+        modifier = modifier
+            .widthIn(max = if (collapsed) 44.dp else 244.dp)
+            .fillMaxHeight(0.76f),
         shape = RoundedCornerShape(22.dp),
-        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF)),
-        shadowElevation = 8.dp
+        color = if (isDark) Color(0xF21E2026) else Color(0xFAFFFFFF),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x2EFFFFFF) else Color(0x18000000)),
+        shadowElevation = if (isDark) 6.dp else 8.dp
     ) {
         if (collapsed) {
             Column(
@@ -1042,11 +1044,11 @@ fun ExcalidrawPropertiesPanel(
                     Modifier
                         .size(28.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFECECFC))
+                        .background(if (isDark) Color(0xFF2E3248) else Color(0xFFEEF2FF))
                         .clickable { collapsed = false },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(ChevronRightIcon, "Expand properties", modifier = Modifier.size(16.dp), tint = Color(0xFF6965DB))
+                    Icon(ChevronRightIcon, "Expand properties", modifier = Modifier.size(16.dp), tint = if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5))
                 }
                 // 5. Close button
                 Box(
@@ -1062,7 +1064,7 @@ fun ExcalidrawPropertiesPanel(
         } else {
             Column(
                 Modifier
-                    .width(if (isPortrait) 220.dp else 236.dp)
+                    .width(236.dp)
                     .padding(12.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1463,13 +1465,13 @@ fun BottomHistoryZoomDock(
     onRedo: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDark
     Surface(
         modifier = modifier,
         shape = CircleShape,
-        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF)),
-        shadowElevation = 8.dp
+        color = if (isDark) Color(0xF01E2026) else Color(0xF8FFFFFF),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x2EFFFFFF) else Color(0x18000000)),
+        shadowElevation = if (isDark) 4.dp else 6.dp
     ) {
         Row(
             Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
@@ -1490,9 +1492,8 @@ fun BottomHistoryZoomDock(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            val isDark = androidx.compose.foundation.isSystemInDarkTheme()
-            val minimapActiveBg = if (isDark) Color(0xFF363654) else Color(0xFFECECFC)
-            val minimapActiveTint = if (isDark) Color(0xFFA5A1F2) else Color(0xFF6965DB)
+            val minimapActiveBg = if (isDark) Color(0xFF2E3248) else Color(0xFFEEF2FF)
+            val minimapActiveTint = if (isDark) Color(0xFF818CF8) else Color(0xFF4F46E5)
 
             IconButton(
                 onClick = onToggleMinimap,
@@ -1528,13 +1529,13 @@ fun CanvasMinimap(
     onNavigate: (Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isDark = isSystemInDarkTheme()
+    val isDark = isAppDark
     Surface(
         modifier = modifier.width(184.dp),
         shape = RoundedCornerShape(20.dp),
-        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF)),
-        shadowElevation = 8.dp
+        color = if (isDark) Color(0xF21E2026) else Color(0xFAFFFFFF),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x2EFFFFFF) else Color(0x18000000)),
+        shadowElevation = if (isDark) 6.dp else 8.dp
     ) {
         Column(Modifier.padding(6.dp)) {
             val mapW = 172.dp

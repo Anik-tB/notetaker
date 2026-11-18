@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Wallpaper
 import com.anik.notetaker.data.PdfBookmark
 import com.anik.notetaker.data.PdfSource
+import com.anik.notetaker.ui.isAppDark
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -143,8 +144,13 @@ fun PagesPanel(
 
     val visible = pages.withIndex().filter { selectedTab != 1 || it.value.bookmarked }
     LaunchedEffect(Unit) { listState.scrollToItem(currentIndex.coerceAtLeast(0)) }
-    Surface(Modifier.padding(12.dp).width(280.dp).fillMaxHeight(), shape = RoundedCornerShape(26.dp),
-        color = MaterialTheme.colorScheme.surface, shadowElevation = 14.dp) {
+    Surface(
+        Modifier.padding(12.dp).width(280.dp).fillMaxHeight(),
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isAppDark) Color(0x28FFFFFF) else Color(0x14000000)),
+        shadowElevation = 14.dp
+    ) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Pages (${pages.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
@@ -320,12 +326,12 @@ fun TextFormatBar(
     onSize: (Float) -> Unit, onBold: (Boolean) -> Unit, onColor: (Int) -> Unit,
     onDelete: () -> Unit, onDone: () -> Unit, onFont: (Int) -> Unit = {},
 ) {
-    val isDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val isDark = isAppDark
     Surface(
         shape = CircleShape,
-        color = if (isDark) Color(0xD81A1D24) else Color(0xEBFFFFFF),
-        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x28FFFFFF) else Color(0x66FFFFFF)),
-        shadowElevation = 8.dp
+        color = if (isDark) Color(0xF01E2026) else Color(0xF8FFFFFF),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isDark) Color(0x2EFFFFFF) else Color(0x18000000)),
+        shadowElevation = if (isDark) 4.dp else 6.dp
     ) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             // Hand-drawn (Excalidraw) font ⇄ clean font
@@ -458,8 +464,13 @@ fun AiPanel(
         pending = null
     }
 
-    Surface(Modifier.padding(12.dp).width(400.dp).fillMaxHeight(), shape = RoundedCornerShape(26.dp),
-        color = MaterialTheme.colorScheme.surface, shadowElevation = 14.dp) {
+    Surface(
+        Modifier.padding(12.dp).width(400.dp).fillMaxHeight(),
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (isAppDark) Color(0x28FFFFFF) else Color(0x14000000)),
+        shadowElevation = 14.dp
+    ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("AI study assistant", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))

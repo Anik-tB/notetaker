@@ -11,6 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.width
@@ -72,6 +75,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -598,9 +602,17 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
             val curPage = view.currentPage ?: session.pages.getOrNull(pageIndex)
             val curPaperColor = curPage?.paperColor ?: com.anik.notetaker.data.PaperColors.WHITE
+            val config = LocalConfiguration.current
+            val isSingleRow = config.screenWidthDp.dp >= 780.dp
+            val propsTopClearance = if (isSingleRow) 68.dp else 114.dp
 
             if (showProps) {
-                Box(Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 12.dp)) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(start = 16.dp, top = propsTopClearance)
+                ) {
                     ExcalidrawPropertiesPanel(
                         tools = tools,
                         currentPaperColor = curPaperColor,
@@ -664,16 +676,26 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
 
-            collab?.let { c ->
-                val endPadding = if (showPages || showAi) 376.dp else 16.dp
-                Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(end = endPadding, bottom = 14.dp)
-                ) {
-                    CollabPresence(c, onOpen = { showCollab = true })
-                }
+            val targetCollabEndPadding = when {
+                showAi -> 424.dp
+                showPages -> 304.dp
+                else -> 16.dp
+            }
+            val collabEndPadding by animateDpAsState(
+                targetValue = targetCollabEndPadding,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "collabEndPadding"
+            )
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(end = collabEndPadding, bottom = 14.dp)
+            ) {
+                CollabPresence(collab, onOpen = { showCollab = true })
             }
 
             if (showPages) {

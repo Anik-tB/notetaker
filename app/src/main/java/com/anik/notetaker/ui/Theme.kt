@@ -9,7 +9,9 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -38,14 +40,14 @@ private val Light = lightColorScheme(
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF16181C),
     surfaceVariant = Color(0xFFF0F2F5),
-    onSurfaceVariant = Color(0xFF60646E),
+    onSurfaceVariant = Color(0xFF4B5563),
     surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFF9FAFB),
     surfaceContainer = Color(0xFFF1F3F6),
     surfaceContainerHigh = Color(0xFFE8EBF0),
     surfaceContainerHighest = Color(0xFFE0E3E8),
-    outline = Color(0xFFB8BCC6),
-    outlineVariant = Color(0xFFDDE0E6),
+    outline = Color(0xFFC4C8D2),
+    outlineVariant = Color(0xFFE3E6EC),
     error = Color(0xFFE5484D),
 )
 
@@ -94,6 +96,12 @@ private val HyperType = base.copy(
     bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp),
 )
 
+val LocalIsDark = staticCompositionLocalOf { false }
+
+val isAppDark: Boolean
+    @Composable
+    get() = LocalIsDark.current
+
 @Composable
 fun isDarkUi(mode: Int): Boolean = when (mode) {
     1 -> false
@@ -113,10 +121,12 @@ fun NoteTheme(mode: Int, content: @Composable () -> Unit) {
             controller.isAppearanceLightNavigationBars = !dark
         }
     }
-    MaterialTheme(
-        colorScheme = if (dark) Dark else Light,
-        shapes = HyperShapes,
-        typography = HyperType,
-        content = content,
-    )
+    CompositionLocalProvider(LocalIsDark provides dark) {
+        MaterialTheme(
+            colorScheme = if (dark) Dark else Light,
+            shapes = HyperShapes,
+            typography = HyperType,
+            content = content,
+        )
+    }
 }
