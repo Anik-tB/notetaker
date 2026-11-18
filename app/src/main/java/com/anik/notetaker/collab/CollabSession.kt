@@ -96,13 +96,14 @@ class CollabSession(
     private val remotePos = HashMap<String, Double>()
 
     fun start() {
+        activeSessions[notebookId] = this
         session.onLocalEdit = ::onLocalEdit
         view.liveSink = sink
         view.peerOverlay = ::drawPeers
         if (!Supabase.configured) { _status.value = Status.OFFLINE; return }
         channel.connect()
         main.post(ticker)
-        requestSync()
+        requestSync(forceFull = true)
         // Network back (Wi-Fi ↔ mobile, airplane mode off): reconnect right away.
         runCatching {
             val cm = view.context.getSystemService(android.net.ConnectivityManager::class.java)
@@ -120,12 +121,13 @@ class CollabSession(
     fun onResume() {
         if (closed || !Supabase.configured) return
         channel.check()
-        requestSync()
+        requestSync(forceFull = true)
     }
 
     fun close() {
         if (closed) return
         closed = true
+        activeSessions.remove(notebookId)
         if (channel.isConnected) channel.send("bye", JSONObject().put("u", me.id))
         channel.close()
         main.removeCallbacksAndMessages(null)
@@ -148,14 +150,16 @@ class CollabSession(
 
     // ================================================================ sync
 
-    fun requestSync() {
+    private var firstSyncDone = false
+
+    fun requestSync(forceFull: Boolean = false) {
         if (syncQueued || closed) return
         syncQueued = true
         scope.launch {
             syncLock.withLock {
                 syncQueued = false
                 try {
-                    sync()
+                    sync(forceFull)
                 } catch (e: Exception) {
                     Log.w("NoteTaker", "collab sync failed", e)
                     if (!closed) main.postDelayed({ requestSync() }, 5000)
@@ -166,12 +170,13 @@ class CollabSession(
 
     private var joinedAccount = false
 
-    private suspend fun sync() {
+    private suspend fun sync(forceFull: Boolean = false) {
         // Signed in: remember this notebook under the Google account ("My notebooks" on web and pad).
         if (!joinedAccount && Account.user.value != null) {
             runCatching { Supabase.rpc("nt_join", JSONObject().put("p_code", store.code)) }.onSuccess { joinedAccount = true }
         }
         if (!store.uploaded) uploadEverything()
+        val isFull = forceFull || !firstSyncDone
         val hasAnyLocalItems = session.pages.any { p ->
             val c = session.content(p.id)
             if (c != null && !c.isEmpty) true
@@ -180,7 +185,7 @@ class CollabSession(
                 f.exists() && f.length() > 28L
             }
         }
-        val since = if (!hasAnyLocalItems) null else store.since?.let {
+        val since = if (isFull || !hasAnyLocalItems) null else store.since?.let {
             runCatching { OffsetDateTime.parse(it).minusSeconds(10).toString() }.getOrNull()
         }
         val raw = Supabase.rpc("nt_state", JSONObject().put("p_code", store.code).put("p_since", since ?: JSONObject.NULL))
@@ -190,6 +195,7 @@ class CollabSession(
         applyItems(state.optJSONArray("items") ?: JSONArray())
         store.since = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
         store.save()
+        firstSyncDone = true
         flush()
         pushPages()
         session.saveNow()
@@ -280,20 +286,8 @@ class CollabSession(
     }
 
     /** Downloads a shared image into this notebook's images folder (once); returns the local file name. */
-    private suspend fun localFileFor(url: String, prefix: String): String? {
-        store.files.entries.firstOrNull { it.value == url && (it.key.startsWith("img:") || it.key.startsWith("bg:")) }
-            ?.let { e ->
-                val name = e.key.substringAfter(':')
-                if (repo.imageFile(notebookId, name).exists()) return name
-            }
-        val bytes = runCatching { Supabase.download(url) }.getOrElse { Log.w("NoteTaker", "download $url", it); return null }
-        val ext = url.substringAfterLast('.', "jpg").takeIf { it.length <= 4 } ?: "jpg"
-        val name = "shared-" + CollabStore.randomKey(12) + "." + ext
-        withContext(Dispatchers.IO) { repo.imageFile(notebookId, name).writeBytes(bytes) }
-        store.files["$prefix:$name"] = url
-        store.save()
-        return name
-    }
+    private suspend fun localFileFor(url: String, prefix: String): String? =
+        downloadSharedFile(repo, notebookId, store, url, prefix)
 
     /** Room's page list changed (local edit or our own remote apply). */
     fun onLocalPages() {
@@ -332,7 +326,7 @@ class CollabSession(
             for (i in 0 until rows.length()) {
                 val r = rows.getJSONObject(i)
                 val key = r.getString("key")
-                val local = store.pageOf(key)
+                var local = store.pageOf(key)
                 if (r.optBoolean("del")) {
                     if (local != null) {
                         store.pageKeys.remove(local)
@@ -351,19 +345,31 @@ class CollabSession(
                 val inf = r.optBoolean("inf")
                 val bg = r.optString("bg").takeIf { it.startsWith("http") }
                 if (local == null) {
-                    val img = bg?.let { localFileFor(it, "bg") }
-                    val id = dao.insertPage(Page(notebookId = notebookId, position = dao.pageCount(notebookId),
-                        template = tpl, paperColor = paper, width = w, height = h, infinite = inf && img == null, imageFile = img))
-                    store.pageKeys[id] = key
-                    structural = true
+                    val unmapped = dao.pages(notebookId).firstOrNull { store.keyOf(it.id) == null }
+                    if (unmapped != null) {
+                        local = unmapped.id
+                        store.pageKeys[local] = key
+                        val img = if (bg != null && unmapped.pdfFile == null && bgCached(unmapped) != bg) localFileFor(bg, "bg") ?: unmapped.imageFile else unmapped.imageFile
+                        val rw = if (inf && unmapped.infinite) max(unmapped.width, w) else w
+                        val nh = if (inf && unmapped.infinite) max(unmapped.height, h) else h
+                        dao.updatePage(unmapped.copy(template = tpl, paperColor = paper, width = rw, height = nh, infinite = inf && img == null, imageFile = img))
+                        structural = true
+                    } else {
+                        val img = bg?.let { localFileFor(it, "bg") }
+                        val id = dao.insertPage(Page(notebookId = notebookId, position = dao.pageCount(notebookId),
+                            template = tpl, paperColor = paper, width = w, height = h, infinite = inf && img == null, imageFile = img))
+                        store.pageKeys[id] = key
+                        structural = true
+                    }
                 } else {
                     val p = dao.page(local) ?: continue
                     val nh = max(p.height, h)
-                    val w = if (inf && p.infinite) max(p.width, w) else w // infinite canvas never shrinks
+                    val rw = if (inf && p.infinite) max(p.width, w) else w // infinite canvas never shrinks
                     // A background added elsewhere (e.g. PDF imported in the browser); our own PDF pages stay as they are.
                     val img = if (bg != null && p.pdfFile == null && bgCached(p) != bg) localFileFor(bg, "bg") ?: p.imageFile else p.imageFile
-                    if (p.template != tpl || p.paperColor != paper || p.width != w || p.height != nh || p.infinite != inf || p.imageFile != img) {
-                        dao.updatePage(p.copy(template = tpl, paperColor = paper, width = w, height = nh, infinite = inf && img == null, imageFile = img))
+                    if (p.template != tpl || p.paperColor != paper || p.width != rw || p.height != nh || p.infinite != inf || p.imageFile != img) {
+                        dao.updatePage(p.copy(template = tpl, paperColor = paper, width = rw, height = nh, infinite = inf && img == null, imageFile = img))
+                        structural = true
                     }
                 }
             }
@@ -376,6 +382,12 @@ class CollabSession(
             val fresh = dao.pages(notebookId)
             fresh.forEachIndexed { i, p -> store.keyOf(p.id)?.let { k -> store.pageRows[k] = rowOf(p, i).toString() } }
             store.save()
+            if (structural) {
+                withContext(Dispatchers.Main) {
+                    session.setPages(fresh)
+                    view.relayout()
+                }
+            }
         } finally {
             applyingPages = false
         }
@@ -934,6 +946,23 @@ class CollabSession(
 
         private val joinMutex = Mutex()
         private val joiningMap = ConcurrentHashMap<String, Deferred<Long>>()
+        private val activeSessions = ConcurrentHashMap<Long, CollabSession>()
+
+        /** Downloads a shared image or background into this notebook's images folder (once); returns the local file name. */
+        suspend fun downloadSharedFile(repo: Repository, notebookId: Long, store: CollabStore, url: String, prefix: String): String? {
+            store.files.entries.firstOrNull { it.value == url && (it.key.startsWith("img:") || it.key.startsWith("bg:")) }
+                ?.let { e ->
+                    val name = e.key.substringAfter(':')
+                    if (repo.imageFile(notebookId, name).exists()) return name
+                }
+            val bytes = runCatching { Supabase.download(url) }.getOrElse { Log.w("NoteTaker", "download $url", it); return null }
+            val ext = url.substringAfterLast('.', "jpg").takeIf { it.length <= 4 } ?: "jpg"
+            val name = "shared-" + CollabStore.randomKey(12) + "." + ext
+            withContext(Dispatchers.IO) { repo.imageFile(notebookId, name).writeBytes(bytes) }
+            store.files["$prefix:$name"] = url
+            store.save()
+            return name
+        }
 
         fun shareLink(code: String): String =
             if (CollabConfig.WEB_URL.isBlank()) code else "${CollabConfig.WEB_URL.trimEnd('/')}/#$code"
@@ -982,10 +1011,14 @@ class CollabSession(
 
                 for ((c, list) in codeMap) {
                     if (list.size > 1) {
-                        // Pick the best one: highest page count, then newest updatedAt
-                        val counts = list.associate { it.id to repo.dao.pageCount(it.id) }
+                        // Pick the best one: highest page count + content size, then newest updatedAt
+                        val scores = list.associate { nb ->
+                            val pages = repo.dao.pages(nb.id)
+                            val totalSize = pages.sumOf { p -> repo.pageFile(nb.id, p.id).length() }
+                            nb.id to (pages.size * 1_000_000L + totalSize)
+                        }
                         val sorted = list.sortedWith(
-                            compareByDescending<com.anik.notetaker.data.Notebook> { counts[it.id] ?: 0 }
+                            compareByDescending<com.anik.notetaker.data.Notebook> { scores[it.id] ?: 0L }
                                 .thenByDescending { it.updatedAt }
                         )
                         val keep = sorted.first()
@@ -1075,36 +1108,66 @@ class CollabSession(
                                 val state = JSONObject(rawState)
                                 val pagesArr = state.optJSONArray("pages")
                                 val pageKeyToId = mutableMapOf<String, Long>()
+                                val existingPages = repo.dao.pages(id).toMutableList()
+
                                 if (pagesArr != null && pagesArr.length() > 0) {
-                                    val existingPageCount = repo.dao.pageCount(id)
-                                    if (existingPageCount == 0) {
-                                        for (i in 0 until pagesArr.length()) {
-                                            val r = pagesArr.getJSONObject(i)
-                                            if (r.optBoolean("del")) continue
-                                            val key = r.getString("key")
-                                            val tpl = r.optString("tpl", "BLANK")
-                                            val paper = r.optInt("paper", 0)
-                                            val w = r.optDouble("w", 1240.0).toFloat()
-                                            val h = r.optDouble("h", 1754.0).toFloat()
-                                            val inf = r.optBoolean("inf", false)
-                                            val pageId = repo.dao.insertPage(
+                                    for (i in 0 until pagesArr.length()) {
+                                        val r = pagesArr.getJSONObject(i)
+                                        if (r.optBoolean("del")) continue
+                                        val key = r.getString("key")
+                                        val tpl = r.optString("tpl", "BLANK")
+                                        val paper = r.optInt("paper", 0)
+                                        val w = r.optDouble("w", 1240.0).toFloat()
+                                        val h = r.optDouble("h", 1754.0).toFloat()
+                                        val inf = r.optBoolean("inf", false)
+                                        val bg = r.optString("bg").takeIf { it.startsWith("http") }
+                                        val bgFile = bg?.let { downloadSharedFile(repo, id, store, it, "bg") }
+
+                                        val existingPageId = store.pageOf(key)
+                                        val pageId = if (existingPageId != null) {
+                                            val p = repo.dao.page(existingPageId)
+                                            if (p != null) {
+                                                val rw = if (inf && p.infinite) max(p.width, w) else w
+                                                val nh = if (inf && p.infinite) max(p.height, h) else h
+                                                repo.dao.updatePage(p.copy(template = tpl, paperColor = paper, width = rw, height = nh, infinite = inf && bgFile == null, imageFile = bgFile ?: p.imageFile))
+                                            }
+                                            existingPageId
+                                        } else if (existingPages.any { store.keyOf(it.id) == null }) {
+                                            val unmapped = existingPages.first { store.keyOf(it.id) == null }
+                                            existingPages.remove(unmapped)
+                                            val rw = if (inf && unmapped.infinite) max(unmapped.width, w) else w
+                                            val nh = if (inf && unmapped.infinite) max(unmapped.height, h) else h
+                                            repo.dao.updatePage(unmapped.copy(position = i, template = tpl, paperColor = paper, width = rw, height = nh, infinite = inf && bgFile == null, imageFile = bgFile ?: unmapped.imageFile))
+                                            store.pageKeys[unmapped.id] = key
+                                            unmapped.id
+                                        } else {
+                                            val newId = repo.dao.insertPage(
                                                 Page(
-                                                    notebookId = id, position = i, template = tpl, paperColor = paper,
-                                                    width = w, height = h, infinite = inf
+                                                    notebookId = id, position = repo.dao.pageCount(id),
+                                                    template = tpl, paperColor = paper, width = w, height = h, infinite = inf && bgFile == null, imageFile = bgFile
                                                 )
                                             )
-                                            store.pageKeys[pageId] = key
-                                            store.pageRows[key] = r.toString()
-                                            pageKeyToId[key] = pageId
+                                            store.pageKeys[newId] = key
+                                            newId
                                         }
-                                    } else {
-                                        for ((pageId, key) in store.pageKeys) {
-                                            pageKeyToId[key] = pageId
-                                        }
+                                        store.pageRows[key] = r.toString()
+                                        pageKeyToId[key] = pageId
                                     }
                                 }
                                 val itemsArr = state.optJSONArray("items")
                                 if (itemsArr != null && itemsArr.length() > 0) {
+                                    val files = HashMap<String, String>()
+                                    for (j in 0 until itemsArr.length()) {
+                                        val itemObj = itemsArr.getJSONObject(j)
+                                        if (itemObj.optBoolean("del")) continue
+                                        val d = itemObj.optJSONObject("data") ?: continue
+                                        if (d.optString("t") == "img") {
+                                            val url = d.optString("u")
+                                            if (url.startsWith("http") && url !in files) {
+                                                downloadSharedFile(repo, id, store, url, "img")?.let { files[url] = it }
+                                            }
+                                        }
+                                    }
                                     val itemsByPage = mutableMapOf<Long, MutableList<PageItem>>()
                                     for (j in 0 until itemsArr.length()) {
                                         val itemObj = itemsArr.getJSONObject(j)
@@ -1113,10 +1176,11 @@ class CollabSession(
                                         val pageId = pageKeyToId[pageKey] ?: store.pageOf(pageKey) ?: continue
                                         val itemId = itemObj.optString("id").toLongOrNull() ?: continue
                                         val data = itemObj.optJSONObject("data") ?: continue
-                                        val decoded = Wire.decode(itemId, data) ?: continue
+                                        val decoded = Wire.decode(itemId, data) { files[it] } ?: continue
                                         itemsByPage.getOrPut(pageId) { mutableListOf() }.add(decoded)
                                     }
                                     for ((pageId, items) in itemsByPage) {
+                                        items.filterIsInstance<ImageItem>().forEach { repo.loadImageBitmap(id, it) }
                                         repo.saveContent(id, pageId, items)
                                     }
                                 }
@@ -1151,43 +1215,80 @@ class CollabSession(
         suspend fun syncBackground(repo: Repository, notebookId: Long, code: String) = withContext(Dispatchers.IO) {
             val normCode = CollabStore.parseCode(code) ?: return@withContext
             val store = CollabStore.load(repo.notebookDir(notebookId)) ?: return@withContext
+
+            // If the notebook is currently open in an active CollabSession, trigger a full live sync on it
+            val active = activeSessions[notebookId]
+            if (active != null) {
+                active.requestSync(forceFull = true)
+                return@withContext
+            }
+
             val rawState = Supabase.rpc("nt_state", JSONObject().put("p_code", normCode))
             if (rawState == "null") return@withContext
             val state = JSONObject(rawState)
             val pagesArr = state.optJSONArray("pages")
             val pageKeyToId = mutableMapOf<String, Long>()
-            val keyToExistingPage = store.pageKeys.entries.associate { it.value to it.key }.toMutableMap()
+            val existingPages = repo.dao.pages(notebookId).toMutableList()
 
             if (pagesArr != null && pagesArr.length() > 0) {
                 for (i in 0 until pagesArr.length()) {
                     val r = pagesArr.getJSONObject(i)
                     if (r.optBoolean("del")) continue
                     val key = r.getString("key")
-                    val existingPageId = keyToExistingPage[key]
-                    if (existingPageId == null) {
-                        val tpl = r.optString("tpl", "BLANK")
-                        val paper = r.optInt("paper", 0)
-                        val w = r.optDouble("w", 1240.0).toFloat()
-                        val h = r.optDouble("h", 1754.0).toFloat()
-                        val inf = r.optBoolean("inf", false)
+                    val tpl = r.optString("tpl", "BLANK")
+                    val paper = r.optInt("paper", 0)
+                    val w = r.optDouble("w", 1240.0).toFloat()
+                    val h = r.optDouble("h", 1754.0).toFloat()
+                    val inf = r.optBoolean("inf", false)
+                    val bg = r.optString("bg").takeIf { it.startsWith("http") }
+                    val bgFile = bg?.let { downloadSharedFile(repo, notebookId, store, it, "bg") }
+
+                    val existingPageId = store.pageOf(key)
+                    val pageId = if (existingPageId != null) {
+                        val p = repo.dao.page(existingPageId)
+                        if (p != null) {
+                            val rw = if (inf && p.infinite) max(p.width, w) else w
+                            val nh = if (inf && p.infinite) max(p.height, h) else h
+                            repo.dao.updatePage(p.copy(template = tpl, paperColor = paper, width = rw, height = nh, infinite = inf && bgFile == null, imageFile = bgFile ?: p.imageFile))
+                        }
+                        existingPageId
+                    } else if (existingPages.any { store.keyOf(it.id) == null }) {
+                        val unmapped = existingPages.first { store.keyOf(it.id) == null }
+                        existingPages.remove(unmapped)
+                        val rw = if (inf && unmapped.infinite) max(unmapped.width, w) else w
+                        val nh = if (inf && unmapped.infinite) max(unmapped.height, h) else h
+                        repo.dao.updatePage(unmapped.copy(position = i, template = tpl, paperColor = paper, width = rw, height = nh, infinite = inf && bgFile == null, imageFile = bgFile ?: unmapped.imageFile))
+                        store.pageKeys[unmapped.id] = key
+                        unmapped.id
+                    } else {
                         val newPageId = repo.dao.insertPage(
                             Page(
                                 notebookId = notebookId, position = repo.dao.pageCount(notebookId),
-                                template = tpl, paperColor = paper, width = w, height = h, infinite = inf
+                                template = tpl, paperColor = paper, width = w, height = h, infinite = inf && bgFile == null, imageFile = bgFile
                             )
                         )
                         store.pageKeys[newPageId] = key
-                        store.pageRows[key] = r.toString()
-                        pageKeyToId[key] = newPageId
-                        keyToExistingPage[key] = newPageId
-                    } else {
-                        pageKeyToId[key] = existingPageId
+                        newPageId
                     }
+                    store.pageRows[key] = r.toString()
+                    pageKeyToId[key] = pageId
                 }
             }
 
             val itemsArr = state.optJSONArray("items")
             if (itemsArr != null && itemsArr.length() > 0) {
+                val files = HashMap<String, String>()
+                for (j in 0 until itemsArr.length()) {
+                    val itemObj = itemsArr.getJSONObject(j)
+                    if (itemObj.optBoolean("del")) continue
+                    val d = itemObj.optJSONObject("data") ?: continue
+                    if (d.optString("t") == "img") {
+                        val url = d.optString("u")
+                        if (url.startsWith("http") && url !in files) {
+                            downloadSharedFile(repo, notebookId, store, url, "img")?.let { files[url] = it }
+                        }
+                    }
+                }
                 val itemsByPage = mutableMapOf<Long, MutableList<PageItem>>()
                 for (j in 0 until itemsArr.length()) {
                     val itemObj = itemsArr.getJSONObject(j)
@@ -1196,14 +1297,16 @@ class CollabSession(
                     val pageId = pageKeyToId[pageKey] ?: store.pageOf(pageKey) ?: continue
                     val itemId = itemObj.optString("id").toLongOrNull() ?: continue
                     val data = itemObj.optJSONObject("data") ?: continue
-                    val decoded = Wire.decode(itemId, data) ?: continue
+                    val decoded = Wire.decode(itemId, data) { files[it] } ?: continue
                     itemsByPage.getOrPut(pageId) { mutableListOf() }.add(decoded)
                 }
                 for ((pageId, items) in itemsByPage) {
+                    items.filterIsInstance<ImageItem>().forEach { repo.loadImageBitmap(notebookId, it) }
                     repo.saveContent(notebookId, pageId, items)
                 }
             }
             store.since = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
+            store.uploaded = true
             store.save()
             repo.dao.touchNotebook(notebookId)
         }
