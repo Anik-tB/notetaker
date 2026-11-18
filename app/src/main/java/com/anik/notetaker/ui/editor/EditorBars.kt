@@ -431,8 +431,9 @@ fun EditorTopBar(
                     }
                 }
             }
+        }
 
-            // Row 2: Center Whiteboard Toolset Capsule (full width scrollable & centered)
+        // Row 2: Center Whiteboard Toolset Capsule (full width scrollable & centered)
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Capsule {
                     WhiteboardToolCluster(
@@ -542,6 +543,7 @@ fun EditorTopBar(
             }
         }
     }
+}
 }
 
 @Composable

@@ -330,7 +330,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     LaunchedEffect(tools) { view.tools = tools }
     val pagePaper = pages?.getOrNull(pageIndex)?.paperColor ?: PaperColors.WHITE
     val isPageDark = PaperColors.isDark(pagePaper)
-    val desk = if (isPageDark) Color(0xFF16181C).toArgb() else Color(0xFFF2F3F5).toArgb()
+    val desk = if (isPageDark) 0xFF16181C.toInt() else 0xFFF2F3F5.toInt()
     LaunchedEffect(desk) { view.deskColor = desk }
     LaunchedEffect(readOnly) { view.readOnly = readOnly }
 
@@ -455,11 +455,12 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     // ----------------------------------------------------------------------- layout
 
+    val pageCount = pages?.size ?: 0
+
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
 
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            val pageCount = pages?.size ?: 0
             EditorTopBar(
                 title = notebook?.title ?: "",
                 pageLabel = if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else "",
