@@ -1207,6 +1207,5 @@ class CollabSession(
             store.save()
             repo.dao.touchNotebook(notebookId)
         }
-        }
     }
 }
