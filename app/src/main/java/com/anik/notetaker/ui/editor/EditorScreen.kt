@@ -93,6 +93,7 @@ import com.anik.notetaker.collab.Supabase
 import org.json.JSONObject
 import com.anik.notetaker.data.Exporter
 import com.anik.notetaker.data.Page
+import com.anik.notetaker.data.PaperColors
 import com.anik.notetaker.data.Template
 import com.anik.notetaker.ink.EditorSession
 import com.anik.notetaker.ink.InkItem

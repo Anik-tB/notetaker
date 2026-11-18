@@ -648,6 +648,8 @@ fun Capsule(content: @Composable () -> Unit) {
     ) { content() }
 }
 
+private data class ToolDef(val tool: Tool, val icon: ImageVector, val label: String)
+
 @Composable
 private fun ToolButton(
     d: ToolDef,
