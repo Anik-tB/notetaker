@@ -44,14 +44,20 @@ import androidx.compose.ui.unit.sp
 import com.anik.notetaker.collab.CollabSession
 import com.anik.notetaker.collab.Supabase
 
-/** Avatars of everyone in the notebook, top-right of the page. Tap one to follow them. */
+/** Avatars and status of everyone in the notebook, positioned bottom-right of the screen. Tap one to follow them. */
 @Composable
 fun CollabPresence(collab: CollabSession, onOpen: () -> Unit) {
     val status by collab.status.collectAsState()
     val peers by collab.peers.collectAsState()
     val following by collab.following.collectAsState()
-    Surface(shape = RoundedCornerShape(50), tonalElevation = 3.dp, shadowElevation = 3.dp) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 4.dp,
+        tonalElevation = 0.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val (dot, label) = when (status) {
                 CollabSession.Status.LIVE -> Color(0xFF2BA36B) to "Live"
@@ -59,22 +65,22 @@ fun CollabPresence(collab: CollabSession, onOpen: () -> Unit) {
                 CollabSession.Status.OFFLINE -> Color(0xFF9AA0A6) to "Offline"
                 CollabSession.Status.MISSING -> Color(0xFFE0504D) to "Not found"
             }
-            Row(Modifier.clickable(onClick = onOpen).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.clickable(onClick = onOpen).padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).background(dot, CircleShape))
                 Spacer(Modifier.width(6.dp))
-                Text(if (peers.isEmpty()) label else label, style = MaterialTheme.typography.labelMedium)
+                Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
             }
             for (p in peers.take(6)) {
                 val sel = following == p.id
                 Box(
-                    Modifier.size(28.dp)
+                    Modifier.size(26.dp)
                         .border(if (sel) 2.dp else 0.dp, if (sel) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape)
-                        .padding(if (sel) 3.dp else 0.dp)
+                        .padding(if (sel) 2.dp else 0.dp)
                         .background(Color(p.color), CircleShape)
                         .clickable { collab.follow(if (sel) null else p.id) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(p.name.trim().take(1).uppercase().ifBlank { "?" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(p.name.trim().take(1).uppercase().ifBlank { "?" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                 }
             }
             following?.let { id ->

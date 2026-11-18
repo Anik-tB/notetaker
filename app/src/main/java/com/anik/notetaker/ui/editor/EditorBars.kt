@@ -325,7 +325,6 @@ fun EditorTopBar(
     canRedo: Boolean,
     canPaste: Boolean,
     propsOpen: Boolean = false,
-    collabContent: (@Composable () -> Unit)? = null,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onRename: () -> Unit,
@@ -391,12 +390,11 @@ fun EditorTopBar(
                     }
                 }
 
-                // Right Group: Collaboration, Pages overview, Search, Audio record, AI Assistant, Properties
+                // Right Group: Pages overview, Search, Audio record, AI Assistant, Properties
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    collabContent?.invoke()
                     Capsule {
                         Row(
                             Modifier.padding(horizontal = 4.dp),
@@ -501,12 +499,11 @@ fun EditorTopBar(
                     }
                 }
 
-                // Right Group: Collaboration, Pages overview, Search, Audio record, AI Assistant, Properties
+                // Right Group: Pages overview, Search, Audio record, AI Assistant, Properties
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    collabContent?.invoke()
                     Capsule {
                         Row(
                             Modifier.padding(horizontal = 4.dp),

@@ -468,7 +468,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 tools = tools, presets = presets, customColors = customColors,
                 canUndo = canUndo, canRedo = canRedo, canPaste = view.canPaste,
                 propsOpen = showProps,
-                collabContent = collab?.let { c -> { CollabPresence(c, onOpen = { showCollab = true }) } },
                 onBack = onClose,
                 onMenu = { menuDrawer = true },
                 onRename = { renaming = true },
@@ -662,6 +661,18 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     listOf(100 to "Fit width", 150 to "150%", 200 to "200%", 300 to "300%", 60 to "Overview").forEach { (p, label) ->
                         MoreMenuItem(label) { zoomMenu = false; view.setZoomPercent(p) }
                     }
+                }
+            }
+
+            collab?.let { c ->
+                val endPadding = if (showPages || showAi) 376.dp else 16.dp
+                Box(
+                    Modifier
+                        .align(Alignment.BottomEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(end = endPadding, bottom = 14.dp)
+                ) {
+                    CollabPresence(c, onOpen = { showCollab = true })
                 }
             }
 
