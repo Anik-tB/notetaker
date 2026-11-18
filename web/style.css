@@ -340,8 +340,6 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   border: 0; background: transparent; width: 38px; height: 38px; border-radius: 999px; cursor: pointer; color: var(--ink-2);
   display: grid; place-items: center; flex: none; transition: background .12s, color .12s;
 }
-  display: grid; place-items: center; flex: none; transition: background .12s, color .12s;
-}
 .tool svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
 .tool:hover { background: var(--surface-2); color: var(--ink); }
 .tool.active { background: #ececfc; color: #6965db; box-shadow: none; }
