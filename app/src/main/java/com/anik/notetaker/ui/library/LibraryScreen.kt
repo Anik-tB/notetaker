@@ -453,9 +453,10 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                 }
         ) {
             Surface(
-                Modifier.fillMaxSize().padding(if (isPortrait) PaddingValues(horizontal = 8.dp, vertical = 6.dp) else PaddingValues(12.dp)),
-                shape = RoundedCornerShape(if (isPortrait) 20.dp else 26.dp),
+                modifier = if (isPortrait) Modifier.fillMaxSize() else Modifier.fillMaxSize().padding(12.dp),
+                shape = RoundedCornerShape(if (isPortrait) 0.dp else 24.dp),
                 color = MaterialTheme.colorScheme.surface,
+                border = if (isPortrait) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             ) {
                 Column(Modifier.fillMaxSize().padding(horizontal = if (isPortrait) 16.dp else 26.dp)) {
                     val title = when (val f = filter) {
@@ -913,7 +914,8 @@ private fun SidebarContent(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp, top = 6.dp, bottom = 22.dp)) {
             Box(
                 Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF0F0C20), Color(0xFF221A45)))),
+                    .background(Brush.linearGradient(listOf(Color(0xFF0F0C20), Color(0xFF221A45))))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1036,7 +1038,12 @@ private fun AddItem(title: String, subtitle: String, icon: ImageVector, onClick:
 @Composable
 private fun SearchPill(value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier.height(46.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(horizontal = 16.dp),
+        modifier
+            .height(46.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), CircleShape)
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
@@ -1184,25 +1191,35 @@ private fun NotebookCard(nb: Notebook, pages: Int, folders: List<Folder>, onOpen
     Column(Modifier.combinedClickable(onClick = onOpen, onLongClick = { menu = true })) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(0.74f)
-                .shadow(10.dp, RoundedCornerShape(18.dp), ambientColor = Color(0x22000000), spotColor = Color(0x33000000))
+                .shadow(6.dp, RoundedCornerShape(18.dp), ambientColor = Color(0x15000000), spotColor = Color(0x20000000))
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color.White)
-                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(18.dp))
         ) {
             val t = thumb.takeIf { !nb.locked }
             if (t != null) {
                 Image(t.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
-                // cover colour as a thin spine
-                Box(Modifier.width(7.dp).fillMaxHeight().background(Color(nb.coverColor)))
+                // cover colour as a thin spine with clean edge
+                Row(Modifier.fillMaxHeight()) {
+                    Box(Modifier.width(7.dp).fillMaxHeight().background(Color(nb.coverColor)))
+                    Box(Modifier.width(0.8.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
+                }
             } else {
+                val isCoverDark = PaperColors.isDark(nb.coverColor)
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.linearGradient(listOf(Color(nb.coverColor), Color(nb.coverColor).copy(alpha = 0.72f)))
                     )
                 ) {
                     Box(Modifier.width(10.dp).fillMaxHeight().background(Color(0x22000000)))
-                    Text(nb.title, color = Color.White, style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.padding(start = 24.dp, top = 24.dp, end = 14.dp), maxLines = 4, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        nb.title,
+                        color = if (isCoverDark) Color.White else MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(start = 24.dp, top = 24.dp, end = 14.dp),
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             if (nb.favorite) Icon(Icons.Default.Star, null, tint = Color(0xFFFFB800),
@@ -1479,7 +1496,14 @@ private fun QuickActions(
 
 @Composable
 private fun ActionTile(title: String, subtitle: String, icon: ImageVector, accent: Color, modifier: Modifier, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = modifier) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        shadowElevation = 1.dp,
+        modifier = modifier
+    ) {
         Column(Modifier.padding(14.dp)) {
             Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(accent.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                 Icon(icon, null, tint = accent, modifier = Modifier.size(22.dp))
@@ -1496,12 +1520,19 @@ private fun ActionTile(title: String, subtitle: String, icon: ImageVector, accen
 @Composable
 private fun ContinueCard(nb: Notebook, pages: Int, modifier: Modifier, onOpen: () -> Unit) {
     val thumb = rememberThumb(nb).takeIf { !nb.locked }
-    Surface(onClick = onOpen, shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = modifier) {
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        shadowElevation = 1.dp,
+        modifier = modifier
+    ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.width(78.dp).aspectRatio(0.74f).clip(RoundedCornerShape(12.dp))
                     .background(if (thumb != null) Color.White else Color(nb.coverColor))
-                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 if (thumb != null) Image(thumb.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
@@ -1534,7 +1565,8 @@ private fun NotebookRow(nb: Notebook, pages: Int, folders: List<Folder>, onOpen:
     ) {
         Box(
             Modifier.width(44.dp).aspectRatio(0.74f).clip(RoundedCornerShape(8.dp))
-                .background(if (thumb != null) Color.White else Color(nb.coverColor)),
+                .background(if (thumb != null) Color.White else Color(nb.coverColor))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center,
         ) {
             if (thumb != null) Image(thumb.asImageBitmap(), null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())

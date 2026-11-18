@@ -328,7 +328,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val anchorDocX = (camX + width / 2f) / zoom
         docWidth = pages.maxOfOrNull { it.width } ?: PageSizes.A4_W
         fitWidth = pages.filter { !it.infinite }.maxOfOrNull { it.width } ?: PageSizes.A4_W
-        var y = gap
+        var y = 0f
         slots = pages.map { p -> Slot(p, (docWidth - p.width) / 2f, y).also { y += p.height + gap } }
         docHeight = y
         val ids = pages.mapTo(HashSet()) { it.id }
@@ -456,7 +456,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     fun scrollToPage(index: Int, smooth: Boolean = false) {
         val s = slots.getOrNull(index) ?: return
         scroller.forceFinished(true)
-        val target = s.top * zoom - 12f * density
+        val target = if (index == 0) 0f else s.top * zoom - 12f * density
         if (smooth) {
             scroller.startScroll(camX.toInt(), camY.toInt(), 0, (target - camY).toInt(), 350)
         } else {
@@ -556,10 +556,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val lassoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeWidth = 1.2f * density; color = 0xFF2F6BFF.toInt()
     }
-    private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 1.5f * density; color = 0x99000000.toInt()
+    private val eraserOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 2.5f * density; color = 0x33000000
     }
-    private val eraserFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22000000 }
+    private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 1.4f * density; color = 0xFFFFFFFF.toInt()
+    }
+    private val eraserFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x240D84FF }
     private val laserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
@@ -998,6 +1001,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (showEraser && cursorX >= 0) {
             val r = tools.eraserSize * density / 2f
             canvas.drawCircle(cursorX, cursorY, r, eraserFill)
+            canvas.drawCircle(cursorX, cursorY, r, eraserOuterPaint)
             canvas.drawCircle(cursorX, cursorY, r, eraserPaint)
         }
         drawLaser(canvas)
@@ -1411,8 +1415,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             else -> Unit
         }
         removeCallbacks(holdCheck)
-        if (!hovering) cursorX = -1f
+        if (!hovering) {
+            cursorX = -1f
+            cursorY = -1f
+        }
         surface.invalidate()
+        overlayView.invalidate()
     }
 
     // ------------------------------------------------------------------ ink
@@ -1717,13 +1725,17 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         mode = Mode.ERASE
         eraseSlot = null
         erasedRemoved.clear(); erasedAdded.clear()
-        eraseAt(e.getX(idx), e.getY(idx))
+        cursorX = e.getX(idx); cursorY = e.getY(idx)
+        overlayView.invalidate()
+        eraseAt(cursorX, cursorY)
     }
 
     private fun eraseMove(e: MotionEvent, idx: Int) {
+        cursorX = e.getX(idx); cursorY = e.getY(idx)
         for (h in 0 until e.historySize) eraseAt(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h))
-        eraseAt(e.getX(idx), e.getY(idx))
+        eraseAt(cursorX, cursorY)
         surface.invalidate()
+        overlayView.invalidate()
     }
 
     private fun eraseAt(x: Float, y: Float) {
@@ -1809,6 +1821,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private fun eraseUp() {
         commitErase()
         eraseSlot = null
+        overlayView.invalidate()
     }
 
     // ------------------------------------------------------------------ lasso & selection

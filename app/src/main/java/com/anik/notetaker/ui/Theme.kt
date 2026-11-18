@@ -1,5 +1,6 @@
 package com.anik.notetaker.ui
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -8,11 +9,14 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 
 /** HyperOS-inspired palette: Xiaomi blue accent, soft grey canvas, white floating cards. */
 object Hyper {
@@ -29,19 +33,19 @@ private val Light = lightColorScheme(
     secondaryContainer = Color(0xFFEDEFF3),
     onSecondaryContainer = Color(0xFF1F2329),
     tertiary = Color(0xFFFF8A00),
-    background = Color(0xFFF2F3F5),
+    background = Color(0xFFF7F8FA),
     onBackground = Color(0xFF16181C),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF16181C),
-    surfaceVariant = Color(0xFFF0F1F4),
-    onSurfaceVariant = Color(0xFF7C818C),
+    surfaceVariant = Color(0xFFF0F2F5),
+    onSurfaceVariant = Color(0xFF60646E),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF8F9FA),
-    surfaceContainer = Color(0xFFF4F5F7),
-    surfaceContainerHigh = Color(0xFFEDEEF1),
-    surfaceContainerHighest = Color(0xFFE6E8EC),
-    outline = Color(0xFFC5C8CF),
-    outlineVariant = Color(0xFFE3E5E9),
+    surfaceContainerLow = Color(0xFFF9FAFB),
+    surfaceContainer = Color(0xFFF1F3F6),
+    surfaceContainerHigh = Color(0xFFE8EBF0),
+    surfaceContainerHighest = Color(0xFFE0E3E8),
+    outline = Color(0xFFB8BCC6),
+    outlineVariant = Color(0xFFDDE0E6),
     error = Color(0xFFE5484D),
 )
 
@@ -99,8 +103,18 @@ fun isDarkUi(mode: Int): Boolean = when (mode) {
 
 @Composable
 fun NoteTheme(mode: Int, content: @Composable () -> Unit) {
+    val dark = isDarkUi(mode)
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
     MaterialTheme(
-        colorScheme = if (isDarkUi(mode)) Dark else Light,
+        colorScheme = if (dark) Dark else Light,
         shapes = HyperShapes,
         typography = HyperType,
         content = content,

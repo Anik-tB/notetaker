@@ -335,6 +335,7 @@ fun EditorTopBar(
     canRedo: Boolean,
     canPaste: Boolean,
     propsOpen: Boolean = false,
+    collabContent: (@Composable () -> Unit)? = null,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onRename: () -> Unit,
@@ -362,7 +363,6 @@ fun EditorTopBar(
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -401,13 +401,18 @@ fun EditorTopBar(
                     }
                 }
 
-                // Right Group: Pages overview, Search, Audio record, AI Assistant, Properties
-                Capsule {
-                    Row(
-                        Modifier.padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
+                // Right Group: Collaboration, Pages overview, Search, Audio record, AI Assistant, Properties
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    collabContent?.invoke()
+                    Capsule {
+                        Row(
+                            Modifier.padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                         IconButton(onClick = onPages, modifier = Modifier.size(36.dp)) {
                             Icon(Icons.Default.GridView, "Pages overview", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
@@ -453,7 +458,7 @@ fun EditorTopBar(
         }
     } else {
         // Landscape Mode: 3 elegant floating capsules in a single row
-        Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
+        Box(Modifier.fillMaxWidth()) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -505,13 +510,18 @@ fun EditorTopBar(
                     }
                 }
 
-                // Right Group: Pages overview, Search, Audio record, AI Assistant, Properties
-                Capsule {
-                    Row(
-                        Modifier.padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
+                // Right Group: Collaboration, Pages overview, Search, Audio record, AI Assistant, Properties
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    collabContent?.invoke()
+                    Capsule {
+                        Row(
+                            Modifier.padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                         IconButton(onClick = onPages, modifier = Modifier.size(38.dp)) {
                             Icon(Icons.Default.GridView, "Pages overview", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                         }
@@ -637,7 +647,13 @@ fun formatAudioTime(ms: Long): String {
 /** White floating pill used for every toolbar group. */
 @Composable
 fun Capsule(content: @Composable () -> Unit) {
-    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surface, shadowElevation = 3.dp, tonalElevation = 0.dp) { content() }
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 4.dp,
+        tonalElevation = 0.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) { content() }
 }
 
 @Composable

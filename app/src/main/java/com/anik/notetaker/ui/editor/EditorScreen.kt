@@ -328,7 +328,9 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         }
     }
     LaunchedEffect(tools) { view.tools = tools }
-    val desk = MaterialTheme.colorScheme.background.toArgb()
+    val pagePaper = pages?.getOrNull(pageIndex)?.paperColor ?: PaperColors.WHITE
+    val isPageDark = PaperColors.isDark(pagePaper)
+    val desk = if (isPageDark) Color(0xFF16181C).toArgb() else Color(0xFFF2F3F5).toArgb()
     LaunchedEffect(desk) { view.deskColor = desk }
     LaunchedEffect(readOnly) { view.readOnly = readOnly }
 
@@ -453,77 +455,79 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     // ----------------------------------------------------------------------- layout
 
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-        val pageCount = pages?.size ?: 0
-        EditorTopBar(
-            title = notebook?.title ?: "",
-            pageLabel = if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else "",
-            tools = tools, presets = presets, customColors = customColors,
-            canUndo = canUndo, canRedo = canRedo, canPaste = view.canPaste,
-            propsOpen = showProps,
-            onBack = onClose,
-            onMenu = { menuDrawer = true },
-            onRename = { renaming = true },
-            onTools = { t ->
-                val sameTool = tools.tool == t.tool && (t.tool != Tool.SHAPE || tools.shapeKind == t.shapeKind)
-                if (sameTool && (t.tool == Tool.PEN || t.tool == Tool.HIGHLIGHTER || t.tool == Tool.SHAPE || t.tool == Tool.ERASER)) {
-                    showProps = !showProps
-                }
-                tools = t
-                if (readOnly) readOnly = false
-            },
-            onPenKind = { k -> tools = tools.copy(penKind = k, penSize = prefs.penSize(k)) },
-            onCustomColor = { pickColor = true },
-            onPreset = { i -> tools = presets[i].applyTo(tools); readOnly = false },
-            onSavePreset = { i ->
-                presets = presets.toMutableList().also { it[i] = PenPreset.from(tools) }
-                prefs.presets = presets
-                toast("Saved current pen to preset ${i + 1}")
-            },
-            onPaste = { view.paste() },
-            onUndo = { session.undo() },
-            onRedo = { session.redo() },
-            onImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            onToggleRuler = { tools = tools.copy(rulerEnabled = !tools.rulerEnabled) },
-            audioState = audioState,
-            onToggleAudioRecord = {
-                if (audioState.isRecording) {
-                    audioManager.stopRecording()
-                } else {
-                    recordPermission.launch(android.Manifest.permission.RECORD_AUDIO)
-                }
-            },
-            onPages = { showPages = !showPages; if (showPages) showAi = false },
-            onSearch = { showSearch = true },
-            onAi = { showAi = !showAi; if (showAi) showPages = false },
-            onToggleProps = { showProps = !showProps }
-        )
-        AudioPlaybackBar(
-            audioState = audioState,
-            onTogglePlay = {
-                if (audioState.isPlaying) audioManager.pausePlayback() else audioManager.resumePlayback()
-            },
-            onSeek = { audioManager.seekTo(it) },
-            onStopRecord = { audioManager.stopRecording() },
-            onClose = { audioManager.stopPlayback() }
-        )
-        Box(Modifier.weight(1f)) {
-            AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-            collab?.let { c ->
-                Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp)) {
-                    CollabPresence(c, onOpen = { showCollab = true })
-                }
-            }
-            busy?.let {
-                Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                    Column {
-                        val f = busyFrac
-                        if (f != null) LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth())
-                        else LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
+
+        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            val pageCount = pages?.size ?: 0
+            EditorTopBar(
+                title = notebook?.title ?: "",
+                pageLabel = if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else "",
+                tools = tools, presets = presets, customColors = customColors,
+                canUndo = canUndo, canRedo = canRedo, canPaste = view.canPaste,
+                propsOpen = showProps,
+                collabContent = collab?.let { c -> { CollabPresence(c, onOpen = { showCollab = true }) } },
+                onBack = onClose,
+                onMenu = { menuDrawer = true },
+                onRename = { renaming = true },
+                onTools = { t ->
+                    val sameTool = tools.tool == t.tool && (t.tool != Tool.SHAPE || tools.shapeKind == t.shapeKind)
+                    if (sameTool && (t.tool == Tool.PEN || t.tool == Tool.HIGHLIGHTER || t.tool == Tool.SHAPE || t.tool == Tool.ERASER)) {
+                        showProps = !showProps
                     }
+                    tools = t
+                    if (readOnly) readOnly = false
+                },
+                onPenKind = { k -> tools = tools.copy(penKind = k, penSize = prefs.penSize(k)) },
+                onCustomColor = { pickColor = true },
+                onPreset = { i -> tools = presets[i].applyTo(tools); readOnly = false },
+                onSavePreset = { i ->
+                    presets = presets.toMutableList().also { it[i] = PenPreset.from(tools) }
+                    prefs.presets = presets
+                    toast("Saved current pen to preset ${i + 1}")
+                },
+                onPaste = { view.paste() },
+                onUndo = { session.undo() },
+                onRedo = { session.redo() },
+                onImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onToggleRuler = { tools = tools.copy(rulerEnabled = !tools.rulerEnabled) },
+                audioState = audioState,
+                onToggleAudioRecord = {
+                    if (audioState.isRecording) {
+                        audioManager.stopRecording()
+                    } else {
+                        recordPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                    }
+                },
+                onPages = { showPages = !showPages; if (showPages) showAi = false },
+                onSearch = { showSearch = true },
+                onAi = { showAi = !showAi; if (showAi) showPages = false },
+                onToggleProps = { showProps = !showProps }
+            )
+            AudioPlaybackBar(
+                audioState = audioState,
+                onTogglePlay = {
+                    if (audioState.isPlaying) audioManager.pausePlayback() else audioManager.resumePlayback()
+                },
+                onSeek = { audioManager.seekTo(it) },
+                onStopRecord = { audioManager.stopRecording() },
+                onClose = { audioManager.stopPlayback() }
+            )
+        }
+
+        busy?.let {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(top = 64.dp)
+            ) {
+                Column {
+                    val f = busyFrac
+                    if (f != null) LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth())
+                    else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.labelMedium)
                 }
             }
+        }
 
             pasteAt?.let { at ->
                 LaunchedEffect(at) { kotlinx.coroutines.delay(5000); pasteAt = null }
@@ -694,7 +698,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
         }
-    }
 
     // ----------------------------------------------------------------------- dialogs
 
