@@ -196,47 +196,73 @@ private fun WhiteboardToolCluster(
 
         VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp))
 
-        // Group 3: Shapes (Rectangle, Diamond, Ellipse, Arrow, Line)
-        ExcalToolButton(
-            icon = RectIcon,
-            label = "Rectangle (R / 2)",
-            active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.RECT,
-            size = toolBtnSize,
-            iconSize = toolIconSize,
-            onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.RECT)) }
-        )
-        ExcalToolButton(
-            icon = DiamondIcon,
-            label = "Diamond (D / 3)",
-            active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.DIAMOND,
-            size = toolBtnSize,
-            iconSize = toolIconSize,
-            onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.DIAMOND)) }
-        )
-        ExcalToolButton(
-            icon = EllipseIcon,
-            label = "Ellipse (O / 4)",
-            active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.ELLIPSE,
-            size = toolBtnSize,
-            iconSize = toolIconSize,
-            onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.ELLIPSE)) }
-        )
-        ExcalToolButton(
-            icon = ArrowIcon,
-            label = "Arrow (A / 5)",
-            active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.ARROW,
-            size = toolBtnSize,
-            iconSize = toolIconSize,
-            onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.ARROW)) }
-        )
-        ExcalToolButton(
-            icon = LineIcon,
-            label = "Line (L / 6)",
-            active = tools.tool == Tool.SHAPE && tools.shapeKind == ShapeKind.LINE,
-            size = toolBtnSize,
-            iconSize = toolIconSize,
-            onClick = { onTools(tools.copy(tool = Tool.SHAPE, shapeKind = ShapeKind.LINE)) }
-        )
+        // Group 3: Unified Shape tool with quick-pick flyout
+        var shapeMenuOpen by remember { mutableStateOf(false) }
+        val currentShapeIcon = when (tools.shapeKind) {
+            ShapeKind.RECT -> RectIcon
+            ShapeKind.DIAMOND -> DiamondIcon
+            ShapeKind.ELLIPSE -> EllipseIcon
+            ShapeKind.ARROW -> ArrowIcon
+            ShapeKind.LINE -> LineIcon
+            ShapeKind.AUTO -> RectIcon
+        }
+        val currentShapeLabel = when (tools.shapeKind) {
+            ShapeKind.RECT -> "Rectangle (R / 2)"
+            ShapeKind.DIAMOND -> "Diamond (D / 3)"
+            ShapeKind.ELLIPSE -> "Ellipse (O / 4)"
+            ShapeKind.ARROW -> "Arrow (A / 5)"
+            ShapeKind.LINE -> "Line (L / 6)"
+            ShapeKind.AUTO -> "Shape"
+        }
+
+        Box {
+            ExcalToolButton(
+                icon = currentShapeIcon,
+                label = currentShapeLabel,
+                active = tools.tool == Tool.SHAPE,
+                accentColor = tools.penColor,
+                size = toolBtnSize,
+                iconSize = toolIconSize,
+                onClick = {
+                    if (tools.tool == Tool.SHAPE) {
+                        shapeMenuOpen = !shapeMenuOpen
+                    } else {
+                        onTools(tools.copy(tool = Tool.SHAPE))
+                    }
+                }
+            )
+            DropdownMenu(
+                expanded = shapeMenuOpen,
+                onDismissRequest = { shapeMenuOpen = false }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(
+                        Triple(ShapeKind.RECT, RectIcon, "Rectangle (R)"),
+                        Triple(ShapeKind.DIAMOND, DiamondIcon, "Diamond (D)"),
+                        Triple(ShapeKind.ELLIPSE, EllipseIcon, "Ellipse (O)"),
+                        Triple(ShapeKind.ARROW, ArrowIcon, "Arrow (A)"),
+                        Triple(ShapeKind.LINE, LineIcon, "Line (L)")
+                    ).forEach { (kind, icon, label) ->
+                        val isCurrent = tools.tool == Tool.SHAPE && tools.shapeKind == kind
+                        ExcalToolButton(
+                            icon = icon,
+                            label = label,
+                            active = isCurrent,
+                            size = toolBtnSize,
+                            iconSize = toolIconSize,
+                            onClick = {
+                                onTools(tools.copy(tool = Tool.SHAPE, shapeKind = kind))
+                                shapeMenuOpen = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
 
         VerticalDivider(Modifier.height(20.dp).padding(horizontal = 2.dp))
 
@@ -328,7 +354,6 @@ fun EditorTopBar(
     onSearch: () -> Unit,
     onAi: () -> Unit,
     onToggleProps: () -> Unit,
-    more: (@Composable () -> Unit)? = null,
 ) {
     val config = LocalConfiguration.current
     val isPortrait = config.orientation == Configuration.ORIENTATION_PORTRAIT
@@ -408,7 +433,6 @@ fun EditorTopBar(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                        more?.invoke()
                     }
                 }
             }
@@ -513,7 +537,6 @@ fun EditorTopBar(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                        more?.invoke()
                     }
                 }
             }
@@ -668,7 +691,54 @@ private fun ToolOptions(
     onPaste: () -> Unit,
 ) {
     when (tool) {
-        Tool.PEN, Tool.SHAPE -> {
+        Tool.SHAPE -> {
+            Label("Shape")
+            Row(
+                modifier = Modifier.padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    Triple(ShapeKind.RECT, RectIcon, "Rectangle"),
+                    Triple(ShapeKind.DIAMOND, DiamondIcon, "Diamond"),
+                    Triple(ShapeKind.ELLIPSE, EllipseIcon, "Ellipse"),
+                    Triple(ShapeKind.ARROW, ArrowIcon, "Arrow"),
+                    Triple(ShapeKind.LINE, LineIcon, "Line")
+                ).forEach { (kind, icon, label) ->
+                    val isSel = tools.shapeKind == kind
+                    IconButton(
+                        onClick = { onTools(tools.copy(shapeKind = kind)) },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(
+                                if (isSel) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .border(
+                                if (isSel) 2.dp else 1.dp,
+                                if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                RoundedCornerShape(8.dp)
+                            )
+                    ) {
+                        Icon(
+                            icon,
+                            label,
+                            tint = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+            Label("Stroke style")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PenKind.entries.filter { !it.isHighlighter }.forEach { k ->
+                    FilterChip(k == tools.penKind, { onPenKind(k) }, label = { Text(k.label) })
+                }
+            }
+            Label("Stroke color")
+            Palette(DEFAULT_PALETTE + customColors, tools.penColor, onCustomColor) { onTools(tools.copy(penColor = it)) }
+            SizeSlider(tools.penKind, tools.penSize, tools.penColor) { onTools(tools.copy(penSize = it)) }
+        }
+        Tool.PEN -> {
             Label("Pen")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PenKind.entries.filter { !it.isHighlighter }.forEach { k ->
@@ -678,13 +748,9 @@ private fun ToolOptions(
             Label("Colour")
             Palette(DEFAULT_PALETTE + customColors, tools.penColor, onCustomColor) { onTools(tools.copy(penColor = it)) }
             SizeSlider(tools.penKind, tools.penSize, tools.penColor) { onTools(tools.copy(penSize = it)) }
-            if (tool == Tool.SHAPE) {
-                Hint("Draw roughly: it becomes a clean line, arrow, circle, rectangle or triangle.")
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(tools.holdToShape, { onTools(tools.copy(holdToShape = it)) })
-                    Text("Hold at the end of a stroke to make a shape", style = MaterialTheme.typography.bodySmall)
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(tools.holdToShape, { onTools(tools.copy(holdToShape = it)) })
+                Text("Hold at the end of a stroke to make a shape", style = MaterialTheme.typography.bodySmall)
             }
         }
         Tool.HIGHLIGHTER -> {

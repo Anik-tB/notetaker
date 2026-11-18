@@ -1567,12 +1567,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (cancelled || slot == null) {
             mode = Mode.NONE
             surface.invalidate()
+            overlayView.invalidate()
             return
         }
         val distScreen = hypot(shapeCurX - downX, shapeCurY - downY)
         if (distScreen < 6f * density) {
             mode = Mode.NONE
             surface.invalidate()
+            overlayView.invalidate()
             return
         }
         val p1 = toPage(slot, downX, downY)
@@ -1590,6 +1592,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
         mode = Mode.NONE
         surface.invalidate()
+        overlayView.invalidate()
     }
 
     private fun generateShape(kind: ShapeKind, pts: List<PointF>): List<List<PointF>>? {
