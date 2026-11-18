@@ -286,6 +286,7 @@
 
   // ------------------------------------------------------------------ Realtime User WebSocket Channel
   let userChannel = null;
+  const userOutbox = [];
   function initUserChannel() {
     if (!auth.user || userChannel) return;
     userChannel = new Channel("user-" + auth.user.id, (event, p) => {
@@ -301,7 +302,11 @@
               people: []
             });
             renderBoards();
-            toast(`Live notebook synced from tablet: “${p.title || p.code}”`, 2500);
+            toast(`Live notebook synced: “${p.title || p.code}”`, 2500);
+          } else {
+            boardsCache[idx].updated = p.updated || Date.now();
+            if (p.title) boardsCache[idx].title = p.title;
+            renderBoards();
           }
         }
       } else if (event === "board_renamed") {
@@ -313,13 +318,24 @@
           }
         }
       }
-    }, () => {});
+    }, ok => {
+      if (ok && userChannel && userChannel.joined) {
+        while (userOutbox.length) {
+          const m = userOutbox.shift();
+          userChannel.send(m.event, m.payload);
+        }
+      }
+    });
     userChannel.connect();
   }
 
   function broadcastUserLive(event, payload) {
     initUserChannel();
-    if (userChannel) userChannel.send(event, payload);
+    if (userChannel && userChannel.joined) {
+      userChannel.send(event, payload);
+    } else {
+      userOutbox.push({ event, payload });
+    }
   }
 
   // ------------------------------------------------------------------ identity
@@ -1624,6 +1640,7 @@
       for (const [id, v] of snap) if (outbox.get(id) === v) outbox.delete(id);
       saveOutbox();
       if (hintAfter) { hintAfter = false; channel && channel.send("sync", { u: me.id }); }
+      if (code) broadcastUserLive("board_sync", { code, title, updated: Date.now() });
       // Someone changed the same item while ours was unsaved: take whatever the server kept (last write wins).
       if (recheck && !outbox.size) { recheck = false; setTimeout(sync, 300); }
     } catch (e) {
@@ -1639,6 +1656,7 @@
     try {
       await rpc("nt_pages", { p_code: code, p_put: list.map(pageRow), p_del: del || [] });
       channel && channel.send("sync", { u: me.id });
+      broadcastUserLive("board_sync", { code, title, updated: Date.now() });
     } catch (e) { console.warn(e); }
   }
   function newPageLike(last, extra) {
@@ -2129,9 +2147,6 @@
     const big = d.polys.flat().reduce((m, p) => Math.max(m, Math.hypot(p[0] - d.a.x, p[1] - d.a.y)), 0);
     if (big < 4) { render(); return; }
     commit(d.key, [], d.polys.map(poly => makeItem(newId(), d.key, { t: "ink", k: d.k, c: d.c, s: d.s, p: densify(poly) })));
-    if (!toolLock) {
-      setTool("lasso");
-    }
   }
 
   // ---------------------------------------------------------------- eraser
@@ -2948,7 +2963,6 @@
     const n = allFrames().length + 1;
     const it = makeItem(newId(), d.key, { t: "frame", x: r1(x), y: r1(y), w: r1(w), h: r1(h), v: "Frame " + n, c: 0xFFFFFFFF | 0 });
     commit(d.key, [], [it]);
-    setTool("lasso"); setSelection(d.key, [it]);
     prompt2("Name this frame", it.data.v).then(t => { if (t && t !== it.data.v) renameFrame(it, t); });
   }
   function renameFrame(it, t) {

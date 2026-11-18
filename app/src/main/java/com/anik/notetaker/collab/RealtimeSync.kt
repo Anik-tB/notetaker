@@ -86,6 +86,9 @@ object RealtimeSync {
                             if (nb != null && title.isNotBlank() && title != "Untitled" && nb.title != title) {
                                 repo.renameNotebook(nb, title)
                             }
+                            runCatching {
+                                CollabSession.syncBackground(repo, localId, code)
+                            }
                         }
                     }
                 }

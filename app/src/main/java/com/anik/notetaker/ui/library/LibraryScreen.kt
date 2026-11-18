@@ -292,6 +292,14 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                         if (nb != null && title.isNotBlank() && title != "Untitled" && nb.title != title) {
                             repo.renameNotebook(nb, title)
                         }
+                        val pages = repo.dao.pages(localId)
+                        val hasItems = pages.any { p ->
+                            val f = repo.pageFile(localId, p.id)
+                            f.exists() && f.length() > 28L
+                        }
+                        if (!hasItems) {
+                            runCatching { CollabSession.syncBackground(repo, localId, code) }
+                        }
                     }
                 }
                 newCount
@@ -319,7 +327,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         withContext(Dispatchers.IO) { CollabSession.deduplicateNotebooks(repo) }
         while (isActive) {
             syncCloudBoards()
-            delay(30_000L)
+            delay(4_000L)
         }
     }
 

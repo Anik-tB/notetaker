@@ -172,7 +172,17 @@ class CollabSession(
             runCatching { Supabase.rpc("nt_join", JSONObject().put("p_code", store.code)) }.onSuccess { joinedAccount = true }
         }
         if (!store.uploaded) uploadEverything()
-        val since = store.since?.let { runCatching { OffsetDateTime.parse(it).minusSeconds(10).toString() }.getOrNull() }
+        val hasAnyLocalItems = session.pages.any { p ->
+            val c = session.content(p.id)
+            if (c != null && !c.isEmpty) true
+            else {
+                val f = repo.pageFile(notebookId, p.id)
+                f.exists() && f.length() > 28L
+            }
+        }
+        val since = if (!hasAnyLocalItems) null else store.since?.let {
+            runCatching { OffsetDateTime.parse(it).minusSeconds(10).toString() }.getOrNull()
+        }
         val raw = Supabase.rpc("nt_state", JSONObject().put("p_code", store.code).put("p_since", since ?: JSONObject.NULL))
         if (raw == "null") { _status.value = Status.MISSING; return }
         val state = JSONObject(raw)
@@ -182,6 +192,7 @@ class CollabSession(
         store.save()
         flush()
         pushPages()
+        session.saveNow()
     }
 
     /** First share from this device: upload all pages and everything on them. */
@@ -1057,12 +1068,13 @@ class CollabSession(
                         val store = CollabStore.load(repo.notebookDir(id)) ?: CollabStore.create(repo.notebookDir(id), normCode)
                         store.uploaded = true
 
-                        // Fetch pages from Supabase state so pages are populated immediately
+                        // Fetch pages and items from Supabase state so pages and content are populated immediately
                         runCatching {
                             val rawState = Supabase.rpc("nt_state", JSONObject().put("p_code", normCode))
                             if (rawState != "null") {
                                 val state = JSONObject(rawState)
                                 val pagesArr = state.optJSONArray("pages")
+                                val pageKeyToId = mutableMapOf<String, Long>()
                                 if (pagesArr != null && pagesArr.length() > 0) {
                                     val existingPageCount = repo.dao.pageCount(id)
                                     if (existingPageCount == 0) {
@@ -1083,7 +1095,29 @@ class CollabSession(
                                             )
                                             store.pageKeys[pageId] = key
                                             store.pageRows[key] = r.toString()
+                                            pageKeyToId[key] = pageId
                                         }
+                                    } else {
+                                        for ((pageId, key) in store.pageKeys) {
+                                            pageKeyToId[key] = pageId
+                                        }
+                                    }
+                                }
+                                val itemsArr = state.optJSONArray("items")
+                                if (itemsArr != null && itemsArr.length() > 0) {
+                                    val itemsByPage = mutableMapOf<Long, MutableList<PageItem>>()
+                                    for (j in 0 until itemsArr.length()) {
+                                        val itemObj = itemsArr.getJSONObject(j)
+                                        if (itemObj.optBoolean("del")) continue
+                                        val pageKey = itemObj.optString("page")
+                                        val pageId = pageKeyToId[pageKey] ?: store.pageOf(pageKey) ?: continue
+                                        val itemId = itemObj.optString("id").toLongOrNull() ?: continue
+                                        val data = itemObj.optJSONObject("data") ?: continue
+                                        val decoded = Wire.decode(itemId, data) ?: continue
+                                        itemsByPage.getOrPut(pageId) { mutableListOf() }.add(decoded)
+                                    }
+                                    for ((pageId, items) in itemsByPage) {
+                                        repo.saveContent(id, pageId, items)
                                     }
                                 }
                                 store.since = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
@@ -1108,6 +1142,71 @@ class CollabSession(
             } finally {
                 joiningMap.remove(normCode)
             }
+        }
+
+        /**
+         * Background synchronization for an already joined notebook.
+         * Fetches all remote pages and items, updates disk, and touches the notebook in Room.
+         */
+        suspend fun syncBackground(repo: Repository, notebookId: Long, code: String) = withContext(Dispatchers.IO) {
+            val normCode = CollabStore.parseCode(code) ?: return@withContext
+            val store = CollabStore.load(repo.notebookDir(notebookId)) ?: return@withContext
+            val rawState = Supabase.rpc("nt_state", JSONObject().put("p_code", normCode))
+            if (rawState == "null") return@withContext
+            val state = JSONObject(rawState)
+            val pagesArr = state.optJSONArray("pages")
+            val pageKeyToId = mutableMapOf<String, Long>()
+            val keyToExistingPage = store.pageKeys.entries.associate { it.value to it.key }.toMutableMap()
+
+            if (pagesArr != null && pagesArr.length() > 0) {
+                for (i in 0 until pagesArr.length()) {
+                    val r = pagesArr.getJSONObject(i)
+                    if (r.optBoolean("del")) continue
+                    val key = r.getString("key")
+                    val existingPageId = keyToExistingPage[key]
+                    if (existingPageId == null) {
+                        val tpl = r.optString("tpl", "BLANK")
+                        val paper = r.optInt("paper", 0)
+                        val w = r.optDouble("w", 1240.0).toFloat()
+                        val h = r.optDouble("h", 1754.0).toFloat()
+                        val inf = r.optBoolean("inf", false)
+                        val newPageId = repo.dao.insertPage(
+                            Page(
+                                notebookId = notebookId, position = repo.dao.pageCount(notebookId),
+                                template = tpl, paperColor = paper, width = w, height = h, infinite = inf
+                            )
+                        )
+                        store.pageKeys[newPageId] = key
+                        store.pageRows[key] = r.toString()
+                        pageKeyToId[key] = newPageId
+                        keyToExistingPage[key] = newPageId
+                    } else {
+                        pageKeyToId[key] = existingPageId
+                    }
+                }
+            }
+
+            val itemsArr = state.optJSONArray("items")
+            if (itemsArr != null && itemsArr.length() > 0) {
+                val itemsByPage = mutableMapOf<Long, MutableList<PageItem>>()
+                for (j in 0 until itemsArr.length()) {
+                    val itemObj = itemsArr.getJSONObject(j)
+                    if (itemObj.optBoolean("del")) continue
+                    val pageKey = itemObj.optString("page")
+                    val pageId = pageKeyToId[pageKey] ?: store.pageOf(pageKey) ?: continue
+                    val itemId = itemObj.optString("id").toLongOrNull() ?: continue
+                    val data = itemObj.optJSONObject("data") ?: continue
+                    val decoded = Wire.decode(itemId, data) ?: continue
+                    itemsByPage.getOrPut(pageId) { mutableListOf() }.add(decoded)
+                }
+                for ((pageId, items) in itemsByPage) {
+                    repo.saveContent(notebookId, pageId, items)
+                }
+            }
+            store.since = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
+            store.save()
+            repo.dao.touchNotebook(notebookId)
+        }
         }
     }
 }
