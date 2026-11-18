@@ -1329,8 +1329,12 @@ class CollabSession(
                 val firstPage = repo.pages(notebookId).firstOrNull()
                 if (firstPage != null) {
                     val firstContent = repo.loadContent(notebookId, firstPage.id)
-                    val bmp = com.anik.notetaker.ink.ItemRenderer.renderPage(repo, firstPage, firstContent.items, 360)
-                    repo.saveThumb(notebookId, bmp)
+                    val widthPx = 360
+                    val scale = widthPx / firstPage.width
+                    val h = minOf(firstPage.height, firstPage.width * 1.5f)
+                    val bmp = Bitmap.createBitmap(widthPx, (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                    com.anik.notetaker.ink.ItemRenderer.renderPage(android.graphics.Canvas(bmp), firstPage, firstContent.items, null, scale)
+                    repo.thumbFile(notebookId).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
                 }
             }
         }
