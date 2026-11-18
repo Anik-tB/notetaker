@@ -246,9 +246,9 @@ private fun PageThumb(
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(maxOf(page.width / page.height, 1f / EditorSession.THUMB_MAX_RATIO))
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(Color(page.paperColor))
-                .border(if (current) 3.dp else 1.dp, if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                .border(if (current) 3.dp else 1.dp, if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                 .clickable(onClick = onClick)
         ) {
             bmp?.let { Image(it.asImageBitmap(), "Page ${index + 1}", Modifier.fillMaxSize()) }
@@ -319,15 +319,15 @@ fun TextFormatBar(
     onSize: (Float) -> Unit, onBold: (Boolean) -> Unit, onColor: (Int) -> Unit,
     onDelete: () -> Unit, onDone: () -> Unit, onFont: (Int) -> Unit = {},
 ) {
-    Surface(shape = RoundedCornerShape(18.dp), tonalElevation = 4.dp, shadowElevation = 4.dp) {
+    Surface(shape = CircleShape, tonalElevation = 4.dp, shadowElevation = 4.dp) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             // Hand-drawn (Excalidraw) font ⇄ clean font
-            Row(Modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(3.dp)) {
+            Row(Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(3.dp)) {
                 listOf(com.anik.notetaker.ink.Fonts.HAND to "Hand", com.anik.notetaker.ink.Fonts.SANS to "Clean").forEach { (f, label) ->
                     val on = state.font == f
                     Box(
-                        Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) MaterialTheme.colorScheme.surface else Color.Transparent)
-                            .clickable { onFont(f) }.padding(horizontal = 10.dp, vertical = 5.dp),
+                        Modifier.clip(CircleShape).background(if (on) MaterialTheme.colorScheme.surface else Color.Transparent)
+                            .clickable { onFont(f) }.padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Text(label, fontFamily = if (f == com.anik.notetaker.ink.Fonts.HAND) com.anik.notetaker.ui.HandFont else null,
                             fontSize = if (f == com.anik.notetaker.ink.Fonts.HAND) 17.sp else 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
@@ -343,7 +343,7 @@ fun TextFormatBar(
                 Text("A", fontSize = 21.sp, fontWeight = FontWeight.Medium)
             }
             Box(
-                Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
+                Modifier.size(36.dp).clip(CircleShape)
                     .background(if (state.bold) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                     .clickable { onBold(!state.bold) },
                 contentAlignment = Alignment.Center,

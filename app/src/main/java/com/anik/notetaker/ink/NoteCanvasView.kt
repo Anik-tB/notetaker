@@ -541,6 +541,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val shadowPaint = Paint().apply { color = 0x10000000 }
     private val shadowPaint2 = Paint().apply { color = 0x0A000000 }
     private val paperPaint2 = Paint()
+    private val pageRadius: Float = 16f
+    private val pageLocalRect = RectF()
+    private val pageLocalClipPath = Path()
+    private val pageScreenRect = RectF()
+    private val pageScreenClipPath = Path()
 
     /** Background around the pages (set from the app theme). */
     var deskColor: Int = 0xFFE9EAED.toInt()
@@ -710,11 +715,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 canvas.save()
                 canvas.concat(m1)
                 val sh = 1.5f / zoom * density
-                canvas.drawRect(-sh, 0f, page.width + sh, page.height + sh * 2.5f, shadowPaint)
-                canvas.drawRect(-sh * 0.5f, 0f, page.width + sh * 0.5f, page.height + sh * 1.2f, shadowPaint2)
+                val pr = pageRadius
+                canvas.drawRoundRect(-sh, 0f, page.width + sh, page.height + sh * 2.5f, pr + sh, pr + sh, shadowPaint)
+                canvas.drawRoundRect(-sh * 0.5f, 0f, page.width + sh * 0.5f, page.height + sh * 1.2f, pr + sh * 0.5f, pr + sh * 0.5f, shadowPaint2)
                 paperPaint2.color = page.paperColor
-                canvas.drawRect(0f, 0f, page.width, page.height, paperPaint2)
+                canvas.drawRoundRect(0f, 0f, page.width, page.height, pr, pr, paperPaint2)
+                pageLocalRect.set(0f, 0f, page.width, page.height)
+                pageLocalClipPath.reset()
+                pageLocalClipPath.addRoundRect(pageLocalRect, pr, pr, Path.Direction.CW)
+                canvas.save()
+                canvas.clipPath(pageLocalClipPath)
                 val hasBg = drawBackground(canvas, s, page, n)
+                canvas.restore()
                 canvas.restore()
 
                 val content = s.ensureLoaded(page.id)
@@ -729,6 +741,19 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 // Texture resolution for this page's tiles (capped), and whether we are zoomed past it.
                 val target = layerScale(page)
                 val useVec = !moving && zoom > target * 1.02f
+
+                val pagePrScreen = pr * zoom
+                pageScreenRect.set(
+                    slot.left * zoom - camX,
+                    slot.top * zoom - camY,
+                    (slot.left + page.width) * zoom - camX,
+                    (slot.top + page.height) * zoom - camY
+                )
+                pageScreenClipPath.reset()
+                pageScreenClipPath.addRoundRect(pageScreenRect, pagePrScreen, pagePrScreen, Path.Direction.CW)
+                canvas.save()
+                canvas.clipPath(pageScreenClipPath)
+
                 for (i in first..last) for (j in c0..c1) {
                     val t = n.tiles.getOrPut(i * COLS + j) { Tile() }
                     val canRecord = content != null || hasBg
@@ -788,6 +813,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     canvas.drawRenderNode(selNode)
                     canvas.restore()
                 }
+
+                canvas.restore()
             }
             positionTextEditor()
             if (deferred) postInvalidateOnAnimation()

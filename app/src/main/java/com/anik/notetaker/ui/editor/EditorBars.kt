@@ -374,7 +374,7 @@ fun EditorTopBar(
                         Column(
                             Modifier
                                 .widthIn(min = 60.dp, max = 200.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable(onClick = onRename)
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
@@ -469,7 +469,7 @@ fun EditorTopBar(
                         Column(
                             Modifier
                                 .widthIn(min = 40.dp, max = 180.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable(onClick = onRename)
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
@@ -718,12 +718,12 @@ private fun ToolOptions(
                             .size(38.dp)
                             .background(
                                 if (isSel) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f) else Color.Transparent,
-                                RoundedCornerShape(8.dp)
+                                RoundedCornerShape(12.dp)
                             )
                             .border(
                                 if (isSel) 2.dp else 1.dp,
                                 if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                RoundedCornerShape(8.dp)
+                                RoundedCornerShape(12.dp)
                             )
                     ) {
                         Icon(
@@ -874,7 +874,7 @@ fun SelectionBar(
                 IconButton(onClick = { colors = true }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Default.Palette, "Color", modifier = Modifier.size(18.dp))
                 }
-                DropdownMenu(colors, { colors = false }) {
+                DropdownMenu(colors, { colors = false }, shape = RoundedCornerShape(20.dp)) {
                     Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DEFAULT_PALETTE.forEach { c -> ColorDot(c, false, 26.dp) { colors = false; onColor(c) } }
                     }
@@ -938,7 +938,7 @@ fun ExcalToolButton(
     Box(
         Modifier
             .size(size)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(CircleShape)
             .background(if (active) activeBg else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -986,7 +986,7 @@ fun ExcalidrawPropertiesPanel(
 
     Surface(
         modifier = modifier.widthIn(max = if (collapsed) 44.dp else if (isPortrait) 220.dp else 236.dp),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         shadowElevation = 6.dp
@@ -1002,18 +1002,18 @@ fun ExcalidrawPropertiesPanel(
                 Box(
                     Modifier
                         .size(26.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(CircleShape)
                         .background(Color(activeStroke))
-                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                         .clickable { collapsed = false }
                 )
                 // 2. Current background / paper color swatch
                 Box(
                     Modifier
                         .size(26.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(CircleShape)
                         .background(Color(currentPaperColor))
-                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                        .border(1.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                         .clickable { collapsed = false }
                 )
                 // 3. Stroke width bar
@@ -1021,7 +1021,7 @@ fun ExcalidrawPropertiesPanel(
                 Box(
                     Modifier
                         .size(26.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(CircleShape)
                         .clickable { collapsed = false },
                     contentAlignment = Alignment.Center
                 ) {
@@ -1037,7 +1037,7 @@ fun ExcalidrawPropertiesPanel(
                 Box(
                     Modifier
                         .size(28.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(CircleShape)
                         .background(Color(0xFFECECFC))
                         .clickable { collapsed = false },
                     contentAlignment = Alignment.Center
@@ -1093,7 +1093,7 @@ fun ExcalidrawPropertiesPanel(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                             .padding(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -1103,7 +1103,7 @@ fun ExcalidrawPropertiesPanel(
                                 Modifier
                                     .weight(1f)
                                     .height(26.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
                                     .clickable { onTools(tools.copy(eraserMode = m)) },
                                 contentAlignment = Alignment.Center
@@ -1126,7 +1126,7 @@ fun ExcalidrawPropertiesPanel(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -1137,7 +1137,7 @@ fun ExcalidrawPropertiesPanel(
                                 Modifier
                                     .weight(1f)
                                     .height(28.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
                                     .clickable { onTools(tools.copy(eraserSize = sz)) },
                                 contentAlignment = Alignment.Center
@@ -1179,12 +1179,12 @@ fun ExcalidrawPropertiesPanel(
                             Box(
                                 Modifier
                                     .size(26.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(CircleShape)
                                     .background(Color(c))
                                     .border(
                                         width = if (isSel) 2.5.dp else 1.dp,
                                         color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
-                                        shape = RoundedCornerShape(6.dp)
+                                        shape = CircleShape
                                     )
                                     .clickable { onTools(tools.copy(highlighterColor = c)) }
                             )
@@ -1199,7 +1199,7 @@ fun ExcalidrawPropertiesPanel(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -1210,7 +1210,7 @@ fun ExcalidrawPropertiesPanel(
                                 Modifier
                                     .weight(1f)
                                     .height(28.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
                                     .clickable { onTools(tools.copy(highlighterSize = sz)) },
                                 contentAlignment = Alignment.Center
@@ -1238,7 +1238,7 @@ fun ExcalidrawPropertiesPanel(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                                 .padding(2.dp),
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
@@ -1254,7 +1254,7 @@ fun ExcalidrawPropertiesPanel(
                                     Modifier
                                         .weight(1f)
                                         .height(30.dp)
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
                                         .clickable { onTools(tools.copy(shapeKind = kind)) },
                                     contentAlignment = Alignment.Center
@@ -1284,12 +1284,12 @@ fun ExcalidrawPropertiesPanel(
                                 Box(
                                     Modifier
                                         .size(32.dp)
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .clip(CircleShape)
                                         .background(Color(c))
                                         .border(
                                             width = if (isSel) 2.5.dp else 1.dp,
                                             color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
-                                            shape = RoundedCornerShape(7.dp)
+                                            shape = CircleShape
                                         )
                                         .clickable { onTools(tools.copy(penColor = c)) },
                                     contentAlignment = Alignment.Center
@@ -1308,8 +1308,8 @@ fun ExcalidrawPropertiesPanel(
                             Box(
                                 Modifier
                                     .size(32.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(7.dp))
+                                    .clip(CircleShape)
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                                     .clickable(onClick = onCustomColor),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -1331,12 +1331,12 @@ fun ExcalidrawPropertiesPanel(
                                 Box(
                                     Modifier
                                         .size(32.dp)
-                                        .clip(RoundedCornerShape(7.dp))
+                                        .clip(CircleShape)
                                         .background(Color(c))
                                         .border(
                                             width = if (isSel) 2.5.dp else 1.dp,
                                             color = if (isSel) Color(0xFF6965DB) else MaterialTheme.colorScheme.outlineVariant,
-                                            shape = RoundedCornerShape(7.dp)
+                                            shape = CircleShape
                                         )
                                         .clickable { onPaperColor(c) },
                                     contentAlignment = Alignment.Center
@@ -1362,7 +1362,7 @@ fun ExcalidrawPropertiesPanel(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -1373,7 +1373,7 @@ fun ExcalidrawPropertiesPanel(
                                 Modifier
                                     .weight(1f)
                                     .height(28.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
                                     .clickable { onTools(tools.copy(penSize = sz)) },
                                 contentAlignment = Alignment.Center
@@ -1400,7 +1400,7 @@ fun ExcalidrawPropertiesPanel(
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(14.dp))
                             .padding(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
@@ -1415,7 +1415,7 @@ fun ExcalidrawPropertiesPanel(
                                 Modifier
                                     .weight(1f)
                                     .height(26.dp)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(if (active) MaterialTheme.colorScheme.surface else Color.Transparent)
                                     .clickable { onPenKind(k) },
                                 contentAlignment = Alignment.Center
@@ -1461,7 +1461,7 @@ fun BottomHistoryZoomDock(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
+        shape = CircleShape,
         color = MaterialTheme.colorScheme.surface,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         shadowElevation = 4.dp
@@ -1473,9 +1473,9 @@ fun BottomHistoryZoomDock(
         ) {
             Box(
                 Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(CircleShape)
                     .clickable(onClick = onZoomClick)
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Text(
                     "$zoomPercent%",
@@ -1493,7 +1493,7 @@ fun BottomHistoryZoomDock(
                 onClick = onToggleMinimap,
                 modifier = Modifier
                     .size(34.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(CircleShape)
                     .background(if (minimapOpen) minimapActiveBg else Color.Transparent)
             ) {
                 Icon(
@@ -1525,7 +1525,7 @@ fun CanvasMinimap(
 ) {
     Surface(
         modifier = modifier.width(184.dp),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         shadowElevation = 6.dp
@@ -1536,7 +1536,7 @@ fun CanvasMinimap(
             Box(
                 Modifier
                     .size(mapW, mapH)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                     .pointerInput(viewport) {
                         detectDragGestures(

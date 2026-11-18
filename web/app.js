@@ -1190,6 +1190,19 @@
     const tDraw = performance.now();
     try { drawFrame(now); } finally { if (window.__nt) (window.__drawMs || (window.__drawMs = [])).push(performance.now() - tDraw); }
   }
+  if (typeof CanvasRenderingContext2D !== "undefined" && !CanvasRenderingContext2D.prototype.roundRect) {
+    CanvasRenderingContext2D.prototype.roundRect = function(x, y, w, h, radii) {
+      const r = typeof radii === "number" ? radii : (Array.isArray(radii) ? radii[0] : 0);
+      const rad = Math.min(r, w / 2, h / 2);
+      this.moveTo(x + rad, y);
+      this.arcTo(x + w, y, x + w, y + h, rad);
+      this.arcTo(x + w, y + h, x, y + h, rad);
+      this.arcTo(x, y + h, x, y, rad);
+      this.arcTo(x, y, x + w, y, rad);
+      this.closePath();
+      return this;
+    };
+  }
   function drawFrame(now) {
     pending = false; frame++;
     if (anim) {
@@ -1210,7 +1223,25 @@
       if (s.top + p.h < vTop || s.top > vBot) continue;
       const pc = pageCache(p);
       const sx = s.left * zoom - camX, sy = s.top * zoom - camY;
-      ctx.fillStyle = "rgba(0,0,0,0.07)"; ctx.fillRect(sx - 1, sy, p.w * zoom + 2, p.h * zoom + 3);
+      const pw = p.w * zoom, ph = p.h * zoom;
+      const pr = Math.min(16 * zoom, 20);
+
+      // Smooth rounded drop shadows for the canvas page sheet
+      ctx.save();
+      ctx.fillStyle = "rgba(0,0,0,0.06)";
+      ctx.beginPath();
+      ctx.roundRect(sx - 1, sy + 1.5, pw + 2, ph + 3, pr + 1);
+      ctx.fill();
+      ctx.fillStyle = "rgba(0,0,0,0.04)";
+      ctx.beginPath();
+      ctx.roundRect(sx - 2, sy + 3, pw + 4, ph + 5, pr + 2);
+      ctx.fill();
+
+      // Rounded clipping boundary so paper, template grids, and tiles respect the rounded corners
+      ctx.beginPath();
+      ctx.roundRect(sx, sy, pw, ph, pr);
+      ctx.clip();
+
       const first = Math.max(0, Math.floor((vTop - s.top) / TILE)), last = Math.min(Math.floor((p.h - 1) / TILE), Math.floor((vBot - s.top) / TILE));
       const c0 = Math.max(0, Math.floor((vLeft - s.left) / TILE_W)), c1 = Math.min(Math.floor((p.w - 1) / TILE_W), Math.floor((vRight - s.left) / TILE_W));
       for (let i = first; i <= last; i++) for (let j = c0; j <= c1; j++) {
@@ -1229,6 +1260,7 @@
         const x0 = Math.round((sx + j * TILE_W * zoom) * dpr) / dpr, x1 = Math.round((sx + (j * TILE_W + bw) * zoom) * dpr) / dpr;
         ctx.drawImage(t.canvas, x0, y0, x1 - x0, y1 - y0);
       }
+      ctx.restore();
     }
     drawOverlay(now);
     if (frame % 30 === 0) evictTiles();
