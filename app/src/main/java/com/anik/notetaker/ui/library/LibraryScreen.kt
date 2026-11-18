@@ -139,6 +139,7 @@ import com.anik.notetaker.data.CoverColors
 import com.anik.notetaker.data.Exporter
 import com.anik.notetaker.data.Folder
 import com.anik.notetaker.data.Notebook
+import com.anik.notetaker.ink.PaperColors
 import com.anik.notetaker.ui.Auth
 import com.anik.notetaker.ui.ColorDot
 import com.anik.notetaker.ui.ConfirmDialog

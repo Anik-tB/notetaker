@@ -118,17 +118,7 @@ import com.anik.notetaker.ink.Tool
 import com.anik.notetaker.ink.ToolState
 import com.anik.notetaker.ui.ColorDot
 
-private data class ToolDef(val tool: Tool, val icon: ImageVector, val label: String)
 
-private val toolDefs: List<ToolDef>
-    get() = listOf(
-        ToolDef(Tool.PEN, Icons.Default.Edit, "Pen"),
-        ToolDef(Tool.HIGHLIGHTER, Icons.Default.Highlight, "Highlighter"),
-        ToolDef(Tool.ERASER, EraserIcon, "Eraser"),
-        ToolDef(Tool.LASSO, Icons.Default.HighlightAlt, "Select"),
-        ToolDef(Tool.SHAPE, Icons.Default.Category, "Shapes"),
-        ToolDef(Tool.TEXT, Icons.Default.TextFields, "Text"),
-    )
 
 @Composable
 private fun WhiteboardToolCluster(
