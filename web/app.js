@@ -732,10 +732,17 @@
     const d = it.data;
     it.path = null;
     if (d.t === "ink") {
-      const p = d.p; let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (let i = 0; i < p.length; i += 4) { x0 = Math.min(x0, p[i]); y0 = Math.min(y0, p[i + 1]); x1 = Math.max(x1, p[i]); y1 = Math.max(y1, p[i + 1]); }
-      const r = d.s / 2 + 1;
-      it.b = { x0: x0 - r, y0: y0 - r, x1: x1 + r, y1: y1 + r };
+      if (d.sh && d.a && d.b) {
+        const x0 = Math.min(d.a.x, d.b.x), y0 = Math.min(d.a.y, d.b.y);
+        const x1 = Math.max(d.a.x, d.b.x), y1 = Math.max(d.a.y, d.b.y);
+        const r = (d.s || 4) / 2 + 2;
+        it.b = { x0: x0 - r, y0: y0 - r, x1: x1 + r, y1: y1 + r };
+      } else {
+        const p = d.p; let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let i = 0; i < p.length; i += 4) { x0 = Math.min(x0, p[i]); y0 = Math.min(y0, p[i + 1]); x1 = Math.max(x1, p[i]); y1 = Math.max(y1, p[i + 1]); }
+        const r = d.s / 2 + 1;
+        it.b = { x0: x0 - r, y0: y0 - r, x1: x1 + r, y1: y1 + r };
+      }
     } else if (d.t === "text") {
       it.lines = wrapText(d);
       it.b = { x0: d.x, y0: d.y, x1: d.x + d.w, y1: d.y + Math.max(1, it.lines.length) * d.s * 1.35 };
@@ -875,6 +882,58 @@
   function drawItem(c, it, darkPaper) {
     const d = it.data;
     if (d.t === "ink") {
+      if (d.sh && d.a && d.b) {
+        c.save();
+        const a = d.a, b = d.b;
+        const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y), x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+        const w = x1 - x0, h = y1 - y0;
+        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+        const op = d.op !== undefined ? d.op : 1;
+
+        // 1. Draw Background Fill
+        if (d.fill && d.fill !== "transparent" && d.sh !== "line" && d.sh !== "arrow") {
+          c.fillStyle = d.fill;
+          c.globalAlpha = op;
+          c.beginPath();
+          if (d.sh === "rect") {
+            c.roundRect(x0, y0, w, h, Math.min(6, w / 4, h / 4));
+          } else if (d.sh === "diamond") {
+            c.moveTo(cx, y0); c.lineTo(x1, cy); c.lineTo(cx, y1); c.lineTo(x0, cy); c.closePath();
+          } else if (d.sh === "ellipse") {
+            c.ellipse(cx, cy, Math.max(0.1, w / 2), Math.max(0.1, h / 2), 0, 0, Math.PI * 2);
+          }
+          c.fill();
+        }
+
+        // 2. Draw Stroke Outline
+        c.globalAlpha = op;
+        c.strokeStyle = css(d.c, paintAlpha(d.k));
+        c.lineWidth = (d.k === K.FOUNTAIN || d.k === K.PENCIL) ? d.s * 0.9 : d.s;
+        c.lineCap = "round";
+        c.lineJoin = "round";
+        if (d.k === K.DASHED) c.setLineDash([d.s * 3, d.s * 2.5]);
+        c.beginPath();
+        if (d.sh === "rect") {
+          c.roundRect(x0, y0, w, h, Math.min(6, w / 4, h / 4));
+        } else if (d.sh === "diamond") {
+          c.moveTo(cx, y0); c.lineTo(x1, cy); c.lineTo(cx, y1); c.lineTo(x0, cy); c.closePath();
+        } else if (d.sh === "ellipse") {
+          c.ellipse(cx, cy, Math.max(0.1, w / 2), Math.max(0.1, h / 2), 0, 0, Math.PI * 2);
+        } else if (d.sh === "line") {
+          c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+        } else if (d.sh === "arrow") {
+          c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+          const ang = Math.atan2(b.y - a.y, b.x - a.x);
+          const len = Math.hypot(b.x - a.x, b.y - a.y);
+          const L = clamp(len * 0.25, 14, 50);
+          c.moveTo(b.x - L * Math.cos(ang - 0.45), b.y - L * Math.sin(ang - 0.45));
+          c.lineTo(b.x, b.y);
+          c.lineTo(b.x - L * Math.cos(ang + 0.45), b.y - L * Math.sin(ang + 0.45));
+        }
+        c.stroke();
+        c.restore();
+        return;
+      }
       if (!it.path) {
         const res = inkPath(d);
         it.path = res.path || res;
@@ -882,6 +941,7 @@
       }
       if (it.isStroke) {
         c.save();
+        if (d.op !== undefined) c.globalAlpha = d.op;
         c.strokeStyle = css(d.c, paintAlpha(d.k));
         c.lineWidth = (d.k === K.FOUNTAIN || d.k === K.PENCIL) ? d.s * 0.9 : d.s;
         c.lineCap = "round";
@@ -891,6 +951,7 @@
         c.restore();
       } else {
         c.save();
+        if (d.op !== undefined) c.globalAlpha = d.op;
         c.fillStyle = css(d.c, paintAlpha(d.k));
         c.fill(it.path);
         c.restore();
@@ -963,7 +1024,12 @@
     if (d.t === "ink") {
       const p = d.p.slice();
       for (let i = 0; i < p.length; i += 4) { p[i] = X(p[i]); p[i + 1] = Y(p[i + 1]); }
-      return Object.assign({}, d, { p, s: clamp(r1(d.s * s), 0.5, 400) });
+      const res = Object.assign({}, d, { p, s: clamp(r1(d.s * s), 0.5, 400) });
+      if (d.a && d.b) {
+        res.a = { x: X(d.a.x), y: Y(d.a.y) };
+        res.b = { x: X(d.b.x), y: Y(d.b.y) };
+      }
+      return res;
     }
     if (d.t === "text") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), w: r1(d.w * s), s: clamp(r1(d.s * s), 6, 400) });
     if (d.t === "img") return Object.assign({}, d, { x0: X(d.x0), y0: Y(d.y0), x1: X(d.x1), y1: Y(d.y1) });
@@ -1347,6 +1413,63 @@
     }
   }
 
+  function drawShapeDraft(c, d) {
+    if (!d || !d.a || !d.b) return;
+    withPage(d.key, () => {
+      const a = d.a, b = d.b;
+      const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y), x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+      const w = x1 - x0, h = y1 - y0;
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      const op = d.op !== undefined ? d.op : 1;
+
+      // 1. Draw Background Fill preview
+      if (d.fill && d.fill !== "transparent" && d.kind !== "line" && d.kind !== "arrow") {
+        c.save();
+        c.fillStyle = d.fill;
+        c.globalAlpha = op;
+        c.beginPath();
+        if (d.kind === "rect") {
+          c.roundRect(x0, y0, w, h, Math.min(6, w / 4, h / 4));
+        } else if (d.kind === "diamond") {
+          c.moveTo(cx, y0); c.lineTo(x1, cy); c.lineTo(cx, y1); c.lineTo(x0, cy); c.closePath();
+        } else if (d.kind === "ellipse") {
+          c.ellipse(cx, cy, Math.max(0.1, w / 2), Math.max(0.1, h / 2), 0, 0, Math.PI * 2);
+        }
+        c.fill();
+        c.restore();
+      }
+
+      // 2. Draw Vector Stroke preview
+      c.save();
+      c.globalAlpha = op;
+      c.strokeStyle = css(d.c, paintAlpha(d.k));
+      c.lineWidth = d.s;
+      c.lineCap = "round";
+      c.lineJoin = "round";
+      if (d.k === K.DASHED) c.setLineDash([d.s * 3, d.s * 2.5]);
+      c.beginPath();
+      if (d.kind === "rect") {
+        c.roundRect(x0, y0, w, h, Math.min(6, w / 4, h / 4));
+      } else if (d.kind === "diamond") {
+        c.moveTo(cx, y0); c.lineTo(x1, cy); c.lineTo(cx, y1); c.lineTo(x0, cy); c.closePath();
+      } else if (d.kind === "ellipse") {
+        c.ellipse(cx, cy, Math.max(0.1, w / 2), Math.max(0.1, h / 2), 0, 0, Math.PI * 2);
+      } else if (d.kind === "line") {
+        c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+      } else if (d.kind === "arrow") {
+        c.moveTo(a.x, a.y); c.lineTo(b.x, b.y);
+        const ang = Math.atan2(b.y - a.y, b.x - a.x);
+        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        const L = clamp(len * 0.25, 14, 50);
+        c.moveTo(b.x - L * Math.cos(ang - 0.45), b.y - L * Math.sin(ang - 0.45));
+        c.lineTo(b.x, b.y);
+        c.lineTo(b.x - L * Math.cos(ang + 0.45), b.y - L * Math.sin(ang + 0.45));
+      }
+      c.stroke();
+      c.restore();
+    });
+  }
+
   function drawOverlay(now) {
     // my stroke / shape in progress
     if (local) {
@@ -1354,7 +1477,7 @@
         drawLiveStroke(ctx, local);
       });
     }
-    if (shapeDraft) for (const st of shapeDraft.strokes) drawPolyline(shapeDraft.key, shapeDraft.k, shapeDraft.c, shapeDraft.s, st);
+    if (shapeDraft) drawShapeDraft(ctx, shapeDraft);
     if (connDraft) withPage(connDraft.key, () => {
       if (connDraft.target) { const b = connDraft.target.b; ctx.strokeStyle = "#2f6bff"; ctx.lineWidth = 2 / zoom; ctx.setLineDash([5 / zoom, 4 / zoom]); ctx.strokeRect(b.x0 - 8, b.y0 - 8, b.x1 - b.x0 + 16, b.y1 - b.y0 + 16); ctx.setLineDash([]); }
       drawConnector(ctx, draftConnEnds(connDraft), hexToArgb(penColor), Math.max(2, Math.min(penSize, 8)), 1);
@@ -1902,7 +2025,7 @@
     if (sel && sel.dragging && sel.m) return { k: "mv", pg: sel.key, key: sel.dragKey, m: rm(sel.m) };
     if (connDraft) { const e = draftConnEnds(connDraft); return { k: "cn", pg: connDraft.key, ax: r1(e.ax), ay: r1(e.ay), bx: r1(e.bx), by: r1(e.by), c: hexToArgb(penColor), s: Math.max(2, Math.min(penSize, 8)) }; }
     if (frameDraft) { const a = frameDraft.a, b = frameDraft.b; return { k: "fr", pg: frameDraft.key, x: r1(Math.min(a.x, b.x)), y: r1(Math.min(a.y, b.y)), w: r1(Math.abs(b.x - a.x)), h: r1(Math.abs(b.y - a.y)) }; }
-    if (shapeDraft && shapeDraft.strokes.length) return { k: "sh", pg: shapeDraft.key, kd: shapeDraft.k, c: shapeDraft.c, sz: shapeDraft.s, st: shapeDraft.strokes.map(a => a.map(r1)) };
+    if (shapeDraft && shapeDraft.polys && shapeDraft.polys.length) return { k: "sh", pg: shapeDraft.key, kd: shapeDraft.kind, c: shapeDraft.c, sz: shapeDraft.s, fill: shapeDraft.fill, st: (shapeDraft.strokes || []).map(a => a.map(r1)) };
     if (editing) return { k: "tx", pg: editing.key, x: r1(editing.x), y: r1(editing.y), w: r1(editing.w), s: editing.size, c: editing.color, b: editing.bold, f: editing.font, v: ta.value.slice(0, 2000), id: editing.existing ? editing.existing.id : null,
       ...(editing.sticky ? { st: 1, h: r1(editing.h), ss: editing.existing.data.s } : {}) };
     return null;
@@ -1946,7 +2069,12 @@
     canvas.style.cursor = {
       pen: penCursor(penColor),
       highlighter: penCursor(hlColor),
-      shape: penCursor(),
+      shape: "crosshair",
+      rect: "crosshair",
+      diamond: "crosshair",
+      ellipse: "crosshair",
+      arrow: "crosshair",
+      line: "crosshair",
       connector: penCursor(),
       frame: penCursor(),
       hand: "grab",
@@ -1980,13 +2108,14 @@
     });
 
     const isEraser = tool === "eraser";
+    const hasFillable = ["shape", "sticky"].includes(tool) || (sel && sel.items.some(it => it.data.t === "sticky" || (it.data.t === "ink" && (it.data.sh || it.data.fill))));
     const showProps = ["pen", "shape", "text", "sticky", "lasso", "eraser"].includes(tool) || !!sel;
     const propsCard = $("props");
     if (propsCard) {
       propsCard.classList.toggle("hidden", !showProps);
       const sEraser = $("sec-eraser"); if (sEraser) sEraser.classList.toggle("hidden", !isEraser);
       const sStroke = $("sec-stroke"); if (sStroke) sStroke.classList.toggle("hidden", isEraser || (tool === "lasso" && !sel));
-      const sFill = $("sec-fill"); if (sFill) sFill.classList.toggle("hidden", isEraser || (!["shape", "sticky"].includes(tool) && (!sel || !sel.items.some(it => it.data.t === "sticky"))));
+      const sFill = $("sec-fill"); if (sFill) sFill.classList.toggle("hidden", isEraser || !hasFillable);
       const sWidth = $("sec-width"); if (sWidth) sWidth.classList.toggle("hidden", isEraser);
       const sPressure = $("sec-pressure"); if (sPressure) sPressure.classList.toggle("hidden", isEraser || tool !== "pen");
       const sFont = $("sec-font"); if (sFont) sFont.classList.toggle("hidden", isEraser || (tool !== "text" && (!sel || !sel.items.some(it => it.data.t === "text" || it.data.t === "sticky"))));
@@ -2039,21 +2168,40 @@
     const fBox = $("fill-swatches");
     if (fBox) {
       fBox.innerHTML = "";
+      const selFill = sel && sel.items.find(it => it.data.fill && it.data.fill !== "transparent")?.data.fill;
+      const curFill = selFill || fillColor;
       for (const c of EXCAL_FILLS) {
         const b = document.createElement("button");
         const isTrans = c === "transparent";
-        const isActive = c === fillColor;
+        const isActive = c.toLowerCase() === curFill.toLowerCase();
         b.className = "excal-swatch" + (isTrans ? " transparent" : "") + (isActive ? " active" : "");
         if (!isTrans) b.style.background = c;
         b.title = isTrans ? "Transparent" : c;
         b.onclick = () => {
           fillColor = c;
           store.set("nt.fillColor", c);
+          if (sel) refillSelection(c);
           buildPalette();
           render();
         };
         fBox.appendChild(b);
       }
+      const customFillLabel = document.createElement("label");
+      customFillLabel.className = "excal-swatch custom-picker";
+      customFillLabel.title = "Custom background";
+      const inp = document.createElement("input");
+      inp.type = "color";
+      inp.value = (curFill && curFill !== "transparent") ? curFill : "#ffffff";
+      inp.onchange = () => {
+        const c = inp.value;
+        fillColor = c;
+        store.set("nt.fillColor", c);
+        if (sel) refillSelection(c);
+        buildPalette();
+        render();
+      };
+      customFillLabel.appendChild(inp);
+      fBox.appendChild(customFillLabel);
     }
 
     document.querySelectorAll("#stroke-widths button").forEach(b => {
@@ -2154,45 +2302,105 @@
   }
   function shapePolys(kind, a, b, square) {
     let x1 = b.x, y1 = b.y;
-    if (square && kind !== "line" && kind !== "arrow") { const d = Math.max(Math.abs(x1 - a.x), Math.abs(y1 - a.y)); x1 = a.x + Math.sign(x1 - a.x || 1) * d; y1 = a.y + Math.sign(y1 - a.y || 1) * d; }
+    if (square && kind !== "line" && kind !== "arrow") {
+      const d = Math.max(Math.abs(x1 - a.x), Math.abs(y1 - a.y));
+      x1 = a.x + Math.sign(x1 - a.x || 1) * d;
+      y1 = a.y + Math.sign(y1 - a.y || 1) * d;
+    }
     if (square && (kind === "line" || kind === "arrow")) { // snap to 45°
-      const ang = Math.round(Math.atan2(y1 - a.y, x1 - a.x) / (Math.PI / 4)) * Math.PI / 4, len = Math.hypot(x1 - a.x, y1 - a.y);
-      x1 = a.x + Math.cos(ang) * len; y1 = a.y + Math.sin(ang) * len;
+      const ang = Math.round(Math.atan2(y1 - a.y, x1 - a.x) / (Math.PI / 4)) * Math.PI / 4;
+      const len = Math.hypot(x1 - a.x, y1 - a.y);
+      x1 = a.x + Math.cos(ang) * len;
+      y1 = a.y + Math.sin(ang) * len;
     }
     const x0 = a.x, y0 = a.y;
     switch (kind) {
       case "line": return [[[x0, y0], [x1, y1]]];
       case "arrow": {
-        const ang = Math.atan2(y1 - y0, x1 - x0), L = clamp(Math.hypot(x1 - x0, y1 - y0) * 0.25, 14, 60);
-        return [[[x0, y0], [x1, y1]], [[x1 - L * Math.cos(ang - 0.45), y1 - L * Math.sin(ang - 0.45)], [x1, y1], [x1 - L * Math.cos(ang + 0.45), y1 - L * Math.sin(ang + 0.45)]]];
+        const ang = Math.atan2(y1 - y0, x1 - x0);
+        const len = Math.hypot(x1 - x0, y1 - y0);
+        const L = clamp(len * 0.25, 14, 50);
+        const h1 = [x1 - L * Math.cos(ang - 0.45), y1 - L * Math.sin(ang - 0.45)];
+        const h2 = [x1 - L * Math.cos(ang + 0.45), y1 - L * Math.sin(ang + 0.45)];
+        return [[[x0, y0], [x1, y1]], [h1, [x1, y1], h2]];
       }
-      case "rect": return [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]];
+      case "rect": {
+        const minX = Math.min(x0, x1), maxX = Math.max(x0, x1);
+        const minY = Math.min(y0, y1), maxY = Math.max(y0, y1);
+        return [[[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY], [minX, minY]]];
+      }
       case "diamond": {
-        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-        return [[[cx, y0], [x1, cy], [cx, y1], [x0, cy], [cx, y0]]];
+        const minX = Math.min(x0, x1), maxX = Math.max(x0, x1);
+        const minY = Math.min(y0, y1), maxY = Math.max(y0, y1);
+        const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+        return [[[cx, minY], [maxX, cy], [cx, maxY], [minX, cy], [cx, minY]]];
       }
       case "triangle": return [[[(x0 + x1) / 2, y0], [x1, y1], [x0, y1], [(x0 + x1) / 2, y0]]];
       case "ellipse": {
-        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = Math.abs(x1 - x0) / 2, ry = Math.abs(y1 - y0) / 2, pts = [];
-        for (let i = 0; i <= 72; i++) { const t = i / 72 * Math.PI * 2; pts.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]); }
+        const minX = Math.min(x0, x1), maxX = Math.max(x0, x1);
+        const minY = Math.min(y0, y1), maxY = Math.max(y0, y1);
+        const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+        const rx = (maxX - minX) / 2, ry = (maxY - minY) / 2;
+        const pts = [];
+        for (let i = 0; i <= 64; i++) {
+          const t = i / 64 * Math.PI * 2;
+          pts.push([cx + rx * Math.cos(t), cy + ry * Math.sin(t)]);
+        }
         return [pts];
       }
     }
     return [];
   }
   function updateShape(e) {
-    const s = shapeDraft.slot, b = toPage(s, e.offsetX, e.offsetY);
-    shapeDraft.polys = shapePolys(shapeKind, shapeDraft.a, b, e.shiftKey);
+    if (!shapeDraft) return;
+    const s = shapeDraft.slot;
+    const b = toPage(s, e.offsetX, e.offsetY);
+    shapeDraft.b = b;
+    if (s.page && s.page.inf && b.y > s.page.h - GROW_MARGIN) {
+      growPage(s.page, b.y);
+    }
+    shapeDraft.polys = shapePolys(shapeDraft.kind, shapeDraft.a, b, e.shiftKey);
     shapeDraft.strokes = shapeDraft.polys.map(poly => poly.flat());
-    cur = { pg: shapeDraft.key, x: r1(b.x), y: r1(b.y) }; curDirty = true;
+    cur = { pg: shapeDraft.key, x: r1(b.x), y: r1(b.y) };
+    curDirty = true;
     render();
   }
   function endShape() {
-    const d = shapeDraft; shapeDraft = null;
-    if (!d || !d.polys) { render(); return; }
-    const big = d.polys.flat().reduce((m, p) => Math.max(m, Math.hypot(p[0] - d.a.x, p[1] - d.a.y)), 0);
-    if (big < 4) { render(); return; }
-    commit(d.key, [], d.polys.map(poly => makeItem(newId(), d.key, { t: "ink", k: d.k, c: d.c, s: d.s, p: densify(poly) })));
+    const d = shapeDraft;
+    shapeDraft = null;
+    if (!d || !d.polys || !d.polys.length || !d.b) { render(); return; }
+    const dist = Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y);
+    if (dist < 4) { render(); return; }
+
+    const a = d.a, b = d.b;
+    let inkPoints;
+    if (d.kind === "arrow") {
+      const ang = Math.atan2(b.y - a.y, b.x - a.x);
+      const len = Math.hypot(b.x - a.x, b.y - a.y);
+      const L = clamp(len * 0.25, 14, 50);
+      const h1 = [b.x - L * Math.cos(ang - 0.45), b.y - L * Math.sin(ang - 0.45)];
+      const h2 = [b.x - L * Math.cos(ang + 0.45), b.y - L * Math.sin(ang + 0.45)];
+      inkPoints = densify([[a.x, a.y], [b.x, b.y], h1, [b.x, b.y], h2]);
+    } else {
+      inkPoints = densify(d.polys[0]);
+    }
+
+    const itemData = {
+      t: "ink",
+      sh: d.kind,
+      k: d.k,
+      c: d.c,
+      s: d.s,
+      fill: d.fill || "transparent",
+      op: d.op !== undefined ? d.op : 1,
+      p: inkPoints,
+      a: { x: r1(a.x), y: r1(a.y) },
+      b: { x: r1(b.x), y: r1(b.y) }
+    };
+
+    const it = makeItem(newId(), d.key, itemData);
+    commit(d.key, [], [it]);
+    render();
   }
 
   // ---------------------------------------------------------------- eraser
@@ -2309,9 +2517,19 @@
       if (pt.x < b.x0 - m || pt.x > b.x1 + m || pt.y < b.y0 - m || pt.y > b.y1 + m) continue;
       if (it.data.t === "frame") { if (pt.y < it.data.y || !frame) frame = it; if (pt.y >= it.data.y) continue; return it; }
       if (it.data.t === "ink") {
-        const p = it.data.p, rr = it.data.s / 2 + 10 / zoom; let near = false;
-        for (let i = 0; i < p.length && !near; i += 4) near = Math.hypot(p[i] - pt.x, p[i + 1] - pt.y) <= rr;
-        if (!near) continue;
+        if (it.data.sh && it.data.fill && it.data.fill !== "transparent" && it.b) {
+          if (pt.x >= it.b.x0 && pt.x <= it.b.x1 && pt.y >= it.b.y0 && pt.y <= it.b.y1) {
+            // inside filled shape bounds
+          } else {
+            const p = it.data.p, rr = it.data.s / 2 + 10 / zoom; let near = false;
+            for (let i = 0; i < p.length && !near; i += 4) near = Math.hypot(p[i] - pt.x, p[i + 1] - pt.y) <= rr;
+            if (!near) continue;
+          }
+        } else {
+          const p = it.data.p, rr = it.data.s / 2 + 10 / zoom; let near = false;
+          for (let i = 0; i < p.length && !near; i += 4) near = Math.hypot(p[i] - pt.x, p[i + 1] - pt.y) <= rr;
+          if (!near) continue;
+        }
       }
       if (it.data.t === "conn") {
         const e = it.ends, dx = e.bx - e.ax, dy = e.by - e.ay, L2 = dx * dx + dy * dy || 1, t = clamp(((pt.x - e.ax) * dx + (pt.y - e.ay) * dy) / L2, 0, 1);
@@ -2554,6 +2772,18 @@
     commit(sel.key, old, changed);
   }
 
+  function refillSelection(fill) {
+    if (!sel) return;
+    const ok = it => it.data.t === "sticky" || (it.data.t === "ink" && (it.data.sh || it.data.fill));
+    const changed = sel.items.filter(ok).map(it => {
+      if (it.data.t === "sticky") return makeItem(it.id, it.page, Object.assign({}, it.data, { c: hexToArgb(fill) }));
+      return makeItem(it.id, it.page, Object.assign({}, it.data, { fill }));
+    });
+    if (!changed.length) return;
+    const old = sel.items.filter(ok);
+    commit(sel.key, old, changed);
+  }
+
   // ---------------------------------------------------------------- text boxes
 
   let editing = null;
@@ -2741,9 +2971,26 @@
     }
     if (tool === "eraser") { eraseAt(e.offsetX, e.offsetY); return; }
     if (tool === "pen" || tool === "highlighter") { startStroke(e); return; }
-    if (tool === "shape" && s) {
-      shapeDraft = { key: s.page.key, slot: s, a: toPage(s, e.offsetX, e.offsetY), k: penKind === K.DASHED ? K.DASHED : penKind, c: hexToArgb(penColor), s: penSize, strokes: [] };
-      return;
+    if (tool === "shape") {
+      const targetSlot = s || currentSlot() || slots[0];
+      if (targetSlot) {
+        const pt = toPage(targetSlot, e.offsetX, e.offsetY);
+        shapeDraft = {
+          key: targetSlot.page.key,
+          slot: targetSlot,
+          kind: shapeKind,
+          a: pt,
+          b: pt,
+          k: penKind === K.DASHED ? K.DASHED : penKind,
+          c: hexToArgb(penColor),
+          s: penSize,
+          fill: fillColor,
+          op: strokeOpacity / 100,
+          strokes: [],
+          polys: []
+        };
+        return;
+      }
     }
     if (tool === "lasso") {
       const r = selScreenRect();
@@ -3987,6 +4234,11 @@
   document.querySelectorAll("#stroke-widths button").forEach(b => b.addEventListener("click", () => {
     const sz = { thin: 2, medium: 4, thick: 8 }[b.dataset.w] || 4;
     penSize = sz; store.set("nt.penSize", sz);
+    if (sel) {
+      const ok = it => it.data.t === "ink" || it.data.t === "conn";
+      const changed = sel.items.filter(ok).map(it => makeItem(it.id, it.page, Object.assign({}, it.data, { s: sz })));
+      if (changed.length) commit(sel.key, sel.items.filter(ok), changed);
+    }
     buildPalette(); render();
   }));
 
@@ -4002,6 +4254,12 @@
     store.set("nt.opacity", strokeOpacity);
     const opV = $("opacity-val");
     if (opV) opV.textContent = strokeOpacity + "%";
+    if (sel) {
+      const opFrac = strokeOpacity / 100;
+      const ok = it => it.data.t === "ink" || it.data.t === "sticky" || it.data.t === "frame";
+      const changed = sel.items.filter(ok).map(it => makeItem(it.id, it.page, Object.assign({}, it.data, { op: opFrac })));
+      if (changed.length) commit(sel.key, sel.items.filter(ok), changed);
+    }
     render();
   });
 
