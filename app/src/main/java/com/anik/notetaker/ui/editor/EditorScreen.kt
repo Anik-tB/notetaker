@@ -548,8 +548,14 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 Box(Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }) {
                     SelectionBar(
                         inkCount = sel.inkCount,
-                        onDelete = { view.deleteSelection() },
-                        onCut = { view.cutSelection() },
+                        onDelete = {
+                            view.deleteSelection()
+                            selection = null
+                        },
+                        onCut = {
+                            view.cutSelection()
+                            selection = null
+                        },
                         onCopy = { view.copySelection(); toast("Copied — press and hold on the page to paste") },
                         onDuplicate = { view.duplicateSelection() },
                         onColor = { view.recolorSelection(it) },
@@ -563,7 +569,10 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                                 else convertText = text
                             }
                         },
-                        onClose = { view.clearSelection() },
+                        onClose = {
+                            view.clearSelection()
+                            selection = null
+                        },
                     )
                 }
             }

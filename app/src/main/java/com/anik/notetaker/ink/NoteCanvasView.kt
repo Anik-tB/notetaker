@@ -530,6 +530,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             }
         }
         surface.invalidate()
+        overlayView.invalidate()
     }
 
     // ------------------------------------------------------------------ drawing
@@ -684,6 +685,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 camY = scroller.currY.toFloat()
                 clamp()
                 postInvalidateOnAnimation()
+                overlayView.postInvalidateOnAnimation()
                 if (scroller.isFinished) post { gestureSettled() } else reportPage()
             }
             frame++
@@ -1376,6 +1378,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 if (selDragging) {
                     selMatrix.setTranslate((e.getX(idx) - downX) / zoom, (e.getY(idx) - downY) / zoom)
                     surface.invalidate()
+                    overlayView.invalidate()
                 }
             }
             Mode.SEL_SCALE -> selScaleMove(e.getX(idx), e.getY(idx))
@@ -1902,22 +1905,30 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun select(pageId: Long, items: List<PageItem>) {
+        if (items.isEmpty()) {
+            clearSelection()
+            return
+        }
         selection?.let { old -> if (old.pageId != pageId) clearSelection() }
         selection = Selection(pageId, items)
         selMatrix.reset()
         selValid = false
         invalidateBands(pageId, selection!!.bounds())
         surface.invalidate()
+        overlayView.invalidate()
         notifySelection()
     }
 
     fun clearSelection() {
         val sel = selection ?: return
+        val pageId = sel.pageId
+        val bounds = sel.bounds()
         selection = null
         selMatrix.reset()
         selNode.discardDisplayList()
-        invalidateBands(sel.pageId, sel.bounds())
+        invalidateBands(pageId, bounds)
         surface.invalidate()
+        overlayView.invalidate()
         listener?.onSelection(null)
     }
 
@@ -1927,6 +1938,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun selectionScreenRect(): RectF? {
         val sel = selection ?: return null
+        if (sel.items.isEmpty()) return null
         val slot = slotById(sel.pageId) ?: return null
         val r = sel.bounds()
         selMatrix.mapRect(r)
@@ -1936,6 +1948,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun notifySelection() {
+        overlayView.invalidate()
         val sel = selection ?: return
         val r = selectionScreenRect() ?: return
         listener?.onSelection(SelectionInfo(r, sel.items.size, sel.items.count { it is InkItem }))
@@ -1959,6 +1972,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val s = (d / scaleStartDist).coerceIn(0.1f, 12f)
         selMatrix.setScale(s, s, scaleAnchorX, scaleAnchorY)
         surface.invalidate()
+        overlayView.invalidate()
     }
 
     private fun commitSelectionTransform() {
@@ -1979,9 +1993,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     fun deleteSelection() {
         val sel = selection ?: return
+        val pageId = sel.pageId
+        val bounds = sel.bounds()
+        val items = sel.items
         selection = null
-        session?.apply(EditAction(sel.pageId, sel.items, emptyList()))
+        selMatrix.reset()
         selNode.discardDisplayList()
+        invalidateBands(pageId, bounds)
+        session?.apply(EditAction(pageId, items, emptyList()))
+        surface.invalidate()
+        overlayView.invalidate()
         listener?.onSelection(null)
     }
 
@@ -2265,6 +2286,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         listener?.onTextEditing(null)
         requestFocus()
         surface.invalidate()
+        overlayView.invalidate()
     }
 
     /** Adds a text box near the top-left of what's visible on the current page, selected. */
