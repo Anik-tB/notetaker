@@ -723,14 +723,44 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             Box(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = 14.dp)) {
                 Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
                     if (showMinimap) {
-                        val curPageId = session.pages.getOrNull(pageIndex)?.id
+                        val curPage = session.pages.getOrNull(pageIndex)
+                        val curPageId = curPage?.id
                         val curItems = curPageId?.let { session.content(it)?.items }.orEmpty()
+                        val bgBmp = curPage?.let { p ->
+                            val pdf = session.pdfFile(p)
+                            if (pdf != null) com.anik.notetaker.data.PdfSource.anyCached(pdf, p.pdfPage) else null
+                        }
                         CanvasMinimap(
                             viewport = viewportInfo ?: view.getViewportInfo(),
                             items = curItems,
-                            pageLabel = if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else "",
+                            pageIndex = pageIndex,
+                            pageCount = pageCount,
+                            zoomPercent = zoom,
+                            bgBitmap = bgBmp,
                             onNavigate = { px, py ->
-                                curPageId?.let { view.scrollToPagePoint(it, px, py) }
+                                curPageId?.let { view.panToPagePoint(it, px, py) }
+                            },
+                            onNavigateEnd = {
+                                view.reportPage()
+                            },
+                            onFit = {
+                                view.setZoomPercent(100)
+                            },
+                            onCenter = {
+                                curPage?.let { view.centerOn(it.id, it.height / 2f, it.width / 2f) }
+                            },
+                            onClose = {
+                                showMinimap = false
+                            },
+                            onPrevPage = {
+                                if (pageIndex > 0) view.scrollToPage(pageIndex - 1, smooth = true)
+                            },
+                            onNextPage = {
+                                if (pageIndex < pageCount - 1) view.scrollToPage(pageIndex + 1, smooth = true)
+                            },
+                            onToggleZoom = {
+                                val target = if (zoom > 105) 100 else 150
+                                view.setZoomPercent(target)
                             }
                         )
                     }

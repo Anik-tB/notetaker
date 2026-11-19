@@ -453,6 +453,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         return ViewportInfo(page.id, page.width, page.height, vl, vt, vr, vb)
     }
 
+    /** Smoothly pans to a point on the page during minimap drag without firing full page recomposition. */
+    fun panToPagePoint(pageId: Long, pageX: Float, pageY: Float) {
+        val slot = slotById(pageId) ?: return
+        camX = (slot.left + pageX) * zoom - width / 2f
+        camY = (slot.top + pageY) * zoom - (height + topInset) / 2f
+        clamp()
+        surface.invalidate()
+        getViewportInfo()?.let { listener?.onViewport(it) }
+    }
+
     fun scrollToPagePoint(pageId: Long, pageX: Float, pageY: Float) {
         val slot = slotById(pageId) ?: return
         camX = (slot.left + pageX) * zoom - width / 2f
@@ -463,7 +473,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     /** Zoom % is only reported when a gesture ends, so the toolbar doesn't recompose every frame. */
-    private fun reportPage(includeZoom: Boolean = false) {
+    fun reportPage(includeZoom: Boolean = false) {
         val idx = currentPageIndex
         if (idx != lastReportedPage) {
             lastReportedPage = idx
