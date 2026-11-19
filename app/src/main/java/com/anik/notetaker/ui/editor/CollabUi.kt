@@ -76,7 +76,7 @@ fun CollabPresence(collab: CollabSession?, onOpen: () -> Unit) {
         ) {
             if (collab != null && status != null) {
                 val (dotColor, label) = when (status) {
-                    CollabSession.Status.LIVE -> Color(0xFF10B981) to "Live"
+                    CollabSession.Status.LIVE -> Color(0xFF10B981) to "Live Collab"
                     CollabSession.Status.CONNECTING -> Color(0xFFF59E0B) to "Connecting"
                     CollabSession.Status.OFFLINE -> Color(0xFF9CA3AF) to "Offline"
                     CollabSession.Status.MISSING -> Color(0xFFEF4444) to "Not found"
@@ -136,15 +136,15 @@ fun CollabPresence(collab: CollabSession?, onOpen: () -> Unit) {
                     )
                 }
             } else {
-                // Inactive / Start Live pill
+                // Inactive / Start Collaboration pill
                 Icon(
-                    Icons.Default.Groups,
+                    LiveCollabIcon,
                     contentDescription = "Live collaboration",
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    "Live",
+                    "Collaborate",
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp

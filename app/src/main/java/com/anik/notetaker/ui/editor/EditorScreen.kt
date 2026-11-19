@@ -91,6 +91,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anik.notetaker.KeyBus
 import com.anik.notetaker.NoteApp
 import com.anik.notetaker.PenPreset
+import com.anik.notetaker.ui.isAppDark
 import com.anik.notetaker.ink.PenButtonAction
 import com.anik.notetaker.ai.StudyAssistant
 import com.anik.notetaker.collab.CollabSession
@@ -193,6 +194,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var stickyEdit by remember { mutableStateOf<Pair<Long, com.anik.notetaker.ink.StickyItem>?>(null) }
     var showMinimap by remember { mutableStateOf(false) }
     var viewportInfo by remember { mutableStateOf<NoteCanvasView.ViewportInfo?>(null) }
+    var isDualPage by remember { mutableStateOf(view.dualPageMode) }
 
     fun startCollab(store: CollabStore) {
         collab?.close()
@@ -349,9 +351,15 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             session.setPages(list)
         }
     }
+    val isDark = isAppDark
     val pagePaper = pages?.getOrNull(pageIndex)?.paperColor ?: PaperColors.WHITE
     val isPageDark = PaperColors.isDark(pagePaper)
-    val desk = if (isPageDark) 0xFF181A1F.toInt() else 0xFFE2E8F0.toInt()
+    val desk = when {
+        isDark && isPageDark -> 0xFF121417.toInt()
+        isDark && !isPageDark -> 0xFF1E2024.toInt()
+        !isDark && isPageDark -> 0xFFD8DCE3.toInt()
+        else -> 0xFFF1F3F6.toInt()
+    }
     LaunchedEffect(desk) { view.deskColor = desk }
     LaunchedEffect(readOnly) { view.readOnly = readOnly }
 
@@ -497,6 +505,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 tools = tools, presets = presets, customColors = customColors,
                 canUndo = canUndo, canRedo = canRedo, canPaste = view.canPaste,
                 propsOpen = showProps,
+                dualPageMode = isDualPage,
                 readOnly = readOnly,
                 stylusOnly = stylusOnly,
                 curPageBookmarked = curPage?.bookmarked == true,
@@ -579,8 +588,13 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     toast("Sticker added")
                 },
                 onSplitScreen = {
-                    view.dualPageMode = !view.dualPageMode
-                    toast(if (view.dualPageMode) "Dual page view (2-page spread)" else "Single page view")
+                    if (pageCount <= 1) {
+                        toast("Add at least 2 pages to use split view")
+                    } else {
+                        view.dualPageMode = !view.dualPageMode
+                        isDualPage = view.dualPageMode
+                        toast(if (view.dualPageMode) "Split view (2-page spread)" else "Single page view")
+                    }
                 },
                 onToggleCollapse = { toolbarCollapsed = !toolbarCollapsed },
                 onToggleMinimap = { showMinimap = !showMinimap },
@@ -701,6 +715,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                         onPaperColor = { c ->
                             val target = view.currentPage ?: curPage
                             target?.let { p ->
+                                view.updatePagePaperColor(p.id, c)
                                 scope.launch {
                                     repo.updatePageStyle(p, Template.of(p.template), c, p.infinite)
                                 }
@@ -712,7 +727,12 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
 
-            Box(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = 14.dp)) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(start = 14.dp, bottom = 14.dp)
+            ) {
                 Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
                     if (showMinimap) {
                         val curPage = session.pages.getOrNull(pageIndex)
@@ -784,7 +804,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             val targetCollabEndPadding = when {
                 showAi -> 424.dp
                 showPages -> 304.dp
-                else -> 16.dp
+                else -> 14.dp
             }
             val collabEndPadding by animateDpAsState(
                 targetValue = targetCollabEndPadding,
@@ -881,6 +901,11 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     styleFor?.let { page ->
         PageStyleDialog(page, onDismiss = { styleFor = null }) { template: Template, paper: Int, all: Boolean, infinite: Boolean ->
             styleFor = null
+            if (all) {
+                view.updateAllPagesPaperColor(paper)
+            } else {
+                view.updatePagePaperColor(page.id, paper)
+            }
             scope.launch {
                 if (all) repo.applyStyleToAll(notebookId, template, paper, infinite)
                 else repo.updatePageStyle(page, template, paper, infinite)
@@ -1018,6 +1043,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             onPaperColor = { c ->
                 val target = view.currentPage ?: cur
                 target?.let { p ->
+                    view.updatePagePaperColor(p.id, c)
                     scope.launch {
                         repo.updatePageStyle(p, Template.of(p.template), c, p.infinite)
                     }

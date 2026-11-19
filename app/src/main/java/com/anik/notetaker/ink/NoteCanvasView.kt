@@ -174,7 +174,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         set(value) {
             if (field != value) {
                 field = value
+                val curIdx = currentPageIndex
                 relayout()
+                scrollToPage(curIdx, smooth = false)
             }
         }
 
@@ -363,7 +365,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val anchorDocX = (camX + width / 2f) / zoom
         if (dualPageMode && pages.size > 1) {
             val maxWidth = pages.maxOfOrNull { it.width } ?: PageSizes.A4_W
-            val pairWidth = maxWidth * 2f + gap
+            val gutter = 28f * density
+            val pairWidth = maxWidth * 2f + gutter
             docWidth = pairWidth
             fitWidth = pairWidth
             var y = 0f
@@ -373,10 +376,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 val p1 = pages[i]
                 val p2 = pages.getOrNull(i + 1)
                 val rowH = max(p1.height, p2?.height ?: 0f)
-                val left1 = (pairWidth - (p1.width + (p2?.width ?: 0f) + (if (p2 != null) gap else 0f))) / 2f
+                val spreadW = p1.width + (p2?.width ?: 0f) + (if (p2 != null) gutter else 0f)
+                val left1 = (pairWidth - spreadW) / 2f
                 sList.add(Slot(p1, left1, y))
                 if (p2 != null) {
-                    sList.add(Slot(p2, left1 + p1.width + gap, y))
+                    sList.add(Slot(p2, left1 + p1.width + gutter, y))
                 }
                 y += rowH + gap
                 i += 2
@@ -394,7 +398,17 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         for (p in pages) {
             val n = nodes[p.id] ?: continue
             val key = "${p.template}|${p.paperColor}|${p.width}|${p.pdfFile}|${p.imageFile}"
-            if (n.templateKey != key) { n.templateKey = key; n.invalidateAll() }
+            if (n.templateKey != key) {
+                n.templateKey = key
+                n.invalidateAll()
+                n.tiles.values.forEach { t ->
+                    t.node.discardDisplayList()
+                    t.vec.discardDisplayList()
+                    t.scale = 0f
+                    t.valid = false
+                    t.vecValid = false
+                }
+            }
             // An infinite page grew: only the bands around the old bottom edge change.
             if (n.height != p.height) { n.invalidate(min(n.height, p.height) - TILE, max(n.height, p.height)); n.height = p.height }
         }
@@ -405,12 +419,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             if (!centeredOnce) {
                 camY = -topInset - 20f * density
                 if (pages.isNotEmpty()) {
-                    camX = (docWidth * zoom - width) / 2f
+                    camX = if (docWidth * zoom <= width) -(width - docWidth * zoom) / 2f else 0f
                     centeredOnce = true
                 }
             } else {
-                camY = anchorDocY * zoom - (height + topInset) / 2f
-                camX = anchorDocX * zoom - width / 2f
+                if (dualPageMode) {
+                    camX = if (docWidth * zoom <= width) -(width - docWidth * zoom) / 2f else camX
+                    val s = currentSlot()
+                    camY = if (s != null) s.top * zoom - topInset else anchorDocY * zoom - (height + topInset) / 2f
+                } else {
+                    camY = anchorDocY * zoom - (height + topInset) / 2f
+                    camX = if (docWidth * zoom <= width) -(width - docWidth * zoom) / 2f else anchorDocX * zoom - width / 2f
+                }
             }
             clamp()
         }
@@ -530,15 +550,65 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     fun scrollToPage(index: Int, smooth: Boolean = false) {
         val s = slots.getOrNull(index) ?: return
         scroller.forceFinished(true)
-        val target = s.top * zoom - topInset
+        val targetY = s.top * zoom - topInset
+        val targetX = if (docWidth * zoom <= width) -(width - docWidth * zoom) / 2f else camX
         if (smooth) {
-            scroller.startScroll(camX.toInt(), camY.toInt(), 0, (target - camY).toInt(), 350)
+            scroller.startScroll(camX.toInt(), camY.toInt(), (targetX - camX).toInt(), (targetY - camY).toInt(), 350)
         } else {
-            camY = target
+            camX = targetX
+            camY = targetY
             clamp()
         }
         surface.invalidate()
         reportPage()
+    }
+
+    /** Immediately changes paper color of a page in memory and invalidates all rendered tiles. */
+    fun updatePagePaperColor(pageId: Long, newPaperColor: Int) {
+        val s = session ?: return
+        s.pages = s.pages.map { if (it.id == pageId) it.copy(paperColor = newPaperColor) else it }
+        slots.firstOrNull { it.page.id == pageId }?.let { slot ->
+            slot.page = slot.page.copy(paperColor = newPaperColor)
+        }
+        nodes[pageId]?.let { n ->
+            val p = slotById(pageId)?.page
+            if (p != null) {
+                n.templateKey = "${p.template}|$newPaperColor|${p.width}|${p.pdfFile}|${p.imageFile}"
+            }
+            n.invalidateAll()
+            n.tiles.values.forEach { t ->
+                t.node.discardDisplayList()
+                t.vec.discardDisplayList()
+                t.scale = 0f
+                t.valid = false
+                t.vecValid = false
+            }
+        }
+        surface.invalidate()
+    }
+
+    /** Immediately changes paper color of all pages in memory and invalidates all rendered tiles. */
+    fun updateAllPagesPaperColor(newPaperColor: Int) {
+        val s = session ?: return
+        s.pages = s.pages.map { it.copy(paperColor = newPaperColor) }
+        slots.forEach { slot ->
+            slot.page = slot.page.copy(paperColor = newPaperColor)
+        }
+        nodes.forEach { (pageId, n) ->
+            val p = slotById(pageId)?.page
+            if (p != null) {
+                n.templateKey = "${p.template}|$newPaperColor|${p.width}|${p.pdfFile}|${p.imageFile}"
+            }
+            n.invalidateAll()
+            n.tiles.values.forEach { t ->
+                t.node.discardDisplayList()
+                t.vec.discardDisplayList()
+                t.scale = 0f
+                t.valid = false
+                t.vecValid = false
+            }
+        }
+        surface.invalidate()
     }
 
     fun setZoomPercent(percent: Int) {
@@ -611,8 +681,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private val paperPaint = Paint()
     // Multi-layer drop shadow and crisp page outline for clear boundary separation from desk
-    private val shadowPaint = Paint().apply { color = 0x24000000 }
-    private val shadowPaint2 = Paint().apply { color = 0x14000000 }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val pageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val paperPaint2 = Paint()
     private val pageRadius: Float = 16f
@@ -788,25 +857,57 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             var deferred = false
             for (slot in visibleSlots()) {
                 val page = slot.page
+                val key = "${page.template}|${page.paperColor}|${page.width}|${page.pdfFile}|${page.imageFile}"
                 val n = nodes.getOrPut(page.id) {
-                    Nodes().also { it.height = page.height; it.templateKey = "${page.template}|${page.paperColor}|${page.width}|${page.pdfFile}|${page.imageFile}" }
+                    Nodes().also { it.height = page.height; it.templateKey = key }
+                }
+                if (n.templateKey != key) {
+                    n.templateKey = key
+                    n.invalidateAll()
+                    n.tiles.values.forEach { t ->
+                        t.node.discardDisplayList()
+                        t.vec.discardDisplayList()
+                        t.scale = 0f
+                        t.valid = false
+                        t.vecValid = false
+                    }
                 }
                 pageToScreen(slot, m1)
                 canvas.save()
                 canvas.concat(m1)
-                val sh = 3.5f / zoom * density
+                val px = 1f / zoom * density
                 val pr = pageRadius
-                val isDark = PaperColors.isDark(deskColor)
-                shadowPaint.color = if (isDark) 0x66000000.toInt() else 0x24000000.toInt()
-                shadowPaint2.color = if (isDark) 0x40000000.toInt() else 0x14000000.toInt()
-                // Drop shadow on all sides with extra downward drop
-                canvas.drawRoundRect(-sh, -sh * 0.5f, page.width + sh, page.height + sh * 2f, pr + sh, pr + sh, shadowPaint)
-                canvas.drawRoundRect(-sh * 0.5f, -sh * 0.25f, page.width + sh * 0.5f, page.height + sh * 1.2f, pr + sh * 0.5f, pr + sh * 0.5f, shadowPaint2)
+                val isDarkDesk = PaperColors.isDark(deskColor)
+
+                // 4-tier smooth ambient + directional elevation shadow
+                val a1 = if (isDarkDesk) 0x1E000000.toInt() else 0x0A000000.toInt() // outer diffuse
+                val a2 = if (isDarkDesk) 0x30000000.toInt() else 0x12000000.toInt() // mid drop
+                val a3 = if (isDarkDesk) 0x48000000.toInt() else 0x1E000000.toInt() // near shadow
+                val a4 = if (isDarkDesk) 0x66000000.toInt() else 0x2A000000.toInt() // tight contact
+
+                // Tier 4: Broad soft diffuse
+                shadowPaint.color = a1
+                canvas.drawRoundRect(-12f * px, (-3f + 8f) * px, page.width + 12f * px, page.height + (12f + 8f) * px, pr + 12f * px, pr + 12f * px, shadowPaint)
+
+                // Tier 3: Medium directional drop shadow
+                shadowPaint.color = a2
+                canvas.drawRoundRect(-6f * px, (-1f + 5f) * px, page.width + 6f * px, page.height + (6f + 5f) * px, pr + 6f * px, pr + 6f * px, shadowPaint)
+
+                // Tier 2: Near contact shadow
+                shadowPaint.color = a3
+                canvas.drawRoundRect(-2.5f * px, (-0.5f + 2f) * px, page.width + 2.5f * px, page.height + (2.5f + 2f) * px, pr + 2.5f * px, pr + 2.5f * px, shadowPaint)
+
+                // Tier 1: Tight grounding edge
+                shadowPaint.color = a4
+                canvas.drawRoundRect(-1f * px, 0f, page.width + 1f * px, page.height + 1f * px, pr + 1f * px, pr + 1f * px, shadowPaint)
+
+                // Paper surface
                 paperPaint2.color = page.paperColor
                 canvas.drawRoundRect(0f, 0f, page.width, page.height, pr, pr, paperPaint2)
+
                 // Crisp border outline so the paper is unmistakably separated from the desk
-                pageBorderPaint.color = if (isDark) 0x2BFFFFFF.toInt() else 0x1C000000.toInt()
-                pageBorderPaint.strokeWidth = 1f / zoom * density
+                pageBorderPaint.color = if (isDarkDesk) 0x33FFFFFF.toInt() else 0x1C000000.toInt()
+                pageBorderPaint.strokeWidth = 1f * px
                 canvas.drawRoundRect(0f, 0f, page.width, page.height, pr, pr, pageBorderPaint)
                 pageLocalRect.set(0f, 0f, page.width, page.height)
                 pageLocalClipPath.reset()
