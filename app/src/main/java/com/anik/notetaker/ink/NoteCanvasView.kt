@@ -1754,14 +1754,125 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         erasedRemoved.clear(); erasedAdded.clear()
         cursorX = e.getX(idx); cursorY = e.getY(idx)
         overlayView.invalidate()
-        eraseAt(cursorX, cursorY)
+        val slot = slotAt(cursorX, cursorY) ?: return
+        eraseSlot = slot
+        eraseLast = toPage(slot, cursorX, cursorY)
+        if (eraseSegment(slot, eraseLast, eraseLast)) {
+            surface.invalidate()
+        }
     }
 
     private fun eraseMove(e: MotionEvent, idx: Int) {
         cursorX = e.getX(idx); cursorY = e.getY(idx)
-        for (h in 0 until e.historySize) eraseAt(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h))
-        eraseAt(cursorX, cursorY)
-        surface.invalidate()
+        val slot = slotAt(cursorX, cursorY) ?: run {
+            overlayView.invalidate()
+            return
+        }
+        if (slot !== eraseSlot) {
+            commitErase()
+            eraseSlot = slot
+            eraseLast = toPage(slot, cursorX, cursorY)
+        }
+        val content = session?.content(slot.page.id) ?: run {
+            overlayView.invalidate()
+            return
+        }
+
+        val r = tools.eraserSize * density / 2f / zoom
+        val curP = toPage(slot, cursorX, cursorY)
+
+        val hCount = e.historySize
+        var minX = min(eraseLast.x, curP.x)
+        var maxX = max(eraseLast.x, curP.x)
+        var minY = min(eraseLast.y, curP.y)
+        var maxY = max(eraseLast.y, curP.y)
+
+        val pts = ArrayList<PointF>(hCount + 2)
+        pts.add(eraseLast)
+        for (h in 0 until hCount) {
+            val hp = toPage(slot, e.getHistoricalX(idx, h), e.getHistoricalY(idx, h))
+            minX = min(minX, hp.x)
+            maxX = max(maxX, hp.x)
+            minY = min(minY, hp.y)
+            maxY = max(maxY, hp.y)
+            pts.add(hp)
+        }
+        pts.add(curP)
+
+        val sweepBox = RectF(minX - r, minY - r, maxX + r, maxY + r)
+
+        // Ultra-fast bounding box filter:
+        // If no stroke bounds overlap the sweepBox of this entire event, skip JNI and surface redraw!
+        val candidates = content.items.filter {
+            it is InkItem && RectF.intersects(it.bounds, sweepBox) &&
+                (!tools.eraseHighlighterOnly || it.kind.isHighlighter)
+        }
+
+        var anyErased = false
+
+        if (candidates.isNotEmpty()) {
+            val dirtyRect = RectF()
+            var hasDirty = false
+            val minStep2 = max(4f, (r * 0.35f) * (r * 0.35f))
+
+            var segStart = pts[0]
+            for (pIdx in 1 until pts.size) {
+                val segEnd = pts[pIdx]
+                val dx = segEnd.x - segStart.x
+                val dy = segEnd.y - segStart.y
+                val dist2 = dx * dx + dy * dy
+                // Skip sub-pixel redundant micro-steps between historical points
+                if (pIdx < pts.size - 1 && dist2 < minStep2) continue
+
+                val segBox = RectF(
+                    min(segStart.x, segEnd.x) - r,
+                    min(segStart.y, segEnd.y) - r,
+                    max(segStart.x, segEnd.x) + r,
+                    max(segStart.y, segEnd.y) + r
+                )
+                val segment = ImmutableSegment(ImmutableVec(segStart.x, segStart.y), ImmutableVec(segEnd.x, segEnd.y))
+                val area = ImmutableParallelogram.fromSegmentAndPadding(segment, r)
+
+                // Only check remaining candidate strokes
+                val hitList = candidates.filter {
+                    content.items.contains(it) &&
+                        RectF.intersects(it.bounds, segBox) &&
+                        area.intersects((it as InkItem).stroke.shape, AffineTransform.IDENTITY)
+                }
+
+                if (hitList.isNotEmpty()) {
+                    for (hit in hitList) {
+                        content.remove(hit)
+                        if (!erasedAdded.remove(hit)) erasedRemoved += hit
+                        if (tools.eraserMode == EraserMode.PARTIAL) {
+                            val pieces = splitStroke(hit as InkItem, segStart, segEnd, r)
+                            content.addAll(pieces)
+                            erasedAdded += pieces
+                        }
+                        if (!hasDirty) {
+                            dirtyRect.set(hit.bounds)
+                            hasDirty = true
+                        } else {
+                            dirtyRect.union(hit.bounds)
+                        }
+                        anyErased = true
+                    }
+                }
+                segStart = segEnd
+            }
+
+            if (hasDirty) {
+                nodes[slot.page.id]?.invalidate(dirtyRect.top - 8f, dirtyRect.bottom + 8f)
+            }
+        }
+
+        eraseLast = curP
+
+        // Only redraw the heavy surface tiles when items were actually erased
+        if (anyErased) {
+            surface.invalidate()
+        }
+        // Always redraw overlay to smoothly move the eraser cursor at 144Hz
         overlayView.invalidate()
     }
 
@@ -1773,12 +1884,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             eraseLast = toPage(slot, x, y)
         }
         val p = toPage(slot, x, y)
-        eraseSegment(slot, eraseLast, p)
+        if (eraseSegment(slot, eraseLast, p)) {
+            surface.invalidate()
+        }
         eraseLast = p
     }
 
-    private fun eraseSegment(slot: Slot, a: PointF, b: PointF) {
-        val content = session?.content(slot.page.id) ?: return
+    private fun eraseSegment(slot: Slot, a: PointF, b: PointF): Boolean {
+        val content = session?.content(slot.page.id) ?: return false
         val r = tools.eraserSize * density / 2f / zoom
         val box = RectF(min(a.x, b.x) - r, min(a.y, b.y) - r, max(a.x, b.x) + r, max(a.y, b.y) + r)
         val segment = ImmutableSegment(ImmutableVec(a.x, a.y), ImmutableVec(b.x, b.y))
@@ -1788,7 +1901,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 (!tools.eraseHighlighterOnly || it.kind.isHighlighter) &&
                 area.intersects(it.stroke.shape, AffineTransform.IDENTITY)
         }
-        if (hits.isEmpty()) return
+        if (hits.isEmpty()) return false
         for (hit in hits) {
             hit as InkItem
             content.remove(hit)
@@ -1801,6 +1914,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
         val dirty = RectF(hits.first().bounds).apply { hits.forEach { union(it.bounds) } }
         nodes[slot.page.id]?.invalidate(dirty.top - 8f, dirty.bottom + 8f)
+        return true
     }
 
     /** Removes the parts of [item] within [r] of segment a→b; returns the remaining pieces. */

@@ -2405,14 +2405,24 @@
 
   // ---------------------------------------------------------------- eraser
 
+  let lastErase = null;
+
   function eraseAt(x, y) {
-    const s = slotAt(x, y); if (!s) return;
+    const s = slotAt(x, y); if (!s) { lastErase = null; return; }
     const pt = toPage(s, x, y), r = eraserSize / zoom;
-    if (!erasing || erasing.key !== s.page.key) { finishErase(); erasing = { key: s.page.key, removed: [] }; }
+    if (!erasing || erasing.key !== s.page.key) { finishErase(); erasing = { key: s.page.key, removed: [] }; lastErase = null; }
+    const fromPt = lastErase || pt;
+    lastErase = pt;
+
     const hits = [];
+    const minX = Math.min(fromPt.x, pt.x) - r;
+    const maxX = Math.max(fromPt.x, pt.x) + r;
+    const minY = Math.min(fromPt.y, pt.y) - r;
+    const maxY = Math.max(fromPt.y, pt.y) + r;
+
     for (const it of pageItems(s.page.key).values()) {
       const b = it.b;
-      if (pt.x < b.x0 - r || pt.x > b.x1 + r || pt.y < b.y0 - r || pt.y > b.y1 + r) continue;
+      if (maxX < b.x0 || minX > b.x1 || maxY < b.y0 || minY > b.y1) continue;
       if (it.meta) continue;
       if (it.data.t === "conn") {
         const e = it.ends || connEnds(it), dx = e.bx - e.ax, dy = e.by - e.ay, L2 = dx * dx + dy * dy || 1;
@@ -2420,15 +2430,31 @@
         if (Math.hypot(pt.x - (e.ax + t * dx), pt.y - (e.ay + t * dy)) <= r + (it.data.s || 3)) hits.push(it);
         continue;
       }
-      if (it.data.t !== "ink") { if (it.data.t === "text" || it.data.t === "sticky" || it.data.t === "emo") hits.push(it); continue; } // images, frames, comments: delete with the lasso
+      if (it.data.t !== "ink") {
+        if (["text", "sticky", "emo", "rect", "diamond", "ellipse", "arrow", "line"].includes(it.data.t)) hits.push(it);
+        continue;
+      }
       const p = it.data.p, rr = r + it.data.s / 2;
-      for (let i = 0; i < p.length; i += 4) if (Math.hypot(p[i] - pt.x, p[i + 1] - pt.y) <= rr) { hits.push(it); break; }
+      let hit = false;
+      const dx = pt.x - fromPt.x, dy = pt.y - fromPt.y, len2 = dx * dx + dy * dy;
+      for (let i = 0; i < p.length; i += 4) {
+        const px = p[i], py = p[i + 1];
+        if (len2 > 0) {
+          const t = Math.max(0, Math.min(1, ((px - fromPt.x) * dx + (py - fromPt.y) * dy) / len2));
+          const nx = fromPt.x + t * dx, ny = fromPt.y + t * dy;
+          if (Math.hypot(px - nx, py - ny) <= rr) { hit = true; break; }
+        } else {
+          if (Math.hypot(px - pt.x, py - pt.y) <= rr) { hit = true; break; }
+        }
+      }
+      if (hit) hits.push(it);
     }
     if (!hits.length) return;
     erasing.removed.push(...hits);
     commit(s.page.key, hits, [], false);
   }
   function finishErase() {
+    lastErase = null;
     if (erasing && erasing.removed.length) { undoStack.push({ key: erasing.key, removed: erasing.removed, added: [] }); redoStack.length = 0; updateUndo(); }
     erasing = null;
   }
