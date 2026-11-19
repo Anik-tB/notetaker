@@ -704,14 +704,17 @@ class CollabSession(
     private var curDirty = false
     private var lastVp = ""
     private var lastSent = 0L
+    private var lastActivity = System.currentTimeMillis()
 
     private val sink = object : NoteCanvasView.LiveSink {
         override fun strokeStart(pageId: Long, strokeId: Long, kind: PenKind, color: Int, size: Float) {
+            lastActivity = System.currentTimeMillis()
             val key = store.keyOf(pageId) ?: return
             out = OutStroke(key, strokeId, kind, color, size)
         }
 
         override fun strokePoint(x: Float, y: Float, pressure: Float) {
+            lastActivity = System.currentTimeMillis()
             val s = out ?: return
             if (s.ended) return
             if (!s.lastX.isNaN() && hypot(x - s.lastX, y - s.lastY) < 1.8f) return
@@ -719,9 +722,13 @@ class CollabSession(
             s.pts += r1(x); s.pts += r1(y); s.pts += (pressure.coerceIn(0f, 1f) * 100f).toInt() / 100f
         }
 
-        override fun strokeEnd() { out?.ended = true }
+        override fun strokeEnd() {
+            lastActivity = System.currentTimeMillis()
+            out?.ended = true
+        }
 
         override fun cursor(pageId: Long, x: Float, y: Float) {
+            lastActivity = System.currentTimeMillis()
             val key = store.keyOf(pageId) ?: return
             curKey = key; curX = r1(x); curY = r1(y); curDirty = true
         }
@@ -734,7 +741,8 @@ class CollabSession(
             if (closed) return
             sendLive()
             prune()
-            main.postDelayed(this, TICK_MS)
+            val isIdle = System.currentTimeMillis() - lastActivity > 120_000L
+            main.postDelayed(this, if (isIdle) 500L else TICK_MS)
         }
     }
 
@@ -743,9 +751,11 @@ class CollabSession(
         val now = System.currentTimeMillis()
         val vp = view.viewport()?.let { (pid, y, x) -> store.keyOf(pid)?.let { JSONObject().put("pg", it).put("y", Math.round(y).toDouble()).put("x", Math.round(x).toDouble()) } }
         val vpStr = vp?.toString() ?: ""
+        if (vpStr != lastVp) lastActivity = now
         val s = out
         val strokeNews = s != null && (s.pts.size > s.sent || s.ended)
-        val keepAlive = now - lastSent > 3000
+        val isIdle = now - lastActivity > 120_000L
+        val keepAlive = now - lastSent > (if (isIdle) 15_000L else 3000L)
         if (!force && !strokeNews && !curDirty && vpStr == lastVp && !keepAlive) return
         // ≤ ~33 messages/s while drawing, ≤ ~14/s for cursor moves: responsive and fluid.
         if (!force && s?.ended != true && now - lastSent < (if (strokeNews) 30L else 75L)) return
@@ -803,11 +813,23 @@ class CollabSession(
     private fun drawPeers(canvas: Canvas) {
         if (peerMap.isEmpty() && floats.isEmpty()) return
         val d = view.resources.displayMetrics.density
+        val vw = view.width.toFloat()
+        val vh = view.height.toFloat()
+        val margin = 80f * d
         var animating = false
         val now = System.currentTimeMillis()
-        for (peer in peerMap.values) {
+
+        // In crowded rooms (e.g. 20+ peers), only render the 16 most recently active peers to maintain 144Hz
+        val peersToDraw = if (peerMap.size > 16) {
+            peerMap.values.sortedByDescending { it.curAt.coerceAtLeast(it.seen) }.take(16)
+        } else {
+            peerMap.values
+        }
+
+        for (peer in peersToDraw) {
             for (st in peer.strokes.values) {
                 val pid = store.pageOf(st.pageKey) ?: continue
+                if (!view.isPageVisible(pid)) continue
                 if (!view.pageMatrix(pid, m)) continue
                 val total = st.pts.size / 2
                 if (total == 0) continue
@@ -848,6 +870,7 @@ class CollabSession(
             val key = peer.curKey ?: continue
             if (now - peer.curAt > 6000) continue
             val pid = store.pageOf(key) ?: continue
+            if (!view.isPageVisible(pid)) continue
             if (!view.pageMatrix(pid, m)) continue
             pt[0] = peer.curX; pt[1] = peer.curY
             m.mapPoints(pt)
@@ -855,7 +878,10 @@ class CollabSession(
             peer.sx += (pt[0] - peer.sx) * 0.45f
             peer.sy += (pt[1] - peer.sy) * 0.45f
             if (hypot(pt[0] - peer.sx, pt[1] - peer.sy) > 0.5f) animating = true
-            drawCursor(canvas, peer.sx, peer.sy, peer.color, peer.name, d)
+            // Viewport culling: only draw cursor if it is on-screen
+            if (peer.sx >= -margin && peer.sx <= vw + margin && peer.sy >= -margin && peer.sy <= vh + margin) {
+                drawCursor(canvas, peer.sx, peer.sy, peer.color, peer.name, d)
+            }
         }
         if (drawFloats(canvas, d)) animating = true
         if (animating) view.redrawOverlay()

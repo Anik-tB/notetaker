@@ -124,6 +124,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         return true
     }
 
+    /** Returns true if any part of [pageId] is currently visible in the canvas viewport. */
+    fun isPageVisible(pageId: Long): Boolean {
+        val s = slotById(pageId) ?: return false
+        val screenTop = s.top * zoom - camY
+        val screenBottom = s.bottom * zoom - camY
+        val screenLeft = s.left * zoom - camX
+        val screenRight = s.right * zoom - camX
+        val margin = 80f * density
+        return screenBottom >= -margin && screenTop <= height + margin &&
+               screenRight >= -margin && screenLeft <= width + margin
+    }
+
     val zoomScale: Float get() = zoom
 
     fun redrawOverlay() = overlayView.postInvalidateOnAnimation()

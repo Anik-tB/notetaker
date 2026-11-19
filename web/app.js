@@ -1186,6 +1186,12 @@
     camY = clamp(camY, minY, maxY);
   }
   const slotOf = key => slots.find(s => s.page.key === key);
+  const isSlotVisible = s => {
+    if (!s) return false;
+    const top = s.top * zoom - camY, bot = (s.top + s.page.h) * zoom - camY;
+    const left = s.left * zoom - camX, right = (s.left + s.page.w) * zoom - camX;
+    return bot >= -80 && top <= H + 80 && right >= -80 && left <= W + 80;
+  };
   function slotAt(x, y) {
     const dx = (x + camX) / zoom, dy = (y + camY) / zoom;
     return slots.find(s => dy >= s.top - GAP / 2 && dy <= s.top + s.page.h + GAP / 2 && dx >= s.left - 40 && dx <= s.left + s.page.w + 40);
@@ -1624,12 +1630,16 @@
     }
     // collaborators
     let animating = false;
-    for (const peer of peers.values()) {
+    const peersToDraw = peers.size > 20
+      ? [...peers.values()].sort((a, b) => Math.max(b.curAt || 0, b.seen || 0) - Math.max(a.curAt || 0, a.seen || 0)).slice(0, 20)
+      : [...peers.values()];
+
+    for (const peer of peersToDraw) {
       if (peer.mv) {
         const page = pageByKey(peer.mv.pg), m = peer.mv.m, sh = peer.mv.shown;
         // ease toward the latest transform so 25 updates/s look like 60 fps
         for (const k of ["s", "ox", "oy", "dx", "dy"]) { sh[k] += (m[k] - sh[k]) * 0.4; if (Math.abs(m[k] - sh[k]) > 0.05) animating = true; }
-        if (page) withPage(peer.mv.pg, () => {
+        if (page && isSlotVisible(slotOf(peer.mv.pg))) withPage(peer.mv.pg, () => {
           ctx.translate(sh.ox + sh.dx, sh.oy + sh.dy); ctx.scale(sh.s, sh.s); ctx.translate(-sh.ox, -sh.oy);
           const list = [...peer.mv.ids].map(id => pageItems(peer.mv.pg).get(id)).filter(Boolean);
           for (const it of sorted(list)) drawItem(ctx, it, isDark(page.paper));
@@ -1641,11 +1651,11 @@
           }
         });
       }
-      if (peer.sh) for (const st of peer.sh.st || []) drawPolyline(peer.sh.pg, peer.sh.kd, peer.sh.c, peer.sh.sz, st);
-      if (peer.mv) drawMovingConns(peer.mv.pg, peer.mv.ids, peer.mv.shown);
-      if (peer.cn) withPage(peer.cn.pg, () => drawConnector(ctx, { ax: peer.cn.ax, ay: peer.cn.ay, bx: peer.cn.bx, by: peer.cn.by }, peer.cn.c, peer.cn.s, 1));
-      if (peer.fr) withPage(peer.fr.pg, () => { ctx.strokeStyle = css(peer.c); ctx.lineWidth = 2 / zoom; ctx.setLineDash([6 / zoom, 4 / zoom]); ctx.strokeRect(peer.fr.x, peer.fr.y, peer.fr.w, peer.fr.h); });
-      if (peer.tx) {
+      if (peer.sh && isSlotVisible(slotOf(peer.sh.pg))) for (const st of peer.sh.st || []) drawPolyline(peer.sh.pg, peer.sh.kd, peer.sh.c, peer.sh.sz, st);
+      if (peer.mv && isSlotVisible(slotOf(peer.mv.pg))) drawMovingConns(peer.mv.pg, peer.mv.ids, peer.mv.shown);
+      if (peer.cn && isSlotVisible(slotOf(peer.cn.pg))) withPage(peer.cn.pg, () => drawConnector(ctx, { ax: peer.cn.ax, ay: peer.cn.ay, bx: peer.cn.bx, by: peer.cn.by }, peer.cn.c, peer.cn.s, 1));
+      if (peer.fr && isSlotVisible(slotOf(peer.fr.pg))) withPage(peer.fr.pg, () => { ctx.strokeStyle = css(peer.c); ctx.lineWidth = 2 / zoom; ctx.setLineDash([6 / zoom, 4 / zoom]); ctx.strokeRect(peer.fr.x, peer.fr.y, peer.fr.w, peer.fr.h); });
+      if (peer.tx && isSlotVisible(slotOf(peer.tx.pg))) {
         const t = peer.tx, page = pageByKey(t.pg);
         if (page && t.st) withPage(t.pg, () => { // a sticky being typed on
           const ghost = { id: "", page: t.pg, data: { t: "sticky", x: t.x, y: t.y, w: t.w, h: t.h, c: t.c, s: t.ss || 20, f: t.f, v: t.v || "" } };
@@ -1670,15 +1680,19 @@
         const total = st.pts.length / 2;
         st.shown = st.ended ? total : Math.min(total, st.shown + Math.max(1.5, (total - st.shown) * 0.45));
         if (st.shown < total) animating = true;
-        drawPolyline(st.pg, st.k, st.c, st.sz, st.pts.slice(0, Math.max(1, Math.floor(st.shown)) * 2));
+        if (isSlotVisible(slotOf(st.pg))) {
+          drawPolyline(st.pg, st.k, st.c, st.sz, st.pts.slice(0, Math.max(1, Math.floor(st.shown)) * 2));
+        }
       }
       if (!peer.cur || now - peer.curAt > 6000) continue;
-      const s = slotOf(peer.cur.pg); if (!s) continue;
+      const s = slotOf(peer.cur.pg); if (!s || !isSlotVisible(s)) continue;
       const pt = toScreen(s, peer.cur.x, peer.cur.y);
       if (peer.sx == null || Math.hypot(pt.x - peer.sx, pt.y - peer.sy) > 600) { peer.sx = pt.x; peer.sy = pt.y; }
       peer.sx += (pt.x - peer.sx) * 0.45; peer.sy += (pt.y - peer.sy) * 0.45;
       if (Math.hypot(pt.x - peer.sx, pt.y - peer.sy) > 0.5) animating = true;
-      drawCursor(peer.sx, peer.sy, peer.c, peer.n);
+      if (peer.sx >= -60 && peer.sx <= W + 60 && peer.sy >= -60 && peer.sy <= H + 60) {
+        drawCursor(peer.sx, peer.sy, peer.c, peer.n);
+      }
     }
     if (animating) render();
     renderMinimap();
@@ -2249,7 +2263,7 @@
     }
   }
 
-  let out = null, cur = null, curDirty = false, lastVp = "", lastSent = 0;
+  let out = null, cur = null, curDirty = false, lastVp = "", lastSent = 0, lastWebActivity = Date.now();
   function tick() {
     const now = Date.now();
     let changed = false;
@@ -2263,10 +2277,14 @@
     const s = currentSlot();
     const vp = s ? { pg: s.page.key, y: Math.round((camY + (H + topInset()) / 2) / zoom - s.top), x: Math.round((camX + W / 2) / zoom - s.left) } : null;
     const vpStr = JSON.stringify(vp);
+    if (vpStr !== lastVp) lastWebActivity = now;
     const strokeNews = out && (out.p.length > out.sent || out.ended);
+    if (strokeNews) lastWebActivity = now;
     const act = myActivity(), actStr = JSON.stringify(act);
     const actNews = actStr !== lastAct || (act && now - lastActAt > 1000);
-    if (!strokeNews && !curDirty && !actNews && vpStr === lastVp && now - lastSent < 3000) return;
+    if (actNews && act) lastWebActivity = now;
+    const isIdle = now - lastWebActivity > 120000;
+    if (!strokeNews && !curDirty && !actNews && vpStr === lastVp && now - lastSent < (isIdle ? 15000 : 3000)) return;
     const gap = now - lastSent, ending = out && out.ended;
     if (!ending && gap < (strokeNews ? 25 : (actNews ? 40 : 80))) return;
     const msg = { u: me.id, n: me.name, c: me.color };

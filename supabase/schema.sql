@@ -37,6 +37,7 @@ create table if not exists public.board_items (
 
 create index if not exists board_items_since on public.board_items (code, updated_at);
 create index if not exists board_pages_since on public.board_pages (code, updated_at);
+create index if not exists board_items_active on public.board_items (code, page) where (not deleted);
 
 alter table public.boards      enable row level security;
 alter table public.board_pages enable row level security;
@@ -95,7 +96,9 @@ begin
   from jsonb_array_elements(p_put) r
   on conflict (code, id) do update
     set page = excluded.page, data = excluded.data, deleted = false, updated_at = now();
-  update boards set updated_at = now() where code = p_code;
+  -- Debounce board updated_at: only update if not updated in the last 15s to eliminate row lock contention
+  update boards set updated_at = now()
+  where code = p_code and (updated_at is null or updated_at < now() - interval '15 seconds');
 end $$;
 
 -- Page list changes: p_put = [{key, pos, w, h, tpl, paper, inf}], p_del = page keys removed.
