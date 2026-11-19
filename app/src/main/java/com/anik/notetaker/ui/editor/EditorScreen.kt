@@ -160,6 +160,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     /** 0…1 when the busy job knows how far it is (PDF export), else null (spinner bar). */
     var busyFrac by remember { mutableStateOf<Float?>(null) }
     var readOnly by remember { mutableStateOf(false) }
+    var stylusOnly by remember { mutableStateOf(prefs.stylusOnly) }
+    var toolbarCollapsed by remember { mutableStateOf(false) }
     var pendingScrollTo by remember { mutableStateOf(startPageId) }
     var firstLayout by remember { mutableStateOf(true) }
     val versions = remember { mutableStateMapOf<Long, Int>() }
@@ -466,12 +468,17 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
 
         Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            val curPage = view.currentPage ?: session.pages.getOrNull(pageIndex)
             EditorTopBar(
                 title = notebook?.title ?: "",
                 pageLabel = if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else "",
                 tools = tools, presets = presets, customColors = customColors,
                 canUndo = canUndo, canRedo = canRedo, canPaste = view.canPaste,
                 propsOpen = showProps,
+                readOnly = readOnly,
+                stylusOnly = stylusOnly,
+                curPageBookmarked = curPage?.bookmarked == true,
+                toolbarCollapsed = toolbarCollapsed,
                 onBack = onClose,
                 onMenu = { menuDrawer = true },
                 onRename = { renaming = true },
@@ -507,7 +514,26 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 onPages = { showPages = !showPages; if (showPages) showAi = false },
                 onSearch = { showSearch = true },
                 onAi = { showAi = !showAi; if (showAi) showPages = false },
-                onToggleProps = { showProps = !showProps }
+                onToggleProps = { showProps = !showProps },
+                onToggleReadOnly = {
+                    readOnly = !readOnly
+                    toast(if (readOnly) "Reading mode (Pen locked)" else "Editing mode")
+                },
+                onToggleStylusOnly = {
+                    stylusOnly = !stylusOnly
+                    prefs.stylusOnly = stylusOnly
+                    tools = tools.copy(fingerDrawing = !stylusOnly)
+                    toast(if (stylusOnly) "Stylus only (Palm rejection ON)" else "Finger drawing ON")
+                },
+                onToggleBookmark = {
+                    curPage?.let { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } }
+                },
+                onPageStyle = { styleFor = curPage },
+                onInsertSticky = { view.insertSticky(com.anik.notetaker.ink.StickyItem.COLORS[0]) },
+                onSplitScreen = { toast("Split-screen compare view") },
+                onToggleCollapse = { toolbarCollapsed = !toolbarCollapsed },
+                onToggleMinimap = { showMinimap = !showMinimap },
+                onCloud = { showCollab = true }
             )
             AudioPlaybackBar(
                 audioState = audioState,
@@ -602,9 +628,29 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
             val curPage = view.currentPage ?: session.pages.getOrNull(pageIndex)
             val curPaperColor = curPage?.paperColor ?: com.anik.notetaker.data.PaperColors.WHITE
-            val config = LocalConfiguration.current
-            val isSingleRow = config.screenWidthDp.dp >= 780.dp
-            val propsTopClearance = if (isSingleRow) 68.dp else 114.dp
+            val propsTopClearance = if (toolbarCollapsed) 56.dp else 98.dp
+
+            FloatingPageNavDock(
+                pageIndex = pageIndex,
+                pageCount = pageCount,
+                onPrevPage = {
+                    if (pageIndex > 0) view.scrollToPage(pageIndex - 1, smooth = true)
+                },
+                onNextPage = {
+                    if (pageIndex < pageCount - 1) {
+                        view.scrollToPage(pageIndex + 1, smooth = true)
+                    } else {
+                        addPageAfter(null)
+                    }
+                },
+                onFitPage = {
+                    view.setZoomPercent(100)
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(end = 14.dp, top = if (toolbarCollapsed) 12.dp else 98.dp)
+            )
 
             if (showProps) {
                 Box(

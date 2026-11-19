@@ -34,10 +34,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import com.anik.notetaker.data.PaperColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -59,6 +62,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Mic
@@ -311,10 +315,9 @@ private fun WhiteboardToolCluster(
 }
 
 /**
- * One clean top bar styled after Excalidraw's centered pill layout.
- * Left capsule: Back + Title + Menu
- * Center capsule: Excalidraw toolset (Hand, Select, Rect, Pen, Highlighter, Text, Image, Eraser, Ruler)
- * Right capsule: Audio record, AI Assistant, More options
+ * Modern aesthetic full-width dual-tier tablet toolbar for digital notebook creation.
+ * Row 1: System, document info, collab, audio recording, reading mode, stylus mode, pages, properties, and menu.
+ * Row 2: Inking tools, shapes, text, sticky notes, eraser, color palette swatches, and stroke width selectors.
  */
 @Composable
 fun EditorTopBar(
@@ -327,15 +330,19 @@ fun EditorTopBar(
     canRedo: Boolean,
     canPaste: Boolean,
     propsOpen: Boolean = false,
+    readOnly: Boolean = false,
+    stylusOnly: Boolean = false,
+    curPageBookmarked: Boolean = false,
+    toolbarCollapsed: Boolean = false,
     onBack: () -> Unit,
     onMenu: () -> Unit,
     onRename: () -> Unit,
     onTools: (ToolState) -> Unit,
     onPenKind: (PenKind) -> Unit,
     onCustomColor: () -> Unit,
-    onPreset: (Int) -> Unit,
-    onSavePreset: (Int) -> Unit,
-    onPaste: () -> Unit,
+    onPreset: (Int) -> Unit = {},
+    onSavePreset: (Int) -> Unit = {},
+    onPaste: () -> Unit = {},
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onImage: () -> Unit,
@@ -343,196 +350,630 @@ fun EditorTopBar(
     audioState: AudioState,
     onToggleAudioRecord: () -> Unit,
     onPages: () -> Unit,
-    onSearch: () -> Unit,
-    onAi: () -> Unit,
+    onSearch: () -> Unit = {},
+    onAi: () -> Unit = {},
     onToggleProps: () -> Unit,
+    onToggleReadOnly: () -> Unit = {},
+    onToggleStylusOnly: () -> Unit = {},
+    onToggleBookmark: () -> Unit = {},
+    onPageStyle: () -> Unit = {},
+    onInsertSticky: () -> Unit = {},
+    onSplitScreen: () -> Unit = {},
+    onToggleCollapse: () -> Unit = {},
+    onToggleMinimap: () -> Unit = {},
+    onCloud: () -> Unit = {},
 ) {
-    val config = LocalConfiguration.current
-    val screenWidth = config.screenWidthDp.dp
-    // On Xiaomi Pad 7, screenWidth is ~890-970dp in portrait and ~1450dp in landscape.
-    // In both cases (>= 780dp), all 3 capsules fit comfortably on a single row!
-    val singleRow = screenWidth >= 780.dp
+    val barBg = Color(0xFF222326)
+    val barBorder = Color(0x28FFFFFF)
+    val textPrimary = Color(0xFFF1F5F9)
+    val textMuted = Color(0xFF94A3B8)
+    val iconNormal = Color(0xFFCBD5E1)
+    val iconDisabled = Color(0xFF475569)
+    val accentBlue = Color(0xFF38BDF8)
+    val activePillBg = Color(0xFF263344)
 
-    if (!singleRow) {
-        // Compact / Split-screen (width < 780dp): Clean 2-row layout
-        Column(
-            Modifier
+    if (toolbarCollapsed) {
+        // Collapsed toolbar handle
+        Box(
+            modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(top = 4.dp),
+            contentAlignment = Alignment.Center
         ) {
-            // Row 1: Nav & Doc Title (Left) + Document Actions & Utilities (Right)
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = barBg,
+                border = androidx.compose.foundation.BorderStroke(1.dp, barBorder),
+                shadowElevation = 6.dp
             ) {
-                Capsule {
-                    Row(
-                        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
-                        }
-                        VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
-                        Column(
-                            Modifier
-                                .widthIn(min = 60.dp, max = 180.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(onClick = onRename)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(title.ifBlank { "Notes" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (pageLabel.isNotBlank()) {
-                                Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            }
-                        }
-                        VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
-                        IconButton(onClick = onMenu, modifier = Modifier.size(36.dp)) {
-                            Icon(MenuIcon, "Notebook menu", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
-                        }
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", modifier = Modifier.size(17.dp), tint = iconNormal)
                     }
-                }
-
-                Capsule {
-                    Row(
-                        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        IconButton(onClick = onPages, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.GridView, "Pages", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = onSearch, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.Search, "Search", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = onToggleAudioRecord, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                if (audioState.isRecording) Icons.Default.MicOff else Icons.Default.Mic,
-                                "Record audio note",
-                                tint = if (audioState.isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        IconButton(onClick = onAi, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Default.AutoAwesome, "AI assistant", tint = Color(0xFF6965DB), modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = onToggleProps, modifier = Modifier.size(36.dp)) {
-                            Icon(
-                                TuneIcon,
-                                "Tool properties",
-                                tint = if (propsOpen) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Row 2: Whiteboard toolset centered
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Capsule {
-                    WhiteboardToolCluster(
-                        tools = tools,
-                        toolBtnSize = 36.dp,
-                        toolIconSize = 19.dp,
-                        onTools = onTools,
-                        onImage = onImage,
-                        onToggleRuler = onToggleRuler
+                    Text(
+                        title.ifBlank { "Notebook" },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(onClick = onRename)
                     )
+                    IconButton(onClick = onToggleCollapse, modifier = Modifier.size(32.dp)) {
+                        Icon(ChevronDownIcon, "Expand toolbar", modifier = Modifier.size(18.dp), tint = accentBlue)
+                    }
                 }
             }
         }
     } else {
-        // Standard Tablet Layout (Xiaomi Pad 7 in portrait ~900-970dp and landscape ~1450dp):
-        // 3 elegant, perfectly proportioned Miro floating capsules in a single row
-        Box(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
+        // Full-width dual-tier toolbar
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = barBg,
+            shadowElevation = 4.dp
+        ) {
+            Column(
+                modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .border(width = 0.5.dp, color = barBorder)
             ) {
-                // Left Capsule: Navigation + Notebook Title & Page + Menu
-                Capsule {
+                // Tier 1: Utility & Navigation Row (Height: 44dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Left Group
                     Row(
-                        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to notebooks", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", modifier = Modifier.size(18.dp), tint = iconNormal)
                         }
-                        VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
-                        Column(
-                            Modifier
-                                .widthIn(min = 50.dp, max = if (screenWidth >= 1000.dp) 200.dp else 140.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(onClick = onRename)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        IconButton(onClick = onCloud, modifier = Modifier.size(34.dp)) {
+                            Icon(CloudSyncIcon, "Cloud sync", modifier = Modifier.size(18.dp), tint = iconNormal)
+                        }
+                        IconButton(onClick = onImage, modifier = Modifier.size(34.dp)) {
+                            Icon(CameraScanIcon, "Camera / Image", modifier = Modifier.size(18.dp), tint = iconNormal)
+                        }
+                        IconButton(
+                            onClick = { onTools(tools.copy(tool = Tool.LASSO)) },
+                            modifier = Modifier.size(34.dp)
                         ) {
-                            Text(title.ifBlank { "Notes" }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (pageLabel.isNotBlank()) {
-                                Text(pageLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                            }
+                            Icon(
+                                CropSelectIcon,
+                                "Selection / Lasso",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (tools.tool == Tool.LASSO) accentBlue else iconNormal
+                            )
                         }
-                        VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
-                        IconButton(onClick = onMenu, modifier = Modifier.size(38.dp)) {
-                            Icon(MenuIcon, "Notebook menu", modifier = Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurface)
+                        IconButton(onClick = onToggleAudioRecord, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                if (audioState.isRecording) Icons.Default.MicOff else Icons.Default.Mic,
+                                "Audio record",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (audioState.isRecording) Color(0xFFEF4444) else iconNormal
+                            )
+                        }
+                    }
+
+                    // Center Group: Document Title & Page Info
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onRename)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            title.ifBlank { "Notebook" },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (pageLabel.isNotBlank()) {
+                            Text(
+                                pageLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = textMuted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Right Group
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        IconButton(onClick = onToggleReadOnly, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                ReadingBookIcon,
+                                "Reading mode",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (readOnly) accentBlue else iconNormal
+                            )
+                        }
+                        IconButton(onClick = onToggleStylusOnly, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                StylusPenIcon,
+                                "Stylus only mode",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (stylusOnly) accentBlue else iconNormal
+                            )
+                        }
+                        IconButton(onClick = onPages, modifier = Modifier.size(34.dp)) {
+                            Icon(LayersGridIcon, "Pages overview", modifier = Modifier.size(18.dp), tint = iconNormal)
+                        }
+                        IconButton(onClick = onSplitScreen, modifier = Modifier.size(34.dp)) {
+                            Icon(DualSplitIcon, "Split screen", modifier = Modifier.size(18.dp), tint = iconNormal)
+                        }
+                        IconButton(onClick = onToggleProps, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                TuneIcon,
+                                "Tool settings",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (propsOpen) accentBlue else iconNormal
+                            )
+                        }
+                        IconButton(onClick = onMenu, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.MoreVert, "More options", modifier = Modifier.size(18.dp), tint = iconNormal)
+                        }
+                        IconButton(onClick = onToggleCollapse, modifier = Modifier.size(34.dp)) {
+                            Icon(ChevronUpIcon, "Collapse toolbar", modifier = Modifier.size(18.dp), tint = iconNormal)
                         }
                     }
                 }
 
-                // Center Capsule: Full Miro Whiteboard Toolset
-                Box(Modifier.weight(1f, fill = false), contentAlignment = Alignment.Center) {
-                    Capsule {
-                        WhiteboardToolCluster(
-                            tools = tools,
-                            toolBtnSize = 38.dp,
-                            toolIconSize = 20.dp,
-                            onTools = onTools,
-                            onImage = onImage,
-                            onToggleRuler = onToggleRuler
+                // Tier 2: Inking Tools & Attribute Row (Height: 46dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    // Undo & Redo
+                    IconButton(
+                        onClick = onUndo,
+                        enabled = canUndo,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            "Undo",
+                            modifier = Modifier.size(17.dp),
+                            tint = if (canUndo) iconNormal else iconDisabled
+                        )
+                    }
+                    IconButton(
+                        onClick = onRedo,
+                        enabled = canRedo,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            "Redo",
+                            modifier = Modifier.size(17.dp),
+                            tint = if (canRedo) iconNormal else iconDisabled
+                        )
+                    }
+
+                    // Divider
+                    Box(modifier = Modifier.height(18.dp).width(1.dp).background(barBorder))
+
+                    // Fountain Pen
+                    val isFountain = tools.tool == Tool.PEN && tools.penKind == PenKind.FOUNTAIN
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isFountain) activePillBg else Color.Transparent)
+                            .clickable {
+                                onTools(tools.copy(tool = Tool.PEN))
+                                onPenKind(PenKind.FOUNTAIN)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            FountainNibIcon,
+                            "Fountain Pen",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isFountain) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Ballpoint Pen
+                    val isBallpoint = tools.tool == Tool.PEN && tools.penKind == PenKind.BALLPOINT
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isBallpoint) activePillBg else Color.Transparent)
+                            .clickable {
+                                onTools(tools.copy(tool = Tool.PEN))
+                                onPenKind(PenKind.BALLPOINT)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            BallpointTipIcon,
+                            "Ballpoint Pen",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isBallpoint) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Highlighter
+                    val isHl = tools.tool == Tool.HIGHLIGHTER
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isHl) activePillBg else Color.Transparent)
+                            .clickable { onTools(tools.copy(tool = Tool.HIGHLIGHTER)) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            ChiselHighlighterIcon,
+                            "Highlighter",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isHl) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Eraser
+                    val isEraser = tools.tool == Tool.ERASER
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isEraser) activePillBg else Color.Transparent)
+                            .clickable { onTools(tools.copy(tool = Tool.ERASER)) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            EraserIcon,
+                            "Eraser",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isEraser) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Lasso
+                    val isLasso = tools.tool == Tool.LASSO
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isLasso) activePillBg else Color.Transparent)
+                            .clickable { onTools(tools.copy(tool = Tool.LASSO)) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            CropSelectIcon,
+                            "Lasso Select",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isLasso) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Image
+                    IconButton(onClick = onImage, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Image, "Insert picture", modifier = Modifier.size(18.dp), tint = iconNormal)
+                    }
+
+                    // Text
+                    val isText = tools.tool == Tool.TEXT
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isText) activePillBg else Color.Transparent)
+                            .clickable { onTools(tools.copy(tool = Tool.TEXT)) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.TextFields,
+                            "Text box",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isText) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Sticky Memo
+                    IconButton(onClick = onInsertSticky, modifier = Modifier.size(34.dp)) {
+                        Icon(StickyMemoIcon, "Sticky note", modifier = Modifier.size(18.dp), tint = iconNormal)
+                    }
+
+                    // Grid / Template
+                    IconButton(onClick = onPageStyle, modifier = Modifier.size(34.dp)) {
+                        Icon(GridTemplateIcon, "Page template", modifier = Modifier.size(18.dp), tint = iconNormal)
+                    }
+
+                    // Shapes
+                    val isShape = tools.tool == Tool.SHAPE
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isShape) activePillBg else Color.Transparent)
+                            .clickable { onTools(tools.copy(tool = Tool.SHAPE)) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            ShapesComboIcon,
+                            "Geometric shapes",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isShape) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Emoji / Stickers
+                    val isEmoji = tools.tool == Tool.EMOJI
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isEmoji) activePillBg else Color.Transparent)
+                            .clickable { onTools(tools.copy(tool = Tool.EMOJI)) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            EmojiSmileyIcon,
+                            "Stickers",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isEmoji) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Bookmark
+                    IconButton(onClick = onToggleBookmark, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            if (curPageBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                            "Bookmark page",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (curPageBookmarked) Color(0xFFF59E0B) else iconNormal
+                        )
+                    }
+
+                    // Laser pointer
+                    val isLaser = tools.tool == Tool.LASER
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isLaser) activePillBg else Color.Transparent)
+                            .clickable { onTools(tools.copy(tool = Tool.LASER)) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            LaserWandIcon,
+                            "Laser pointer",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isLaser) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Ruler
+                    val isRuler = tools.rulerEnabled
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isRuler) activePillBg else Color.Transparent)
+                            .clickable(onClick = onToggleRuler),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Straighten,
+                            "Ruler",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isRuler) accentBlue else iconNormal
+                        )
+                    }
+
+                    // Zoom Loupe / Minimap
+                    IconButton(onClick = onToggleMinimap, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Search, "Zoom / Map", modifier = Modifier.size(18.dp), tint = iconNormal)
+                    }
+
+                    // Divider
+                    Box(modifier = Modifier.height(18.dp).width(1.dp).background(barBorder))
+
+                    // Active Color Swatch with chevron & blue ring
+                    val curColor = if (tools.tool == Tool.HIGHLIGHTER) tools.highlighterColor else tools.penColor
+                    val isBright = (Color(curColor).red * 0.299f + Color(curColor).green * 0.587f + Color(curColor).blue * 0.114f) > 0.5f
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(curColor))
+                            .border(2.dp, accentBlue, CircleShape)
+                            .clickable(onClick = onToggleProps),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            ChevronDownIcon,
+                            "Pick color",
+                            modifier = Modifier.size(12.dp),
+                            tint = if (isBright) Color.Black else Color.White
+                        )
+                    }
+
+                    // 4 Quick Color Swatches
+                    val quickColors = listOf(
+                        0xFFD32F2F.toInt(), // Red
+                        0xFF1976D2.toInt(), // Blue
+                        0xFF388E3C.toInt(), // Green
+                        0xFFFBC02D.toInt()  // Yellow
+                    )
+                    quickColors.forEach { qc ->
+                        val isSelected = curColor == qc
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(qc))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) accentBlue else Color(0x33FFFFFF),
+                                    shape = CircleShape
+                                )
+                                .clickable {
+                                    if (tools.tool == Tool.HIGHLIGHTER) {
+                                        onTools(tools.copy(highlighterColor = qc))
+                                    } else {
+                                        onTools(tools.copy(penColor = qc))
+                                    }
+                                }
+                        )
+                    }
+
+                    // Star / Custom Color button
+                    IconButton(onClick = onCustomColor, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Star, "Custom palette", modifier = Modifier.size(18.dp), tint = Color(0xFFF1F5F9))
+                    }
+
+                    // Divider
+                    Box(modifier = Modifier.height(18.dp).width(1.dp).background(barBorder))
+
+                    // 3 Stroke Width Dots
+                    val curSize = if (tools.tool == Tool.HIGHLIGHTER) tools.highlighterSize else tools.penSize
+                    val isThin = if (tools.tool == Tool.HIGHLIGHTER) curSize <= 16f else curSize <= 3.5f
+                    val isMed = if (tools.tool == Tool.HIGHLIGHTER) curSize in 17f..32f else curSize in 3.6f..7f
+                    val isThick = if (tools.tool == Tool.HIGHLIGHTER) curSize > 32f else curSize > 7f
+
+                    // Dot 1 (Thin)
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .border(if (isThin) 2.dp else 0.dp, if (isThin) accentBlue else Color.Transparent, CircleShape)
+                            .clickable {
+                                if (tools.tool == Tool.HIGHLIGHTER) onTools(tools.copy(highlighterSize = 14f))
+                                else onTools(tools.copy(penSize = 3f))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .clip(CircleShape)
+                                .background(Color(curColor))
+                        )
+                    }
+
+                    // Dot 2 (Medium)
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .border(if (isMed) 2.dp else 0.dp, if (isMed) accentBlue else Color.Transparent, CircleShape)
+                            .clickable {
+                                if (tools.tool == Tool.HIGHLIGHTER) onTools(tools.copy(highlighterSize = 28f))
+                                else onTools(tools.copy(penSize = 5f))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Color(curColor))
+                        )
+                    }
+
+                    // Dot 3 (Thick)
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .border(if (isThick) 2.dp else 0.dp, if (isThick) accentBlue else Color.Transparent, CircleShape)
+                            .clickable {
+                                if (tools.tool == Tool.HIGHLIGHTER) onTools(tools.copy(highlighterSize = 42f))
+                                else onTools(tools.copy(penSize = 8f))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(Color(curColor))
                         )
                     }
                 }
+            }
+        }
+    }
+}
 
-                // Right Capsule: Pages overview, Search, Audio record, AI Assistant, Properties
-                Capsule {
-                    Row(
-                        Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        IconButton(onClick = onPages, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Default.GridView, "Pages overview", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = onSearch, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Default.Search, "Find on canvas", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = onToggleAudioRecord, modifier = Modifier.size(38.dp)) {
-                            Icon(
-                                if (audioState.isRecording) Icons.Default.MicOff else Icons.Default.Mic,
-                                "Record audio note",
-                                tint = if (audioState.isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        IconButton(onClick = onAi, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Default.AutoAwesome, "AI assistant", tint = Color(0xFF6965DB), modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = onToggleProps, modifier = Modifier.size(38.dp)) {
-                            Icon(
-                                TuneIcon,
-                                "Tool properties",
-                                tint = if (propsOpen) Color(0xFF6965DB) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
+/** Floating pill docked at top-right of canvas for quick page flipping and fitting view. */
+@Composable
+fun FloatingPageNavDock(
+    pageIndex: Int,
+    pageCount: Int,
+    onPrevPage: () -> Unit,
+    onNextPage: () -> Unit,
+    onFitPage: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.height(34.dp),
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xF0222326),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x33FFFFFF)),
+        shadowElevation = 6.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            IconButton(
+                onClick = onPrevPage,
+                enabled = pageIndex > 0,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Previous page",
+                    modifier = Modifier.size(15.dp),
+                    tint = if (pageIndex > 0) Color(0xFFE2E8F0) else Color(0xFF475569)
+                )
+            }
+            IconButton(
+                onClick = onFitPage,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    TargetFitIcon,
+                    contentDescription = "Fit page to screen",
+                    modifier = Modifier.size(15.dp),
+                    tint = Color(0xFFE2E8F0)
+                )
+            }
+            IconButton(
+                onClick = onNextPage,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = "Next page",
+                    modifier = Modifier.size(15.dp),
+                    tint = Color(0xFFE2E8F0)
+                )
             }
         }
     }
@@ -1758,6 +2199,132 @@ val HelpIcon: ImageVector by lazy {
         pathData = PathParser().parsePathString(
             "M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10s10,-4.48 10,-10S17.52,2 12,2z M13,19h-2v-2h2V19z M15.07,11.25l-0.9,0.92C13.45,12.9 13,13.5 13,15h-2v-0.5c0,-1.1 0.45,-2.1 1.17,-2.83l1.24,-1.26c0.37,-0.36 0.59,-0.86 0.59,-1.41c0,-1.1 -0.9,-2 -2,-2s-2,0.9 -2,2H7c0,-2.76 2.24,-5 5,-5s5,2.24 5,5c0,0.88 -0.36,1.68 -0.93,2.25z"
         ).toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val TargetFitIcon: ImageVector by lazy {
+    ImageVector.Builder("TargetFit", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M12,8c-2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4 -1.79,-4 -4,-4zm0,6c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2 2,0.9 2,2 -0.9,2 -2,2z M5,15H3v4c0,1.1 0.9,2 2,2h4v-2H5v-4zM5,5h4V3H5c-1.1,0 -2,0.9 -2,2v4h2V5zm14,-2h-4v2h4v4h2V5c0,-1.1 -0.9,-2 -2,-2zm0,16h-4v2h4c1.1,0 2,-0.9 2,-2v-4h-2v4z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val ReadingBookIcon: ImageVector by lazy {
+    ImageVector.Builder("ReadingBook", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M18,2H6c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM6,4h5v8l-2.5,-1.5L6,12V4z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val StylusPenIcon: ImageVector by lazy {
+    ImageVector.Builder("StylusPen", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zm-1,14.5v-2.28l6.19,-6.18 2.28,2.28L13.28,16.5H11zm7.42,-7.42l-1.42,-1.42 1,-1c0.39,-0.39 1.02,-0.39 1.41,0l1,1c0.39,0.39 0.39,1.02 0,1.41l-0.99,1.01z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val LayersGridIcon: ImageVector by lazy {
+    ImageVector.Builder("LayersGrid", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M11.99,18.54l-7.37,-5.73L3,14.07l9,7 9,-7 -1.63,-1.27 -7.38,5.74zM12,16l7.36,-5.73L21,9.07l-9,-7 -9,7 1.63,1.27L12,16z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val DualSplitIcon: ImageVector by lazy {
+    ImageVector.Builder("DualSplit", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M19,3H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V5c0,-1.1 -0.9,-2 -2,-2zm-8,16H5V5h6v14zm8,0h-6V5h6v14z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val CameraScanIcon: ImageVector by lazy {
+    ImageVector.Builder("CameraScan", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M12,12m-3.2,0a3.2,3.2 0 1,0 6.4,0a3.2,3.2 0 1,0 -6.4,0 M9,2L7.17,4H4c-1.1,0 -2,0.9 -2,2v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2h-3.17L15,2H9z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val CloudSyncIcon: ImageVector by lazy {
+    ImageVector.Builder("CloudSync", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M19.35,10.04C18.67,6.59 15.64,4 12,4 9.11,4 6.6,5.64 5.35,8.04 2.34,8.36 0,10.91 0,14c0,3.31 2.69,6 6,6h13c2.76,0 5,-2.24 5,-5 0,-2.64 -2.05,-4.78 -4.65,-4.96z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val CropSelectIcon: ImageVector by lazy {
+    ImageVector.Builder("CropSelect", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M3,5v4h2V5h4V3H5c-1.1,0 -2,0.9 -2,2zm2,10H3v4c0,1.1 0.9,2 2,2h4v-2H5v-4zm14,4h-4v2h4c1.1,0 2,-0.9 2,-2v-4h-2v4zm0,-14h-4V3h4c1.1,0 2,0.9 2,2v4h-2V5z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val FountainNibIcon: ImageVector by lazy {
+    ImageVector.Builder("FountainNib", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M14.06,2.94c-0.39,-0.39 -1.02,-0.39 -1.41,0L3.13,12.46c-0.19,0.19 -0.29,0.44 -0.29,0.71V17c0,0.55 0.45,1 1,1h3.83c0.27,0 0.52,-0.11 0.71,-0.29l9.52,-9.52c0.39,-0.39 0.39,-1.02 0,-1.41L14.06,2.94z M7.41,16H5v-2.41l8.59,-8.59 2.41,2.41L7.41,16z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val BallpointTipIcon: ImageVector by lazy {
+    ImageVector.Builder("BallpointTip", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val ChiselHighlighterIcon: ImageVector by lazy {
+    ImageVector.Builder("ChiselHighlighter", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M16.56,2.44L14.12,0 3.32,10.8c-0.78,0.78 -0.78,2.05 0,2.83L6.15,16.46 2.03,20.58c-0.39,0.39 -0.39,1.02 0,1.41 0.2,0.2 0.45,0.29 0.71,0.29 0.26,0 0.51,-0.1 0.71,-0.29l4.12,-4.12 2.83,2.83c0.78,0.78 2.05,0.78 2.83,0L24.04,9.9 21.6,7.46 16.56,2.44z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val StickyMemoIcon: ImageVector by lazy {
+    ImageVector.Builder("StickyMemo", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M19,3H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h10l6,-6V5c0,-1.1 -0.9,-2 -2,-2zm-5,16H5V5h14v9h-5v5z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val GridTemplateIcon: ImageVector by lazy {
+    ImageVector.Builder("GridTemplate", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M20,10V8h-4V4h-2v4h-4V4H8v4H4v2h4v4H4v2h4v4h2v-4h4v4h2v-4h4v-2h-4v-4H20zM14,14h-4v-4h4V14z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val ShapesComboIcon: ImageVector by lazy {
+    ImageVector.Builder("ShapesCombo", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M12,2l-5.5,9h11L12,2zm0,3.84L13.93,9h-3.86L12,5.84zM17.5,13c-2.49,0 -4.5,2.01 -4.5,4.5s2.01,4.5 4.5,4.5 4.5,-2.01 4.5,-4.5 -2.01,-4.5 -4.5,-4.5zm0,7c-1.38,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5 2.5,1.12 2.5,2.5 -1.12,2.5 -2.5,2.5zM3,21.5h8v-8H3v8zm2,-6h4v4H5v-4z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val EmojiSmileyIcon: ImageVector by lazy {
+    ImageVector.Builder("EmojiSmiley", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M11.99,2C6.47,2 2,6.48 2,12s4.47,10 9.99,10C17.52,22 22,17.52 22,12S17.52,2 11.99,2zM12,20c-4.42,0 -8,-3.58 -8,-8s3.58,-8 8,-8 8,3.58 8,8 -3.58,8 -8,8zm3.5,-9c0.83,0 1.5,-0.67 1.5,-1.5S16.33,8 15.5,8 14,8.67 14,9.5s0.67,1.5 1.5,1.5zm-7,0c0.83,0 1.5,-0.67 1.5,-1.5S9.33,8 8.5,8 7,8.67 7,9.5 7.67,11 8.5,11zm3.5,6.5c2.33,0 4.31,-1.46 5.11,-3.5H6.89c0.8,2.04 2.78,3.5 5.11,3.5z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val LaserWandIcon: ImageVector by lazy {
+    ImageVector.Builder("LaserWand", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M19,10.5V6h-4.5L12,3.5 9.5,6H5v4.5L2.5,13 5,15.5V20h4.5l2.5,2.5 2.5,-2.5H19v-4.5l2.5,-2.5L19,10.5z M12,16.5c-2.49,0 -4.5,-2.01 -4.5,-4.5s2.01,-4.5 4.5,-4.5 4.5,2.01 4.5,4.5 -2.01,4.5 -4.5,4.5z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val ChevronDownIcon: ImageVector by lazy {
+    ImageVector.Builder("ChevronDown", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M7.41,8.59L12,13.17l4.59,-4.58L18,10l-6,6l-6,-6l1.41,-1.41z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val ChevronUpIcon: ImageVector by lazy {
+    ImageVector.Builder("ChevronUp", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString("M7.41,15.41L12,10.83l4.59,4.58L18,14l-6,-6l-6,6z").toNodes(),
         fill = SolidColor(Color.Black),
     ).build()
 }
