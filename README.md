@@ -88,14 +88,15 @@ Or view directly in the browser: [GitHub Actions Builds](https://github.com/Anik
 ### 3. Download the Built APK
 
 Artifacts available from each successful build:
-- `NoteTaker-apk`: Contains only `app-release.apk`
-- `NoteTaker-apks`: Contains all build outputs (`app-release.apk` and `app-debug.apk`)
+- `NoteTaker-apk`: Contains the optimized `app-release.apk`
+- `NoteTaker-apks`: Contains the release APK (for compatibility with legacy download scripts)
 
 ```bash
 rm -rf /tmp/notetaker-apk
 
 # Download release APK directly
-gh run download <run-id> -R Anik-tB/notetaker -n NoteTaker-apk -D /tmp/notetaker-apk
+RUN=$(gh run list -R Anik-tB/notetaker -b main -s success -L 1 --json databaseId -q '.[0].databaseId')
+gh run download "$RUN" -R Anik-tB/notetaker -n NoteTaker-apk -D /tmp/notetaker-apk
 
 # Verify downloaded APK
 ls -la /tmp/notetaker-apk/app-release.apk
@@ -202,14 +203,15 @@ The web client (`web/`) is an Excalidraw-style vector whiteboard with live colla
 - **Dynamic Viewport Inset**: Topbar-aware camera positioning (`topInset`) keeping note pages floating neatly below the fixed topbar with comfortable breathing room across desktop and mobile viewports.
 - **Dual-Pass Gaussian Drop Shadow**: Photorealistic ambient contact halo and directional key elevation shadow with adaptive contrast for light/dark desk and paper modes plus crisp edge framing.
 - **Tool Locking**: Click the padlock tool icon (or double-click any tool) to lock the active tool for continuous drawing without switching back to selection.
-- **Custom Pen Cursor**: Dynamic pen icon with live ink-tip indicator synchronized to mouse and stylus input.
+- **Custom Pixel Art Pen Cursor**: Distinctive pixel-art pen cursor with live tip indicator matching user stylus/mouse movement.
+- **Advanced Text Boxes**: Multi-handle controls supporting both horizontal box-width resizing with auto-wrapping (side handle) and proportional font size scaling (corner handle).
 - **Canvas Customization**: 5 canvas background swatches with dark mode support; Light, Dark, and System theme switches.
 - **Import & Export**:
   - **Open / Import**: Supports `.notetaker`, `.excalidraw`, `.json` vector files, and `.pdf` documents.
   - **Export**: Instant export to PNG, vector PDF, or JSON format.
 - **Navigation**: Integrated interactive minimap navigator with live viewport indicator and pan/zoom coordinates.
 - **Offline PWA**: Service Worker caching (`sw.js`, cache `v41`) enables full offline editing, background syncing, and standalone desktop installation.
-- **Live Supabase Sync**: Real-time vector stroke synchronization, collaborator presence indicators, and live multiplayer cursors.
+- **Zero-Jank Live Supabase Sync**: Real-time vector stroke synchronization, collaborator presence indicators, multiplayer cursors, and conflict-free background serialization.
 
 ---
 
@@ -269,13 +271,14 @@ The Xiaomi Focus Pen sends Bluetooth key events (default keycode `157`). By defa
 | **Straightedge Ruler** | Acrylic straightedge with metric millimeter/centimeter scale ticks, 360° rotation dial with 45° magnetic snap, 0 ms front-buffered edge constraint. |
 | **Lecture Audio Sync** | Synchronized audio recording (AAC `.m4a`); per-stroke timestamp indexing; tap any handwritten stroke to jump playback to that moment; interactive scrubber. |
 | **Eraser** | Object/whole-stroke erasing or precision pixel erasing; adjustable size slider; "highlighter only" filter mode. |
-| **Palm Rejection** | Multi-touch rejection: pen draws while fingers navigate, pinch-zoom, and pan; hovering stylus suppresses stray capacitive touches. |
+| **Palm Rejection** | Multi-touch rejection: pen draws while fingers navigate, pinch-zoom, and pan; hovering stylus suppresses stray capacitive touches; strict rejection in Lasso and Shape modes when "Finger drawing" is disabled so hands freely scroll instead of making unwanted selections. |
+| **Typography & Text Editing** | Professional text box manipulation: dual-mode bounding box with side-handle for horizontal width reflow and corner-handle for proportional font-size scaling; rich font, size, and color presets across Pad and Web. |
 | **PDF Annotation** | Import multi-page PDFs; hierarchical Table of Contents (TOC) outline tree with jump-to-chapter; vector ink overlays; text search within PDFs. |
 | **Document Scanner** | Integrated camera document scanner with edge perspective correction. |
 | **On-Device OCR** | Offline handwriting recognition via Google ML Kit (including English, Bengali, and multi-language support). |
 | **AI Study Assistant** | Summarization, quiz generation, study flashcards, note cleanup, and query assistant (Claude API integration via personal API key). |
 | **Export Formats** | High-fidelity vector PDF export (infinite pages automatically sliced into A4 sheets), PNG image export, and JSON backups. |
-| **Cloud Collaboration** | Real-time Supabase integration with live cursors, remote stroke streaming, and conflict-free local caching. |
+| **Cloud Collaboration** | Real-time Supabase integration with multiplayer presence, live wet-ink streaming, deferred mid-stroke relayouts/redraws, and asynchronous JSON serialization on background dispatchers for completely stutter-free writing. |
 
 ---
 
