@@ -160,7 +160,22 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             field = value
             if (old.tool != value.tool) finishTextEdit()
             if (old.tool != value.tool && value.tool != Tool.LASSO) clearSelection()
+            if (old.fingerDrawing != value.fingerDrawing) {
+                hovering = false
+                lastStylusTime = 0L
+                lastHoverTime = 0L
+                if (mode == Mode.IGNORE) mode = Mode.NONE
+            }
             surface.invalidate()
+        }
+
+    /** Dual-page spread mode for tablet landscape reading & editing. */
+    var dualPageMode = false
+        set(value) {
+            if (field != value) {
+                field = value
+                relayout()
+            }
         }
 
     /** Read-only mode: the pen scrolls instead of writing. */
@@ -266,7 +281,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             }
         }
 
-    fun minY(): Float = -topInset - 32f * density
+    fun minY(): Float = -topInset - 48f * density
 
     fun maxY(): Float {
         val ch = docHeight * zoom
@@ -346,11 +361,35 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val pages = session?.pages ?: emptyList()
         val anchorDocY = (camY + (height + topInset) / 2f) / zoom
         val anchorDocX = (camX + width / 2f) / zoom
-        docWidth = pages.maxOfOrNull { it.width } ?: PageSizes.A4_W
-        fitWidth = pages.filter { !it.infinite }.maxOfOrNull { it.width } ?: PageSizes.A4_W
-        var y = 0f
-        slots = pages.map { p -> Slot(p, (docWidth - p.width) / 2f, y).also { y += p.height + gap } }
-        docHeight = y
+        if (dualPageMode && pages.size > 1) {
+            val maxWidth = pages.maxOfOrNull { it.width } ?: PageSizes.A4_W
+            val pairWidth = maxWidth * 2f + gap
+            docWidth = pairWidth
+            fitWidth = pairWidth
+            var y = 0f
+            val sList = ArrayList<Slot>()
+            var i = 0
+            while (i < pages.size) {
+                val p1 = pages[i]
+                val p2 = pages.getOrNull(i + 1)
+                val rowH = max(p1.height, p2?.height ?: 0f)
+                val left1 = (pairWidth - (p1.width + (p2?.width ?: 0f) + (if (p2 != null) gap else 0f))) / 2f
+                sList.add(Slot(p1, left1, y))
+                if (p2 != null) {
+                    sList.add(Slot(p2, left1 + p1.width + gap, y))
+                }
+                y += rowH + gap
+                i += 2
+            }
+            slots = sList
+            docHeight = y
+        } else {
+            docWidth = pages.maxOfOrNull { it.width } ?: PageSizes.A4_W
+            fitWidth = pages.filter { !it.infinite }.maxOfOrNull { it.width } ?: PageSizes.A4_W
+            var y = 0f
+            slots = pages.map { p -> Slot(p, (docWidth - p.width) / 2f, y).also { y += p.height + gap } }
+            docHeight = y
+        }
         val ids = pages.mapTo(HashSet()) { it.id }
         for (p in pages) {
             val n = nodes[p.id] ?: continue
@@ -364,7 +403,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (width > 0) {
             updateFit()
             if (!centeredOnce) {
-                camY = -topInset
+                camY = -topInset - 20f * density
                 if (pages.isNotEmpty()) {
                     camX = (docWidth * zoom - width) / 2f
                     centeredOnce = true
@@ -571,10 +610,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     // ------------------------------------------------------------------ drawing
 
     private val paperPaint = Paint()
-    // Blurred shadow layers cost the GPU ~5 ms/frame on a page-sized rect; two flat offset
-    // rects look almost the same and are free.
-    private val shadowPaint = Paint().apply { color = 0x10000000 }
-    private val shadowPaint2 = Paint().apply { color = 0x0A000000 }
+    // Multi-layer drop shadow and crisp page outline for clear boundary separation from desk
+    private val shadowPaint = Paint().apply { color = 0x24000000 }
+    private val shadowPaint2 = Paint().apply { color = 0x14000000 }
+    private val pageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val paperPaint2 = Paint()
     private val pageRadius: Float = 16f
     private val pageLocalRect = RectF()
@@ -619,6 +658,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var rulerInitialized = false
     private var rulerDragging = false
     private var rulerRotating = false
+    private var rulerTwoFinger = false
+    private var rulerPointerId1 = -1
+    private var rulerPointerId2 = -1
+    private var rulerTwoFingerInitialAngle = 0f
+    private var rulerTwoFingerMidX = 0f
+    private var rulerTwoFingerMidY = 0f
     private var rulerLastTouchX = 0f
     private var rulerLastTouchY = 0f
     private var rulerDownAngle = 0f
@@ -749,12 +794,20 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 pageToScreen(slot, m1)
                 canvas.save()
                 canvas.concat(m1)
-                val sh = 1.5f / zoom * density
+                val sh = 3.5f / zoom * density
                 val pr = pageRadius
-                canvas.drawRoundRect(-sh, 0f, page.width + sh, page.height + sh * 2.5f, pr + sh, pr + sh, shadowPaint)
-                canvas.drawRoundRect(-sh * 0.5f, 0f, page.width + sh * 0.5f, page.height + sh * 1.2f, pr + sh * 0.5f, pr + sh * 0.5f, shadowPaint2)
+                val isDark = PaperColors.isDark(deskColor)
+                shadowPaint.color = if (isDark) 0x66000000.toInt() else 0x24000000.toInt()
+                shadowPaint2.color = if (isDark) 0x40000000.toInt() else 0x14000000.toInt()
+                // Drop shadow on all sides with extra downward drop
+                canvas.drawRoundRect(-sh, -sh * 0.5f, page.width + sh, page.height + sh * 2f, pr + sh, pr + sh, shadowPaint)
+                canvas.drawRoundRect(-sh * 0.5f, -sh * 0.25f, page.width + sh * 0.5f, page.height + sh * 1.2f, pr + sh * 0.5f, pr + sh * 0.5f, shadowPaint2)
                 paperPaint2.color = page.paperColor
                 canvas.drawRoundRect(0f, 0f, page.width, page.height, pr, pr, paperPaint2)
+                // Crisp border outline so the paper is unmistakably separated from the desk
+                pageBorderPaint.color = if (isDark) 0x2BFFFFFF.toInt() else 0x1C000000.toInt()
+                pageBorderPaint.strokeWidth = 1f / zoom * density
+                canvas.drawRoundRect(0f, 0f, page.width, page.height, pr, pr, pageBorderPaint)
                 pageLocalRect.set(0f, 0f, page.width, page.height)
                 pageLocalClipPath.reset()
                 pageLocalClipPath.addRoundRect(pageLocalRect, pr, pr, Path.Direction.CW)
@@ -1128,7 +1181,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         return t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER
     }
 
-    private fun stylusRecent(time: Long) = hovering || time - lastStylusTime < 600
+    private var lastHoverTime = 0L
+
+    private fun stylusRecent(time: Long): Boolean {
+        if (tools.fingerDrawing) return false // User enabled finger drawing; don't block finger strokes
+        val isHoveringNow = hovering && (time - lastHoverTime < 200)
+        return isHoveringNow || (time - lastStylusTime < 250)
+    }
 
     // ---- Xiaomi Focus Pen button: arrives as a key (NUMPAD_ADD) from a separate Bluetooth device.
     private var penKeyHeld = false
@@ -1191,14 +1250,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     if (isDrawing && (nearTop || nearBot)) {
                         rulerActiveEdge = if (nearTop) -1 else 1
                     } else if (!isPen(e, idx)) {
-                        if (kotlin.math.hypot(local.x.toDouble(), local.y.toDouble()) <= 35f * density) {
+                        rulerPointerId1 = e.getPointerId(idx)
+                        rulerLastTouchX = e.getX(idx)
+                        rulerLastTouchY = e.getY(idx)
+                        if (kotlin.math.hypot(local.x.toDouble(), local.y.toDouble()) <= 42f * density) {
                             rulerRotating = true
                             rulerDownAngle = rulerAngleDeg - Math.toDegrees(Math.atan2((e.getY(idx) - rulerY).toDouble(), (e.getX(idx) - rulerX).toDouble())).toFloat()
                             return true
-                        } else if (kotlin.math.abs(local.x) <= rulerHalfLength && kotlin.math.abs(local.y) <= rulerHalfWidth) {
+                        } else if (kotlin.math.abs(local.x) <= rulerHalfLength + 10f * density && kotlin.math.abs(local.y) <= rulerHalfWidth + 10f * density) {
                             rulerDragging = true
-                            rulerLastTouchX = e.getX(idx)
-                            rulerLastTouchY = e.getY(idx)
                             return true
                         }
                     }
@@ -1217,6 +1277,25 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                if (tools.rulerEnabled && !isPen(e, idx) && e.pointerCount >= 2) {
+                    val p0 = pointToRuler(e.getX(0), e.getY(0))
+                    val p1 = pointToRuler(e.getX(1), e.getY(1))
+                    val p0On = kotlin.math.abs(p0.x) <= rulerHalfLength + 30f * density && kotlin.math.abs(p0.y) <= rulerHalfWidth + 30f * density
+                    val p1On = kotlin.math.abs(p1.x) <= rulerHalfLength + 30f * density && kotlin.math.abs(p1.y) <= rulerHalfWidth + 30f * density
+                    if (p0On || p1On || rulerDragging || rulerRotating) {
+                        rulerTwoFinger = true
+                        rulerDragging = false
+                        rulerRotating = false
+                        rulerPointerId1 = e.getPointerId(0)
+                        rulerPointerId2 = e.getPointerId(1)
+                        rulerTwoFingerMidX = (e.getX(0) + e.getX(1)) / 2f
+                        rulerTwoFingerMidY = (e.getY(0) + e.getY(1)) / 2f
+                        val angle = Math.toDegrees(Math.atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
+                        rulerTwoFingerInitialAngle = rulerAngleDeg - angle
+                        overlayView.invalidate()
+                        return true
+                    }
+                }
                 when {
                     isPen(e, idx) && mode in setOf(Mode.IGNORE, Mode.GESTURE, Mode.NONE) -> {
                         if (mode == Mode.GESTURE) endGesture(e, cancelled = true)
@@ -1241,16 +1320,38 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 }
             }
             MotionEvent.ACTION_MOVE -> {
+                if (rulerTwoFinger) {
+                    val i1 = e.findPointerIndex(rulerPointerId1)
+                    val i2 = e.findPointerIndex(rulerPointerId2)
+                    if (i1 >= 0 && i2 >= 0) {
+                        val midX = (e.getX(i1) + e.getX(i2)) / 2f
+                        val midY = (e.getY(i1) + e.getY(i2)) / 2f
+                        rulerX += (midX - rulerTwoFingerMidX)
+                        rulerY += (midY - rulerTwoFingerMidY)
+                        rulerTwoFingerMidX = midX
+                        rulerTwoFingerMidY = midY
+                        val angle = Math.toDegrees(Math.atan2((e.getY(i2) - e.getY(i1)).toDouble(), (e.getX(i2) - e.getX(i1)).toDouble())).toFloat()
+                        var newAngle = (angle + rulerTwoFingerInitialAngle) % 360f
+                        if (newAngle < 0f) newAngle += 360f
+                        val nearest = kotlin.math.round(newAngle / 45f) * 45f
+                        if (kotlin.math.abs(newAngle - nearest) < 3.5f) newAngle = nearest
+                        rulerAngleDeg = newAngle
+                        overlayView.invalidate()
+                        return true
+                    }
+                }
                 if (rulerDragging) {
-                    val dx = e.getX(idx) - rulerLastTouchX
-                    val dy = e.getY(idx) - rulerLastTouchY
+                    val i = e.findPointerIndex(rulerPointerId1).takeIf { it >= 0 } ?: idx
+                    val dx = e.getX(i) - rulerLastTouchX
+                    val dy = e.getY(i) - rulerLastTouchY
                     rulerX += dx; rulerY += dy
-                    rulerLastTouchX = e.getX(idx); rulerLastTouchY = e.getY(idx)
+                    rulerLastTouchX = e.getX(i); rulerLastTouchY = e.getY(i)
                     overlayView.invalidate()
                     return true
                 }
                 if (rulerRotating) {
-                    val curAngle = Math.toDegrees(Math.atan2((e.getY(idx) - rulerY).toDouble(), (e.getX(idx) - rulerX).toDouble())).toFloat()
+                    val i = e.findPointerIndex(rulerPointerId1).takeIf { it >= 0 } ?: idx
+                    val curAngle = Math.toDegrees(Math.atan2((e.getY(i) - rulerY).toDouble(), (e.getX(i) - rulerX).toDouble())).toFloat()
                     var newAngle = (curAngle + rulerDownAngle) % 360f
                     if (newAngle < 0f) newAngle += 360f
                     val nearest = kotlin.math.round(newAngle / 45f) * 45f
@@ -1262,6 +1363,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 if (mode == Mode.GESTURE) gesture(e) else penMove(e)
             }
             MotionEvent.ACTION_POINTER_UP -> {
+                if (rulerTwoFinger) {
+                    rulerTwoFinger = false
+                    val liftedId = e.getPointerId(idx)
+                    val remainingId = if (liftedId == rulerPointerId1) rulerPointerId2 else rulerPointerId1
+                    val remIdx = e.findPointerIndex(remainingId)
+                    if (remIdx >= 0) {
+                        rulerDragging = true
+                        rulerPointerId1 = remainingId
+                        rulerLastTouchX = e.getX(remIdx)
+                        rulerLastTouchY = e.getY(remIdx)
+                    }
+                }
                 if (mode == Mode.GESTURE) gesture(e)
                 else if (e.getPointerId(idx) == activePointer) {
                     penUp(e, cancelled = e.flags and MotionEvent.FLAG_CANCELED != 0)
@@ -1269,7 +1382,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 }
             }
             MotionEvent.ACTION_UP -> {
-                rulerDragging = false; rulerRotating = false
+                rulerTwoFinger = false; rulerDragging = false; rulerRotating = false
+                rulerPointerId1 = -1; rulerPointerId2 = -1
                 if (mode == Mode.GESTURE) endGesture(e, cancelled = false)
                 else if (e.getPointerId(idx) == activePointer) penUp(e, cancelled = e.flags and MotionEvent.FLAG_CANCELED != 0)
                 if (isPen(e, idx)) lastStylusTime = e.eventTime
@@ -1277,7 +1391,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 activePointer = -1
             }
             MotionEvent.ACTION_CANCEL -> {
-                rulerDragging = false; rulerRotating = false
+                rulerTwoFinger = false; rulerDragging = false; rulerRotating = false
+                rulerPointerId1 = -1; rulerPointerId2 = -1
                 if (mode == Mode.GESTURE) endGesture(e, cancelled = true) else penUp(e, cancelled = true)
                 mode = Mode.NONE
                 activePointer = -1
@@ -1293,16 +1408,21 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
             requestUnbufferedDispatch(e)
         }
-        if (isStylus) lastStylusTime = e.eventTime
+        if (isStylus) {
+            lastStylusTime = e.eventTime
+            lastHoverTime = e.eventTime
+        }
         hoverButtons = e.buttonState
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 hovering = true
+                lastHoverTime = e.eventTime
                 cursorX = e.x; cursorY = e.y
                 reportCursor(e.x, e.y)
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
                 hovering = false
+                lastHoverTime = 0L
                 cursorX = -1f
                 cursorY = -1f
             }
@@ -2516,6 +2636,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
         onItemsAdded?.invoke(slot.page.id, listOf(item))
         listener?.onStickyEdit(slot.page.id, item)
+    }
+
+    /** Adds an emoji sticker or stamp in the middle of the view, selected. */
+    fun insertSticker(emoji: String, size: Float = 42f) {
+        val slot = currentSlot() ?: return
+        val c = toPage(slot, width / 2f, height / 2f)
+        val x = (c.x - size).coerceIn(20f, (slot.page.width - size * 2f).coerceAtLeast(20f))
+        val y = (c.y - size).coerceIn(20f, (slot.page.height - size * 2f).coerceAtLeast(20f))
+        val item = TextItem(newItemId(), x, y, size * 2.2f, emoji, size, 0xFF000000.toInt(), false, textFont)
+        session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
+        onItemsAdded?.invoke(slot.page.id, listOf(item))
+        select(slot.page.id, listOf(item))
     }
 
     /** Places an image on the current page, centred, and selects it so it can be moved/resized. */

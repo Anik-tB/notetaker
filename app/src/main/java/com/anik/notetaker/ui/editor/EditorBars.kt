@@ -371,6 +371,7 @@ fun EditorTopBar(
     onToggleBookmark: () -> Unit = {},
     onPageStyle: () -> Unit = {},
     onInsertSticky: () -> Unit = {},
+    onInsertSticker: (String) -> Unit = {},
     onSplitScreen: () -> Unit = {},
     onToggleCollapse: () -> Unit = {},
     onToggleMinimap: () -> Unit = {},
@@ -805,14 +806,61 @@ fun EditorTopBar(
                         }
                     }
 
-                    // Emoji / Stickers
-                    IconButton(onClick = onInsertSticky, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            EmojiSmileyIcon,
-                            "Stickers & Memo",
-                            modifier = Modifier.size(18.dp),
-                            tint = iconNormal
-                        )
+                    // Emoji / Stickers flyout
+                    var emojiPickerOpen by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { emojiPickerOpen = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                EmojiSmileyIcon,
+                                "Stickers & Stamps",
+                                modifier = Modifier.size(18.dp),
+                                tint = iconNormal
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = emojiPickerOpen,
+                            onDismissRequest = { emojiPickerOpen = false },
+                            modifier = Modifier
+                                .background(barBg)
+                                .border(1.dp, barBorder, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Stickers & Stamps",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+                                    color = textPrimary,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                                val stickerRows = listOf(
+                                    listOf("⭐", "❤️", "👍", "👎", "✅", "❌"),
+                                    listOf("📌", "💡", "🎯", "🔥", "🎉", "🚀"),
+                                    listOf("⚠️", "❓", "💯", "✨", "🏆", "🎨"),
+                                    listOf("📅", "⏰", "🔔", "📝", "📚", "🎓")
+                                )
+                                stickerRows.forEach { rowEmojis ->
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        rowEmojis.forEach { emoji ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        onInsertSticker(emoji)
+                                                        emojiPickerOpen = false
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(emoji, fontSize = 20.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Bookmark
@@ -2036,12 +2084,12 @@ fun ExcalidrawPropertiesPanel(
 fun BottomHistoryZoomDock(
     zoomPercent: Int,
     minimapOpen: Boolean,
-    canUndo: Boolean,
-    canRedo: Boolean,
     onZoomClick: () -> Unit,
     onToggleMinimap: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
+    canUndo: Boolean = false,
+    canRedo: Boolean = false,
+    onUndo: () -> Unit = {},
+    onRedo: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isDark = isAppDark
@@ -2055,7 +2103,7 @@ fun BottomHistoryZoomDock(
         Row(
             Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Box(
                 Modifier
@@ -2087,13 +2135,6 @@ fun BottomHistoryZoomDock(
                     modifier = Modifier.size(18.dp),
                     tint = if (minimapOpen) minimapActiveTint else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-            VerticalDivider(Modifier.height(18.dp).padding(horizontal = 2.dp))
-            IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.AutoMirrored.Filled.Undo, "Undo", modifier = Modifier.size(18.dp))
-            }
-            IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.AutoMirrored.Filled.Redo, "Redo", modifier = Modifier.size(18.dp))
             }
         }
     }

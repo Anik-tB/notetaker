@@ -342,9 +342,15 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         }
     }
     LaunchedEffect(tools) { view.tools = tools }
+    LaunchedEffect(pages) {
+        val list = pages ?: return@LaunchedEffect
+        if (list.isNotEmpty()) {
+            session.setPages(list)
+        }
+    }
     val pagePaper = pages?.getOrNull(pageIndex)?.paperColor ?: PaperColors.WHITE
     val isPageDark = PaperColors.isDark(pagePaper)
-    val desk = if (isPageDark) 0xFF16181C.toInt() else 0xFFF2F3F5.toInt()
+    val desk = if (isPageDark) 0xFF181A1F.toInt() else 0xFFE2E8F0.toInt()
     LaunchedEffect(desk) { view.deskColor = desk }
     LaunchedEffect(readOnly) { view.readOnly = readOnly }
 
@@ -483,7 +489,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     view.topInset = topbarBottomPx + with(density) { 12.dp.toPx() }
                 }
         ) {
-            val curPage = view.currentPage ?: session.pages.getOrNull(pageIndex)
+            val curPage = pages?.getOrNull(pageIndex) ?: session.pages.getOrNull(pageIndex)
             EditorTopBar(
                 title = notebook?.title ?: "",
                 pageLabel = if (pageCount > 0) "Page ${pageIndex + 1} of $pageCount" else "",
@@ -567,7 +573,14 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 },
                 onPageStyle = { styleFor = curPage },
                 onInsertSticky = { view.insertSticky(com.anik.notetaker.ink.StickyItem.COLORS[0]) },
-                onSplitScreen = { toast("Split-screen compare view") },
+                onInsertSticker = { sticker ->
+                    view.insertSticker(sticker)
+                    toast("Sticker added")
+                },
+                onSplitScreen = {
+                    view.dualPageMode = !view.dualPageMode
+                    toast(if (view.dualPageMode) "Dual page view (2-page spread)" else "Single page view")
+                },
                 onToggleCollapse = { toolbarCollapsed = !toolbarCollapsed },
                 onToggleMinimap = { showMinimap = !showMinimap },
                 onCloud = { showCollab = true }
@@ -579,7 +592,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 },
                 onSeek = { audioManager.seekTo(it) },
                 onStopRecord = { audioManager.stopRecording() },
-                onClose = { audioManager.stopPlayback() }
+                onClose = { audioManager.dismissAudioBar() }
             )
         }
 
@@ -667,31 +680,9 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 }
             }
 
-            val curPage = view.currentPage ?: session.pages.getOrNull(pageIndex)
+            val curPage = pages?.getOrNull(pageIndex) ?: session.pages.getOrNull(pageIndex)
             val curPaperColor = curPage?.paperColor ?: com.anik.notetaker.data.PaperColors.WHITE
             val propsTopClearance = if (toolbarCollapsed) 56.dp else 98.dp
-
-            FloatingPageNavDock(
-                pageIndex = pageIndex,
-                pageCount = pageCount,
-                onPrevPage = {
-                    if (pageIndex > 0) view.scrollToPage(pageIndex - 1, smooth = true)
-                },
-                onNextPage = {
-                    if (pageIndex < pageCount - 1) {
-                        view.scrollToPage(pageIndex + 1, smooth = true)
-                    } else {
-                        addPageAfter(null)
-                    }
-                },
-                onFitPage = {
-                    view.setZoomPercent(100)
-                },
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(end = 14.dp, top = if (toolbarCollapsed) 12.dp else 98.dp)
-            )
 
             if (showProps) {
                 Box(
@@ -767,12 +758,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     BottomHistoryZoomDock(
                         zoomPercent = zoom,
                         minimapOpen = showMinimap,
-                        canUndo = canUndo,
-                        canRedo = canRedo,
                         onZoomClick = { zoomMenu = true },
-                        onToggleMinimap = { showMinimap = !showMinimap },
-                        onUndo = { session.undo() },
-                        onRedo = { session.redo() }
+                        onToggleMinimap = { showMinimap = !showMinimap }
                     )
                 }
                 DropdownMenu(zoomMenu, { zoomMenu = false }) {
@@ -816,19 +803,39 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             }
 
             if (showPages) {
-                Box(Modifier.align(Alignment.CenterEnd)) {
-                    PagesPanel(
-                        session = session, pages = pages.orEmpty(), currentIndex = pageIndex, versions = versions,
-                        onGo = { view.scrollToPage(it, smooth = true) },
-                        onAddAfter = { addPageAfter(it) },
-                        onDuplicate = { p -> scope.launch { session.saveNow(); pendingScrollTo = repo.duplicatePage(p).id } },
-                        onMove = { from, to -> scope.launch { repo.movePage(notebookId, from, to) } },
-                        onStyle = { styleFor = it },
-                        onClear = { session.clearPage(it.id) },
-                        onBookmark = { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } },
-                        onDelete = { deleteFor = it },
-                        onClose = { showPages = false },
-                    )
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                            onClick = { showPages = false }
+                        )
+                ) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                            .padding(top = 96.dp, bottom = 16.dp, end = 12.dp)
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                                onClick = {} // prevent click through
+                            )
+                    ) {
+                        PagesPanel(
+                            session = session, pages = pages.orEmpty(), currentIndex = pageIndex, versions = versions,
+                            onGo = { view.scrollToPage(it, smooth = true) },
+                            onAddAfter = { addPageAfter(it) },
+                            onDuplicate = { p -> scope.launch { session.saveNow(); pendingScrollTo = repo.duplicatePage(p).id } },
+                            onMove = { from, to -> scope.launch { repo.movePage(notebookId, from, to) } },
+                            onStyle = { styleFor = it },
+                            onClear = { session.clearPage(it.id) },
+                            onBookmark = { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } },
+                            onDelete = { deleteFor = it },
+                            onClose = { showPages = false },
+                        )
+                    }
                 }
             }
             if (showAi) {

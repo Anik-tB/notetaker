@@ -244,6 +244,20 @@ class AudioSyncManager(
         _state.value = _state.value.copy(isPlaying = false, playPositionMs = 0L)
     }
 
+    /** Dismiss the audio playback/recording bar completely. */
+    fun dismissAudioBar() {
+        if (_state.value.isRecording) {
+            stopRecording()
+        }
+        stopPlayback()
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            isRecording = false,
+            activeSession = null,
+            playPositionMs = 0L
+        )
+    }
+
     fun selectSession(session: AudioSessionInfo) {
         if (_state.value.activeSession?.id != session.id) {
             stopPlayback()
