@@ -160,7 +160,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     /** 0…1 when the busy job knows how far it is (PDF export), else null (spinner bar). */
     var busyFrac by remember { mutableStateOf<Float?>(null) }
     var readOnly by remember { mutableStateOf(false) }
-    var stylusOnly by remember { mutableStateOf(prefs.stylusOnly) }
+    var stylusOnly by remember { mutableStateOf(true) }
     var toolbarCollapsed by remember { mutableStateOf(false) }
     var pendingScrollTo by remember { mutableStateOf(startPageId) }
     var firstLayout by remember { mutableStateOf(true) }
@@ -521,7 +521,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 },
                 onToggleStylusOnly = {
                     stylusOnly = !stylusOnly
-                    prefs.stylusOnly = stylusOnly
                     tools = tools.copy(fingerDrawing = !stylusOnly)
                     toast(if (stylusOnly) "Stylus only (Palm rejection ON)" else "Finger drawing ON")
                 },

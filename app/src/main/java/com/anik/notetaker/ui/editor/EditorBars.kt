@@ -720,20 +720,12 @@ fun EditorTopBar(
                     }
 
                     // Emoji / Stickers
-                    val isEmoji = tools.tool == Tool.EMOJI
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (isEmoji) activePillBg else Color.Transparent)
-                            .clickable { onTools(tools.copy(tool = Tool.EMOJI)) },
-                        contentAlignment = Alignment.Center
-                    ) {
+                    IconButton(onClick = onInsertSticky, modifier = Modifier.size(34.dp)) {
                         Icon(
                             EmojiSmileyIcon,
-                            "Stickers",
+                            "Stickers & Memo",
                             modifier = Modifier.size(18.dp),
-                            tint = if (isEmoji) accentBlue else iconNormal
+                            tint = iconNormal
                         )
                     }
 
