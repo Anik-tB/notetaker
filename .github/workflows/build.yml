@@ -38,8 +38,8 @@ jobs:
           fi
           echo "NT_KEYSTORE=$RUNNER_TEMP/personal.keystore" >> "$GITHUB_ENV"
 
-      - name: Build APKs
-        run: ./gradlew :app:assembleRelease :app:assembleDebug --console=plain
+      - name: Build Release APK
+        run: ./gradlew :app:assembleRelease --console=plain -Dorg.gradle.jvmargs="-Xmx5120m -XX:+UseG1GC"
 
       - name: Upload Release APK (NoteTaker-apk)
         uses: actions/upload-artifact@v4
@@ -52,5 +52,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NoteTaker-apks
-          path: app/build/outputs/apk/**/*.apk
+          path: app/build/outputs/apk/release/*.apk
           retention-days: 14
