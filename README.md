@@ -193,10 +193,14 @@ The web client (`web/`) is an Excalidraw-style vector whiteboard with live colla
 - **Deployment**: Powered by Cloudflare Workers (static asset pipeline via `wrangler.jsonc`):
   ```bash
   npx wrangler deploy
+  # Or with mise:
+  PATH="$HOME/.local/share/mise/shims:$PATH" npx wrangler deploy
   ```
 
 ### Web Client Features:
 - **Drawing Tools**: Free draw (Pen), Highlighter, Eraser (with continuous size slider & preset dots), Shapes (Rectangle, Diamond, Ellipse, Arrow, Line), Text editor, and Selection tool.
+- **Dynamic Viewport Inset**: Topbar-aware camera positioning (`topInset`) keeping note pages floating neatly below the fixed topbar with comfortable breathing room across desktop and mobile viewports.
+- **Dual-Pass Gaussian Drop Shadow**: Photorealistic ambient contact halo and directional key elevation shadow with adaptive contrast for light/dark desk and paper modes plus crisp edge framing.
 - **Tool Locking**: Click the padlock tool icon (or double-click any tool) to lock the active tool for continuous drawing without switching back to selection.
 - **Custom Pen Cursor**: Dynamic pen icon with live ink-tip indicator synchronized to mouse and stylus input.
 - **Canvas Customization**: 5 canvas background swatches with dark mode support; Light, Dark, and System theme switches.
@@ -204,7 +208,7 @@ The web client (`web/`) is an Excalidraw-style vector whiteboard with live colla
   - **Open / Import**: Supports `.notetaker`, `.excalidraw`, `.json` vector files, and `.pdf` documents.
   - **Export**: Instant export to PNG, vector PDF, or JSON format.
 - **Navigation**: Integrated interactive minimap navigator with live viewport indicator and pan/zoom coordinates.
-- **Offline PWA**: Service Worker caching (`sw.js`, cache `v38`) enables full offline editing and standalone desktop installation.
+- **Offline PWA**: Service Worker caching (`sw.js`, cache `v41`) enables full offline editing, background syncing, and standalone desktop installation.
 - **Live Supabase Sync**: Real-time vector stroke synchronization, collaborator presence indicators, and live multiplayer cursors.
 
 ---
@@ -259,6 +263,8 @@ The Xiaomi Focus Pen sends Bluetooth key events (default keycode `157`). By defa
 | **Display & Performance** | Native 144 Hz display refresh lock; zero-allocation stylus event loop; RGB_565 PDF render cache (50% RAM savings); predictive tile lookahead caching. |
 | **Stylus & Ink Engine** | Low-latency wet ink via Jetpack Ink front-buffer and motion prediction; pressure and tilt sensitivity from Xiaomi Focus Pen at 144 Hz. |
 | **Tiled Rendering** | GPU-cached tile system; panning and scrolling translate cached textures without full canvas re-draws. |
+| **Canvas & Page Architecture** | Dynamic top inset (`topInset`) preventing topbar page clipping; 9-slice Gaussian shadow on Android and dual-pass physical Gaussian shadow on Web with adaptive contrast; mutable slot pages for live paper and theme switching. |
+| **Editor UI & Ergonomics** | Streamlined top bar with deduplicated tool icons; unified live collaboration status pill with presence avatars; redesigned properties panel; interactive minimap synced with canvas viewport. |
 | **Brushes & Presets** | Fountain pen, ballpoint, pencil, marker, dashed line, highlighter (rendered beneath ink layer); hex palette + custom color picker; 5 fast presets. |
 | **Straightedge Ruler** | Acrylic straightedge with metric millimeter/centimeter scale ticks, 360° rotation dial with 45° magnetic snap, 0 ms front-buffered edge constraint. |
 | **Lecture Audio Sync** | Synchronized audio recording (AAC `.m4a`); per-stroke timestamp indexing; tap any handwritten stroke to jump playback to that moment; interactive scrubber. |
