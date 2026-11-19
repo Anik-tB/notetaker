@@ -533,17 +533,46 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 
 /* Minimap floating card */
 .excal-minimap {
-  position: fixed; left: 16px; bottom: 66px; z-index: 15; width: 180px; height: 110px; border-radius: 18px;
-  background: var(--surface); border: 1px solid var(--line-strong); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
-  overflow: hidden; display: flex; flex-direction: column; transition: all .15s ease;
+  position: fixed; left: 16px; bottom: 68px; z-index: 25; width: 224px; border-radius: 18px;
+  background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
+  overflow: hidden; display: flex; flex-direction: column; user-select: none; -webkit-user-select: none;
+  animation: rise .14s ease; transition: opacity .18s cubic-bezier(0.16, 1, 0.3, 1), transform .18s cubic-bezier(0.16, 1, 0.3, 1);
 }
-#minimap-canvas { width: 100%; height: 86px; display: block; background: var(--surface-2); border-radius: 14px 14px 0 0; }
+.minimap-header {
+  height: 32px; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 8px 0 12px; border-bottom: 1px solid var(--line);
+}
+.minimap-title-wrap { display: flex; align-items: center; gap: 6px; }
+.minimap-icon { width: 14px; height: 14px; stroke: var(--brand, #4f46e5); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.minimap-title { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--ink-2); }
+.minimap-actions { display: flex; align-items: center; gap: 2px; }
+.minimap-act {
+  border: 0; background: transparent; cursor: pointer; padding: 4px; color: var(--muted); border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center; transition: background .12s, color .12s;
+}
+.minimap-act:hover { background: var(--surface-2); color: var(--ink); }
+.minimap-act svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.minimap-canvas-wrap { width: 100%; height: 124px; padding: 6px 8px 4px; box-sizing: border-box; }
+#minimap-canvas {
+  width: 100%; height: 100%; display: block; background: var(--surface-2); border-radius: 12px;
+  border: 1px solid var(--line); box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.04); cursor: crosshair; touch-action: none;
+}
 .minimap-foot {
-  height: 24px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: flex-end; padding: 0 6px; background: var(--surface);
+  height: 30px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between;
+  padding: 0 10px; background: transparent;
 }
-.minimap-act { border: 0; background: none; cursor: pointer; padding: 2px; color: var(--muted); border-radius: 999px; }
-.minimap-act:hover { color: var(--ink); }
-.minimap-act svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+.minimap-page-pill {
+  border: 0; background: transparent; cursor: pointer; padding: 2px 6px; border-radius: 6px;
+  display: inline-flex; align-items: center; gap: 5px; color: var(--ink-2); font-size: 11px; font-weight: 600;
+  transition: background .12s, color .12s;
+}
+.minimap-page-pill:hover { background: var(--surface-2); color: var(--ink); }
+.minimap-page-pill svg { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+.minimap-zoom-badge {
+  font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted);
+  padding: 2px 6px; border-radius: 999px; background: var(--surface-2);
+}
 
 /* Bottom Left Navigation Dock */
 .excal-bottom-dock {
@@ -555,8 +584,10 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .dock-btn {
   height: 34px; min-width: 34px; padding: 0 10px; border-radius: 999px; border: 0; background: none; cursor: pointer;
   color: var(--ink-2); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
+  transition: background .12s, color .12s;
 }
 .dock-btn:hover { background: var(--surface-2); color: var(--ink); }
+.dock-btn.active { background: var(--brand-subtle, rgba(99, 102, 241, 0.14)); color: var(--brand, #4f46e5); }
 .dock-btn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.9; }
 
 /* Bottom Right Help Button */

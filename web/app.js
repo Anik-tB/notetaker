@@ -1181,6 +1181,10 @@
     if (pl) pl.textContent = s ? `${slots.indexOf(s) + 1} / ${slots.length}` : "–";
     const zl = $("zoom-label");
     if (zl) zl.textContent = Math.round(zoom / fitZoom * 100) + "%";
+    const mpl = $("minimap-page-label");
+    if (mpl) mpl.textContent = s ? `Page ${slots.indexOf(s) + 1}` : "Page 1";
+    const mzb = $("minimap-zoom-badge");
+    if (mzb) mzb.textContent = Math.round(zoom / fitZoom * 100) + "%";
     markCurrentPage();
   }
   let anim = null;
@@ -1612,52 +1616,235 @@
     const mm = $("minimap-canvas");
     const mmBox = $("minimap");
     if (!mm || !mmBox || mmBox.classList.contains("hidden")) return;
+
+    const rect = mm.getBoundingClientRect();
+    const cssW = rect.width || 208;
+    const cssH = rect.height || 116;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const reqW = Math.round(cssW * dpr);
+    const reqH = Math.round(cssH * dpr);
+
+    if (mm.width !== reqW || mm.height !== reqH) {
+      mm.width = reqW;
+      mm.height = reqH;
+    }
+
     const mctx = mm.getContext("2d");
-    const mw = mm.width, mh = mm.height;
-    mctx.clearRect(0, 0, mw, mh);
+    mctx.save();
+    mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    mctx.clearRect(0, 0, cssW, cssH);
+
     const s = currentSlot() || slots[0];
-    if (!s) return;
+    if (!s) { mctx.restore(); return; }
+
+    const isDark = deskColor() === "#141519";
     const pw = s.page.w, ph = s.page.h;
-    const scale = Math.min(mw / pw, mh / ph) * 0.9;
-    const ox = (mw - pw * scale) / 2, oy = (mh - ph * scale) / 2;
+    const scale = Math.min((cssW - 16) / pw, (cssH - 16) / ph);
+    const ox = (cssW - pw * scale) / 2, oy = (cssH - ph * scale) / 2;
 
-    mctx.fillStyle = deskColor() === "#141519" ? "#1e1e24" : "#ffffff";
-    mctx.fillRect(ox, oy, pw * scale, ph * scale);
-    mctx.strokeStyle = "rgba(105, 101, 219, 0.25)";
+    // 1. Draw Page Paper Base with smooth corners & drop shadow
+    mctx.save();
+    mctx.shadowColor = isDark ? "rgba(0, 0, 0, 0.45)" : "rgba(15, 23, 42, 0.10)";
+    mctx.shadowBlur = 6;
+    mctx.shadowOffsetY = 2;
+    mctx.fillStyle = isDark ? "#1e2026" : (s.page.bg || "#ffffff");
+    mctx.beginPath();
+    if (mctx.roundRect) mctx.roundRect(ox, oy, pw * scale, ph * scale, 3);
+    else mctx.rect(ox, oy, pw * scale, ph * scale);
+    mctx.fill();
+    mctx.restore();
+
+    mctx.strokeStyle = isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(0, 0, 0, 0.06)";
     mctx.lineWidth = 1;
-    mctx.strokeRect(ox, oy, pw * scale, ph * scale);
+    mctx.stroke();
 
+    // 2. Render Page Items with high fidelity
     const pitems = pageItems(s.page.key);
     if (pitems) {
       for (const it of pitems.values()) {
-        if (it.data.t === "ink" && it.data.p) {
-          const p = it.data.p;
-          mctx.strokeStyle = css(it.data.c);
-          mctx.lineWidth = Math.max(1, (it.data.s || 2) * scale);
-          mctx.beginPath();
-          for (let i = 0; i < p.length; i += 4) {
-            const mx = ox + p[i] * scale, my = oy + p[i + 1] * scale;
-            if (i === 0) mctx.moveTo(mx, my); else mctx.lineTo(mx, my);
+        const d = it.data;
+        if (!d) continue;
+
+        if (d.t === "ink") {
+          // Vector shapes (rect, diamond, ellipse, arrow, line)
+          if (d.sh && d.a && d.b) {
+            const a = d.a, b = d.b;
+            const sx0 = ox + Math.min(a.x, b.x) * scale;
+            const sy0 = oy + Math.min(a.y, b.y) * scale;
+            const sx1 = ox + Math.max(a.x, b.x) * scale;
+            const sy1 = oy + Math.max(a.y, b.y) * scale;
+            const sw = Math.max(1.5, sx1 - sx0);
+            const sh = Math.max(1.5, sy1 - sy0);
+            const scx = (sx0 + sx1) / 2, scy = (sy0 + sy1) / 2;
+            const op = d.op !== undefined ? d.op : 1;
+
+            if (d.fill && d.fill !== "transparent" && d.sh !== "line" && d.sh !== "arrow") {
+              mctx.save();
+              mctx.fillStyle = d.fill;
+              mctx.globalAlpha = op * 0.85;
+              mctx.beginPath();
+              if (d.sh === "rect") {
+                if (mctx.roundRect) mctx.roundRect(sx0, sy0, sw, sh, Math.min(2, sw / 4, sh / 4));
+                else mctx.rect(sx0, sy0, sw, sh);
+              } else if (d.sh === "diamond") {
+                mctx.moveTo(scx, sy0); mctx.lineTo(sx1, scy); mctx.lineTo(scx, sy1); mctx.lineTo(sx0, scy); mctx.closePath();
+              } else if (d.sh === "ellipse") {
+                mctx.ellipse(scx, scy, Math.max(0.5, sw / 2), Math.max(0.5, sh / 2), 0, 0, Math.PI * 2);
+              }
+              mctx.fill();
+              mctx.restore();
+            }
+
+            mctx.save();
+            mctx.strokeStyle = css(d.c, paintAlpha(d.k));
+            mctx.lineWidth = Math.max(1, (d.s || 2) * scale * 0.85);
+            mctx.globalAlpha = op;
+            mctx.lineCap = "round";
+            mctx.lineJoin = "round";
+            mctx.beginPath();
+            if (d.sh === "rect") {
+              if (mctx.roundRect) mctx.roundRect(sx0, sy0, sw, sh, Math.min(2, sw / 4, sh / 4));
+              else mctx.rect(sx0, sy0, sw, sh);
+            } else if (d.sh === "diamond") {
+              mctx.moveTo(scx, sy0); mctx.lineTo(sx1, scy); mctx.lineTo(scx, sy1); mctx.lineTo(sx0, scy); mctx.closePath();
+            } else if (d.sh === "ellipse") {
+              mctx.ellipse(scx, scy, Math.max(0.5, sw / 2), Math.max(0.5, sh / 2), 0, 0, Math.PI * 2);
+            } else if (d.sh === "line" || d.sh === "arrow") {
+              const sax = ox + a.x * scale, say = oy + a.y * scale;
+              const sbx = ox + b.x * scale, sby = oy + b.y * scale;
+              mctx.moveTo(sax, say); mctx.lineTo(sbx, sby);
+              if (d.sh === "arrow") {
+                const ang = Math.atan2(sby - say, sbx - sax);
+                const aL = Math.max(3, Math.min(8, Math.hypot(sbx - sax, sby - say) * 0.25));
+                mctx.lineTo(sbx - aL * Math.cos(ang - 0.45), sby - aL * Math.sin(ang - 0.45));
+                mctx.moveTo(sbx, sby);
+                mctx.lineTo(sbx - aL * Math.cos(ang + 0.45), sby - aL * Math.sin(ang + 0.45));
+              }
+            }
+            mctx.stroke();
+            mctx.restore();
+          } else if (d.p && d.p.length >= 4) {
+            // Freehand strokes
+            const isHighlighter = d.k === K.HIGHLIGHTER;
+            mctx.save();
+            mctx.strokeStyle = css(d.c, isHighlighter ? 0.35 : paintAlpha(d.k));
+            mctx.lineWidth = Math.max(1, (d.s || 2) * scale * (isHighlighter ? 2 : 0.9));
+            mctx.lineCap = "round";
+            mctx.lineJoin = "round";
+            mctx.beginPath();
+            const p = d.p;
+            for (let i = 0; i < p.length; i += 4) {
+              const mx = ox + p[i] * scale, my = oy + p[i + 1] * scale;
+              if (i === 0) mctx.moveTo(mx, my); else mctx.lineTo(mx, my);
+            }
+            mctx.stroke();
+            mctx.restore();
           }
+        } else if (d.t === "sticky") {
+          const sx = ox + d.x * scale, sy = oy + d.y * scale;
+          const sw = Math.max(5, (d.w || 120) * scale), sh = Math.max(5, (d.h || 120) * scale);
+          mctx.save();
+          mctx.fillStyle = css(d.c || "#FFF176");
+          mctx.beginPath();
+          if (mctx.roundRect) mctx.roundRect(sx, sy, sw, sh, 2); else mctx.rect(sx, sy, sw, sh);
+          mctx.fill();
+          mctx.strokeStyle = "rgba(0, 0, 0, 0.15)";
+          mctx.lineWidth = 0.5;
           mctx.stroke();
-        } else if (it.data.t === "text" || it.data.t === "sticky") {
-          mctx.fillStyle = it.data.t === "sticky" ? css(it.data.c) : "rgba(105, 101, 219, 0.4)";
-          mctx.fillRect(ox + it.data.x * scale, oy + it.data.y * scale, Math.max(4, (it.data.w || 40) * scale), Math.max(4, 16 * scale));
+          mctx.restore();
+        } else if (d.t === "text") {
+          const tx = ox + d.x * scale, ty = oy + d.y * scale;
+          const tw = Math.max(6, (d.w || 60) * scale), th = Math.max(2, (d.s || 16) * scale * 0.7);
+          mctx.save();
+          mctx.fillStyle = css(d.c || "#1d1f24");
+          mctx.globalAlpha = 0.65;
+          mctx.beginPath();
+          if (mctx.roundRect) mctx.roundRect(tx, ty, tw, th, 1); else mctx.rect(tx, ty, tw, th);
+          mctx.fill();
+          mctx.restore();
+        } else if (d.t === "frame") {
+          const fx = ox + d.x * scale, fy = oy + d.y * scale;
+          const fw = Math.max(6, (d.w || 200) * scale), fh = Math.max(6, (d.h || 150) * scale);
+          mctx.save();
+          mctx.fillStyle = css(d.c || "rgba(0,0,0,0.03)");
+          mctx.fillRect(fx, fy, fw, fh);
+          mctx.strokeStyle = "rgba(105, 101, 219, 0.5)";
+          mctx.lineWidth = 1;
+          mctx.strokeRect(fx, fy, fw, fh);
+          mctx.restore();
+        } else if (d.t === "conn") {
+          const e = it.ends || connEnds(it);
+          mctx.save();
+          mctx.strokeStyle = css(d.c || "#6965db");
+          mctx.lineWidth = Math.max(1, (d.s || 2) * scale);
+          mctx.beginPath();
+          mctx.moveTo(ox + e.ax * scale, oy + e.ay * scale);
+          mctx.lineTo(ox + e.bx * scale, oy + e.by * scale);
+          mctx.stroke();
+          mctx.restore();
+        } else if (d.t === "img") {
+          const b = it.b;
+          if (b) {
+            const ix = ox + b.x0 * scale, iy = oy + b.y0 * scale;
+            const iw = Math.max(4, (b.x1 - b.x0) * scale), ih = Math.max(4, (b.y1 - b.y0) * scale);
+            mctx.save();
+            mctx.fillStyle = "rgba(128, 134, 145, 0.2)";
+            mctx.strokeStyle = "rgba(128, 134, 145, 0.4)";
+            mctx.lineWidth = 0.5;
+            mctx.fillRect(ix, iy, iw, ih);
+            mctx.strokeRect(ix, iy, iw, ih);
+            mctx.restore();
+          }
         }
       }
     }
 
+    // 3. Render Active Viewport Highlight Box
     const relLeft = (camX / zoom) - s.left;
     const relTop = (camY / zoom) - s.top;
-    const vx = Math.max(0, ox + relLeft * scale);
-    const vy = Math.max(0, oy + relTop * scale);
-    const vw = Math.min(mw - vx, (W / zoom) * scale);
-    const vh = Math.min(mh - vy, (H / zoom) * scale);
-    mctx.fillStyle = "rgba(105, 101, 219, 0.18)";
-    mctx.fillRect(vx, vy, vw, vh);
-    mctx.strokeStyle = "#6965db";
-    mctx.lineWidth = 1.5;
-    mctx.strokeRect(vx, vy, vw, vh);
+    const vx = ox + relLeft * scale;
+    const vy = oy + relTop * scale;
+    const vw = (W / zoom) * scale;
+    const vh = (H / zoom) * scale;
+
+    mctx.save();
+    mctx.beginPath();
+    mctx.rect(0, 0, cssW, cssH);
+    mctx.clip(); // clip within minimap bounds
+
+    // Translucent glass highlight
+    mctx.fillStyle = isDark ? "rgba(99, 102, 241, 0.22)" : "rgba(79, 70, 229, 0.16)";
+    mctx.beginPath();
+    if (mctx.roundRect) mctx.roundRect(vx, vy, vw, vh, 4); else mctx.rect(vx, vy, vw, vh);
+    mctx.fill();
+
+    // Vibrant border
+    mctx.strokeStyle = isDark ? "#818cf8" : "#4f46e5";
+    mctx.lineWidth = 1.6;
+    mctx.stroke();
+
+    // Subtle center crosshair for navigation precision
+    if (vw > 18 && vh > 18) {
+      const cx = vx + vw / 2, cy = vy + vh / 2;
+      mctx.strokeStyle = isDark ? "rgba(129, 140, 248, 0.5)" : "rgba(79, 70, 229, 0.5)";
+      mctx.lineWidth = 1;
+      mctx.beginPath();
+      mctx.moveTo(cx - 3, cy); mctx.lineTo(cx + 3, cy);
+      mctx.moveTo(cx, cy - 3); mctx.lineTo(cx, cy + 3);
+      mctx.stroke();
+    }
+    mctx.restore();
+
+    mctx.restore();
+
+    // Cache current viewport info on mm for cursor & hit testing
+    mm._vp = { ox, oy, scale, pw, ph, vx, vy, vw, vh, s, cssW, cssH };
+
+    // Update foot badge
+    const mpl = $("minimap-page-label");
+    if (mpl) mpl.textContent = `Page ${slots.indexOf(s) + 1}`;
+    const mzb = $("minimap-zoom-badge");
+    if (mzb) mzb.textContent = Math.round(zoom / fitZoom * 100) + "%";
   }
 
   // ------------------------------------------------------------------ applying changes
@@ -4207,31 +4394,107 @@
   if (libBtn) libBtn.onclick = () => togglePages();
 
   const mmToggle = $("minimap-toggle");
+  const mmCloseBtn = $("minimap-close-btn");
+  const mmFitBtn = $("minimap-fit-btn");
+  const mmCenterBtn = $("minimap-center-btn");
+  const mmCanvas = $("minimap-canvas");
+
+  function setMinimapVisible(open) {
+    const mm = $("minimap");
+    if (!mm) return;
+    mm.classList.toggle("hidden", !open);
+    if (mmToggle) mmToggle.classList.toggle("active", open);
+    store.set("nt.minimap", open);
+    if (open) renderMinimap();
+  }
+
   if (mmToggle) {
     mmToggle.onclick = () => {
       const mm = $("minimap");
-      if (mm) {
-        mm.classList.toggle("hidden");
-        renderMinimap();
+      setMinimapVisible(mm ? mm.classList.contains("hidden") : true);
+    };
+  }
+  if (mmCloseBtn) mmCloseBtn.onclick = () => setMinimapVisible(false);
+
+  if (mmFitBtn) {
+    mmFitBtn.onclick = () => {
+      const s = currentSlot() || slots[0];
+      if (!s) return;
+      const pitems = pageItems(s.page.key);
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      if (pitems && pitems.size > 0) {
+        for (const it of pitems.values()) {
+          if (it.b) {
+            minX = Math.min(minX, it.b.x0);
+            minY = Math.min(minY, it.b.y0);
+            maxX = Math.max(maxX, it.b.x1);
+            maxY = Math.max(maxY, it.b.y1);
+          }
+        }
       }
+      if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+        const pad = 80;
+        const bw = Math.max(120, maxX - minX + pad * 2);
+        const bh = Math.max(120, maxY - minY + pad * 2);
+        const z = clamp(Math.min((W - 60) / bw, (H - 140) / bh), 0.1, 4.0);
+        zoom = z;
+        zoomFactor = z / fitZoom;
+        camX = (s.left + (minX + maxX) / 2) * zoom - W / 2;
+        camY = (s.top + (minY + maxY) / 2) * zoom - H / 2;
+      } else {
+        const z = clamp(Math.min((W - 80) / s.page.w, (H - 120) / s.page.h), 0.1, 4.0);
+        zoom = z;
+        zoomFactor = z / fitZoom;
+        camX = (s.left + s.page.w / 2) * zoom - W / 2;
+        camY = (s.top + s.page.h / 2) * zoom - H / 2;
+      }
+      stopFollow(); anim = null; moved(); renderMinimap();
     };
   }
 
-  const mmCanvas = $("minimap-canvas");
+  if (mmCenterBtn) {
+    mmCenterBtn.onclick = () => {
+      const s = currentSlot() || slots[0];
+      if (!s) return;
+      camX = (s.left + s.page.w / 2) * zoom - W / 2;
+      camY = (s.top + s.page.h / 2) * zoom - H / 2;
+      stopFollow(); anim = null; moved(); renderMinimap();
+    };
+  }
+
   if (mmCanvas) {
-    const handleMm = e => {
-      const s = currentSlot() || slots[0]; if (!s) return;
+    let isDraggingMm = false;
+    let mmDragOffset = null;
+
+    const updateMmCursor = (e) => {
+      const vp = mmCanvas._vp;
+      if (!vp) return;
       const rect = mmCanvas.getBoundingClientRect();
       const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-      const mw = mmCanvas.width, mh = mmCanvas.height;
-      const pw = s.page.w, ph = s.page.h;
-      const scale = Math.min(mw / pw, mh / ph) * 0.9;
-      const ox = (mw - pw * scale) / 2, oy = (mh - ph * scale) / 2;
-      const pageX = clamp((mx - ox) / scale, 0, pw);
-      const pageY = clamp((my - oy) / scale, 0, ph);
+      const insideVp = mx >= vp.vx && mx <= vp.vx + vp.vw && my >= vp.vy && my <= vp.vy + vp.vh;
+      mmCanvas.style.cursor = isDraggingMm ? "grabbing" : (insideVp ? "grab" : "crosshair");
+    };
+
+    const panFromMinimap = (e) => {
+      const vp = mmCanvas._vp;
+      const s = (vp && vp.s) || currentSlot() || slots[0];
+      if (!s || !vp) return;
+      const rect = mmCanvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+
+      let pageX, pageY;
+      if (mmDragOffset) {
+        pageX = (mx - mmDragOffset.dx - vp.ox) / vp.scale;
+        pageY = (my - mmDragOffset.dy - vp.oy) / vp.scale;
+      } else {
+        pageX = (mx - vp.ox) / vp.scale;
+        pageY = (my - vp.oy) / vp.scale;
+      }
+
       const targetX = (s.left + pageX) * zoom - W / 2;
       const targetY = (s.top + pageY) * zoom - H / 2;
-      if (!Number.isNaN(targetX) && !Number.isNaN(targetY)) {
+      if (Number.isFinite(targetX) && Number.isFinite(targetY)) {
         camX = targetX;
         camY = targetY;
         clampCam();
@@ -4239,16 +4502,49 @@
         renderMinimap();
       }
     };
+
+    mmCanvas.addEventListener("pointermove", e => {
+      if (!isDraggingMm) updateMmCursor(e);
+    });
+
     mmCanvas.addEventListener("pointerdown", e => {
-      handleMm(e);
-      const onMove = ev => handleMm(ev);
-      const onUp = () => {
+      e.preventDefault();
+      e.stopPropagation();
+      isDraggingMm = true;
+      const vp = mmCanvas._vp;
+      if (vp) {
+        const rect = mmCanvas.getBoundingClientRect();
+        const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+        const insideVp = mx >= vp.vx && mx <= vp.vx + vp.vw && my >= vp.vy && my <= vp.vy + vp.vh;
+        if (insideVp) {
+          mmDragOffset = { dx: mx - (vp.vx + vp.vw / 2), dy: my - (vp.vy + vp.vh / 2) };
+        } else {
+          mmDragOffset = null;
+        }
+      }
+      try { mmCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+      mmCanvas.style.cursor = "grabbing";
+      panFromMinimap(e);
+
+      const onMove = ev => {
+        if (isDraggingMm) panFromMinimap(ev);
+      };
+      const onUp = ev => {
+        isDraggingMm = false;
+        mmDragOffset = null;
+        try { mmCanvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+        updateMmCursor(ev);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
       };
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
     });
+  }
+
+  // Restore saved minimap state if previously opened
+  if (store.get("nt.minimap") === true) {
+    setMinimapVisible(true);
   }
 
   const pCollapse = $("props-collapse-btn");

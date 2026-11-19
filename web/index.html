@@ -233,11 +233,34 @@
     </div>
   </aside>
 
-  <!-- Bottom Left Minimap & Zoom/History Pill (Exact Excalidraw design) -->
-  <div id="minimap" class="excal-minimap">
-    <canvas id="minimap-canvas" width="180" height="110"></canvas>
+  <!-- Bottom Left Minimap & Zoom/History Pill (Exact Excalidraw / Miro design) -->
+  <div id="minimap" class="excal-minimap hidden" aria-label="Canvas Minimap">
+    <div class="minimap-header">
+      <div class="minimap-title-wrap">
+        <svg class="minimap-icon" viewBox="0 0 24 24"><polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"/><line x1="8" y1="2" x2="8" y2="18"/><line x1="16" y1="6" x2="16" y2="22"/></svg>
+        <span class="minimap-title">Map</span>
+      </div>
+      <div class="minimap-actions">
+        <button id="minimap-fit-btn" class="minimap-act" title="Fit content on screen" aria-label="Fit content">
+          <svg viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+        </button>
+        <button id="minimap-center-btn" class="minimap-act" title="Center view on page" aria-label="Center view">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>
+        </button>
+        <button id="minimap-close-btn" class="minimap-act minimap-close" title="Close map" aria-label="Close map">
+          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="minimap-canvas-wrap">
+      <canvas id="minimap-canvas"></canvas>
+    </div>
     <div class="minimap-foot">
-      <button id="minimap-page-btn" class="minimap-act" title="Current page"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg></button>
+      <button id="minimap-page-btn" class="minimap-page-pill" title="Switch page">
+        <svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+        <span id="minimap-page-label">Page 1</span>
+      </button>
+      <span id="minimap-zoom-badge" class="minimap-zoom-badge">100%</span>
     </div>
   </div>
 
