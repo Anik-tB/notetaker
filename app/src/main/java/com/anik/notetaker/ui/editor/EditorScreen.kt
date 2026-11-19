@@ -75,6 +75,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -472,7 +474,15 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
 
-        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .onGloballyPositioned { coordinates ->
+                    val topbarBottomPx = coordinates.boundsInRoot().bottom
+                    view.topInset = topbarBottomPx + with(density) { 12.dp.toPx() }
+                }
+        ) {
             val curPage = view.currentPage ?: session.pages.getOrNull(pageIndex)
             EditorTopBar(
                 title = notebook?.title ?: "",

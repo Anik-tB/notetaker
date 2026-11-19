@@ -57,12 +57,15 @@ object PdfSource {
             r.openPage(page).use { p ->
                 val w = widthPx.coerceIn(64, 4096)
                 val h = (w.toFloat() * p.height / p.width).toInt().coerceIn(64, 6000)
-                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+                // Android PdfRenderer strictly requires ARGB_8888; RGB_565 throws IllegalArgumentException.
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 bmp.eraseColor(Color.WHITE)
                 p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 cache.put(key(file, page, widthPx), bmp)
                 bmp
             }
+        }.onFailure {
+            android.util.Log.e("PdfSource", "Error rendering pdf page $page of ${file.name}", it)
         }.getOrNull()
     }
 

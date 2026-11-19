@@ -130,13 +130,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     /** Page and the page point at the centre of the screen (what this user is looking at). */
     fun viewport(): Triple<Long, Float, Float>? {
         val s = currentSlot() ?: return null
-        return Triple(s.page.id, (camY + height / 2f) / zoom - s.top, (camX + width / 2f) / zoom - s.left)
+        return Triple(s.page.id, (camY + (height + topInset) / 2f) / zoom - s.top, (camX + width / 2f) / zoom - s.left)
     }
 
     /** Smoothly scrolls so page point ([x], [y]) of [pageId] is in the middle of the screen. */
     fun centerOn(pageId: Long, y: Float, x: Float? = null) {
         val s = slotById(pageId) ?: return
-        val target = ((s.top + y) * zoom - height / 2f).coerceIn(0f, max(0f, docHeight * zoom - height * 0.6f))
+        val target = ((s.top + y) * zoom - (height + topInset) / 2f).coerceIn(minY(), maxY())
         val cw = docWidth * zoom
         val targetX = if (x == null || cw <= width) camX else ((s.left + x) * zoom - width / 2f).coerceIn(0f, cw - width)
         if (abs(target - camY) < 4f * density && abs(targetX - camX) < 4f * density) return
@@ -254,6 +254,26 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var docHeight = 0f
     private val gap = 36f
 
+    /** Pixels of top inset (status bar + top toolbar) so page 1 rests neatly below the top bar. */
+    var topInset: Float = 140f * density
+        set(value) {
+            val old = field
+            field = value
+            if (abs(old - value) > 1f) {
+                camY += (old - value)
+                clamp()
+                surface.invalidate()
+            }
+        }
+
+    fun minY(): Float = -topInset - 32f * density
+
+    fun maxY(): Float {
+        val ch = docHeight * zoom
+        val visibleH = max(1f, height - topInset)
+        return max(minY(), ch - visibleH + 120f * density)
+    }
+
     private var zoom = 1f
     private var fitZoom = 1f
     private var zoomFactor = 1f
@@ -324,7 +344,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     fun relayout() {
         val pages = session?.pages ?: emptyList()
-        val anchorDocY = (camY + height / 3f) / zoom
+        val anchorDocY = (camY + (height + topInset) / 2f) / zoom
         val anchorDocX = (camX + width / 2f) / zoom
         docWidth = pages.maxOfOrNull { it.width } ?: PageSizes.A4_W
         fitWidth = pages.filter { !it.infinite }.maxOfOrNull { it.width } ?: PageSizes.A4_W
@@ -343,9 +363,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         if (selection?.pageId?.let { it !in ids } == true) clearSelection()
         if (width > 0) {
             updateFit()
-            camY = anchorDocY * zoom - height / 3f
-            if (centeredOnce) camX = anchorDocX * zoom - width / 2f
-            else if (pages.isNotEmpty()) { camX = (docWidth * zoom - width) / 2f; centeredOnce = true }
+            if (!centeredOnce) {
+                camY = -topInset
+                if (pages.isNotEmpty()) {
+                    camX = (docWidth * zoom - width) / 2f
+                    centeredOnce = true
+                }
+            } else {
+                camY = anchorDocY * zoom - (height + topInset) / 2f
+                camX = anchorDocX * zoom - width / 2f
+            }
             clamp()
         }
         surface.invalidate()
@@ -354,10 +381,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        val anchorDocY = if (oldh > 0) (camY + oldh / 3f) / zoom else 0f
+        val anchorDocY = if (oldh > 0) (camY + (oldh + topInset) / 2f) / zoom else 0f
         val anchorDocX = if (oldw > 0) (camX + oldw / 2f) / zoom else 0f
         updateFit()
-        camY = if (oldh > 0) anchorDocY * zoom - h / 3f else 0f
+        camY = if (oldh > 0) anchorDocY * zoom - (h + topInset) / 2f else -topInset
         camX = if (oldw > 0) anchorDocX * zoom - w / 2f else (docWidth * zoom - w) / 2f
         clamp()
         surface.invalidate()
@@ -374,9 +401,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private fun clamp() {
         val cw = docWidth * zoom
         camX = if (cw <= width) -(width - cw) / 2f else camX.coerceIn(0f, cw - width)
-        val ch = docHeight * zoom
-        val maxY = max(0f, ch - height * 0.6f)
-        camY = camY.coerceIn(0f, maxY)
+        camY = camY.coerceIn(minY(), maxY())
     }
 
     private fun pageToScreen(s: Slot, out: Matrix): Matrix {
@@ -405,7 +430,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun currentSlot(): Slot? {
-        val mid = (camY + height / 2f) / zoom
+        val mid = (camY + (height + topInset) / 2f) / zoom
         return slots.minByOrNull {
             when {
                 mid < it.top -> it.top - mid
@@ -422,7 +447,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val slot = currentSlot() ?: return null
         val page = slot.page
         val vl = (camX / zoom - slot.left).coerceIn(0f, page.width)
-        val vt = (camY / zoom - slot.top).coerceIn(0f, page.height)
+        val vt = ((camY + topInset) / zoom - slot.top).coerceIn(0f, page.height)
         val vr = ((camX + width) / zoom - slot.left).coerceIn(0f, page.width)
         val vb = ((camY + height) / zoom - slot.top).coerceIn(0f, page.height)
         return ViewportInfo(page.id, page.width, page.height, vl, vt, vr, vb)
@@ -431,7 +456,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     fun scrollToPagePoint(pageId: Long, pageX: Float, pageY: Float) {
         val slot = slotById(pageId) ?: return
         camX = (slot.left + pageX) * zoom - width / 2f
-        camY = (slot.top + pageY) * zoom - height / 2f
+        camY = (slot.top + pageY) * zoom - (height + topInset) / 2f
         clamp()
         surface.invalidate()
         reportPage()
@@ -456,7 +481,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     fun scrollToPage(index: Int, smooth: Boolean = false) {
         val s = slots.getOrNull(index) ?: return
         scroller.forceFinished(true)
-        val target = if (index == 0) 0f else s.top * zoom - 12f * density
+        val target = s.top * zoom - topInset
         if (smooth) {
             scroller.startScroll(camX.toInt(), camY.toInt(), 0, (target - camY).toInt(), 350)
         } else {
@@ -879,9 +904,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val key = "${file.path}#${page.pdfPage}@$want"
             if (pdfInFlight.add(key)) {
                 scope.launch {
-                    PdfSource.render(file, page.pdfPage, want)
+                    val bmp = PdfSource.render(file, page.pdfPage, want)
                     pdfInFlight.remove(key)
-                    surface.invalidate()
+                    if (bmp != null) {
+                        n.bg = bmp
+                        surface.invalidate()
+                    }
                 }
             }
         }
@@ -2387,7 +2415,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val limit = height - 120f * density // room for the format bar
         val before = camY
         if (bottom > limit) camY += min(bottom - limit, max(0f, top - 24f * density))
-        else if (top < 16f * density) camY -= 16f * density - top
+        else if (top < topInset + 16f * density) camY -= (topInset + 16f * density - top)
         clamp()
         if (camY != before) { surface.invalidate(); reportPage() }
     }
@@ -2636,9 +2664,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             if (hypot(vx, vy) > ViewConfiguration.get(context).scaledMinimumFlingVelocity) {
                 val cw = docWidth * zoom
                 val maxX = max(0f, cw - width).toInt()
-                val maxY = max(0f, docHeight * zoom - height * 0.6f).toInt()
+                val minY = minY().toInt()
+                val maxY = maxY().toInt()
                 scroller.fling(camX.toInt(), camY.toInt(), -vx.toInt(), -vy.toInt(),
-                    if (cw <= width) camX.toInt() else 0, if (cw <= width) camX.toInt() else maxX, 0, maxY)
+                    if (cw <= width) camX.toInt() else 0, if (cw <= width) camX.toInt() else maxX, minY, maxY)
                 surface.postInvalidateOnAnimation()
             }
         }
