@@ -1117,12 +1117,36 @@
   let zoom = 1, fitZoom = 1, zoomFactor = 1, camX = 0, camY = 0;
   let gesturing = false, settleTimer = 0;
 
+  const isColorDark = col => {
+    if (typeof col === "number") return isDark(col);
+    if (typeof col === "string") {
+      if (col.startsWith("#")) {
+        const hex = col.length === 4 ? "#" + col[1] + col[1] + col[2] + col[2] + col[3] + col[3] : col;
+        return isDark(hexToArgb(hex));
+      }
+      const m = col.match(/\d+/g);
+      if (m && m.length >= 3) return 0.299 * Number(m[0]) + 0.587 * Number(m[1]) + 0.114 * Number(m[2]) < 128;
+    }
+    return false;
+  };
+
+  /** Dynamic top inset ensuring pages float neatly below the topbar with comfortable breathing room. */
+  function topInset() {
+    const t = $("top");
+    if (t && t.offsetParent !== null) {
+      const b = t.getBoundingClientRect().bottom;
+      if (b > 0) return Math.max(76, Math.round(b + 20));
+    }
+    return window.innerWidth < 680 ? 104 : 76;
+  }
+
   function resize() {
-    const anchor = H ? (camY + H / 3) / zoom : 0;
+    const inset = topInset();
+    const anchor = H ? (camY + (H + inset) / 2) / zoom : 0;
     W = window.innerWidth; H = window.innerHeight; dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     updateFit();
-    camY = anchor * zoom - H / 3;
+    camY = anchor * zoom - (H + topInset()) / 2;
     clampCam(); render(); placeSelbar();
   }
   /** "Fit" is the width of a normal page; an infinite canvas wider than that scrolls sideways. */
@@ -1133,7 +1157,8 @@
     zoom = fitZoom * zoomFactor;
   }
   function relayout() {
-    const anchor = (camY + H / 3) / zoom;
+    const inset = topInset();
+    const anchor = (camY + (H + inset) / 2) / zoom;
     const anchorX = (camX + W / 2) / zoom;
     docW = Math.max(1240, ...pages.map(p => p.w));
     fitW = Math.max(1240, ...pages.filter(p => !p.inf).map(p => p.w));
@@ -1141,15 +1166,22 @@
     slots = pages.map(p => { const s = { page: p, left: (docW - p.w) / 2, top: y }; y += p.h + GAP; return s; });
     docH = y;
     updateFit();
-    if (Number.isFinite(anchor)) camY = anchor * zoom - H / 3;
+    if (Number.isFinite(anchor) && centered) camY = anchor * zoom - (H + inset) / 2;
     if (Number.isFinite(anchorX) && centered) camX = anchorX * zoom - W / 2;
-    if (!centered && pages.length && W) { camX = (docW * zoom - W) / 2; centered = true; }
+    if (!centered && pages.length && W) {
+      camX = (docW * zoom - W) / 2;
+      camY = slots[0] ? slots[0].top * zoom - inset : -inset;
+      centered = true;
+    }
     clampCam(); render(); updatePageLabel(); placeSelbar(); schedulePagesPanel();
   }
   function clampCam() {
+    const inset = topInset();
     const cw = docW * zoom;
     camX = cw <= W ? -(W - cw) / 2 : clamp(camX, 0, cw - W);
-    camY = clamp(camY, 0, Math.max(0, docH * zoom - H * 0.6));
+    const minY = (slots[0] ? slots[0].top * zoom : 0) - inset - 32;
+    const maxY = Math.max(minY, docH * zoom - (H - inset) * 0.4);
+    camY = clamp(camY, minY, maxY);
   }
   const slotOf = key => slots.find(s => s.page.key === key);
   function slotAt(x, y) {
@@ -1159,7 +1191,7 @@
   const toPage = (s, x, y) => ({ x: (x + camX) / zoom - s.left, y: (y + camY) / zoom - s.top });
   const toScreen = (s, x, y) => ({ x: (s.left + x) * zoom - camX, y: (s.top + y) * zoom - camY });
   function currentSlot() {
-    const mid = (camY + H / 2) / zoom;
+    const mid = (camY + (H + topInset()) / 2) / zoom;
     let best = null, bd = Infinity;
     for (const s of slots) { const d = mid < s.top ? s.top - mid : mid > s.top + s.page.h ? mid - s.top - s.page.h : 0; if (d < bd) { bd = d; best = s; } }
     return best;
@@ -1189,7 +1221,10 @@
   }
   let anim = null;
   function scrollTo(targetY, targetX) {
-    anim = { from: camY, to: clamp(targetY, 0, Math.max(0, docH * zoom - H * 0.6)), t0: performance.now(),
+    const inset = topInset();
+    const minY = (slots[0] ? slots[0].top * zoom : 0) - inset - 32;
+    const maxY = Math.max(minY, docH * zoom - (H - inset) * 0.4);
+    anim = { from: camY, to: clamp(targetY, minY, maxY), t0: performance.now(),
       fromX: camX, toX: targetX == null ? camX : targetX };
     render();
   }
@@ -1290,24 +1325,41 @@
     const vTop = camY / zoom, vBot = (camY + H) / zoom, vLeft = camX / zoom, vRight = (camX + W) / zoom;
     for (const s of slots) {
       const p = s.page;
-      if (s.top + p.h < vTop || s.top > vBot) continue;
+      if (s.top + p.h < vTop - 60 / zoom || s.top > vBot + 60 / zoom) continue;
       const pc = pageCache(p);
       const sx = s.left * zoom - camX, sy = s.top * zoom - camY;
       const pw = p.w * zoom, ph = p.h * zoom;
       const pr = Math.min(16 * zoom, 20);
 
-      // Smooth rounded drop shadows for the canvas page sheet
+      const paperCol = canvasBg || css(p.paper);
+      const deskCol = canvasBg || desk;
+      const isDarkDesk = isColorDark(deskCol);
+      const isDarkPaper = canvasBg ? isColorDark(canvasBg) : isDark(p.paper);
+
+      // Smooth physical drop shadow (ambient contact halo + directional elevation)
       ctx.save();
-      ctx.fillStyle = "rgba(0,0,0,0.06)";
+      // Pass 1: Ambient soft halo around all 4 edges
+      ctx.shadowColor = isDarkDesk ? "rgba(0, 0, 0, 0.45)" : "rgba(15, 23, 42, 0.08)";
+      ctx.shadowBlur = Math.max(6, Math.min(14 * zoom, 24));
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = Math.max(1, 1.5 * zoom);
+      ctx.fillStyle = paperCol;
       ctx.beginPath();
-      ctx.roundRect(sx - 1, sy + 1.5, pw + 2, ph + 3, pr + 1);
-      ctx.fill();
-      ctx.fillStyle = "rgba(0,0,0,0.04)";
-      ctx.beginPath();
-      ctx.roundRect(sx - 2, sy + 3, pw + 4, ph + 5, pr + 2);
+      ctx.roundRect(sx, sy, pw, ph, pr);
       ctx.fill();
 
+      // Pass 2: Directional elevation shadow casting downward
+      ctx.shadowColor = isDarkDesk ? "rgba(0, 0, 0, 0.35)" : "rgba(15, 23, 42, 0.12)";
+      ctx.shadowBlur = Math.max(10, Math.min(28 * zoom, 44));
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = Math.max(3, 4.5 * zoom);
+      ctx.beginPath();
+      ctx.roundRect(sx, sy, pw, ph, pr);
+      ctx.fill();
+      ctx.restore();
+
       // Rounded clipping boundary so paper, template grids, and tiles respect the rounded corners
+      ctx.save();
       ctx.beginPath();
       ctx.roundRect(sx, sy, pw, ph, pr);
       ctx.clip();
@@ -1330,6 +1382,18 @@
         const x0 = Math.round((sx + j * TILE_W * zoom) * dpr) / dpr, x1 = Math.round((sx + (j * TILE_W + bw) * zoom) * dpr) / dpr;
         ctx.drawImage(t.canvas, x0, y0, x1 - x0, y1 - y0);
       }
+      ctx.restore();
+
+      // Crisp subtle boundary line framing the paper sheet
+      ctx.save();
+      const borderCol = isDarkDesk
+        ? (isDarkPaper ? "rgba(255, 255, 255, 0.12)" : "rgba(255, 255, 255, 0.18)")
+        : (isDarkPaper ? "rgba(0, 0, 0, 0.16)" : "rgba(0, 0, 0, 0.07)");
+      ctx.strokeStyle = borderCol;
+      ctx.lineWidth = Math.max(1 / dpr, 0.75);
+      ctx.beginPath();
+      ctx.roundRect(sx, sy, pw, ph, pr);
+      ctx.stroke();
       ctx.restore();
     }
     drawOverlay(now);
@@ -2025,7 +2089,7 @@
     const p = newPageLike(pages[pages.length - 1]);
     pages.push(p); relayout(); renderPagesPanel();
     await pushPages([p]);
-    const s = slotOf(p.key); if (s) scrollTo(s.top * zoom - 12);
+    const s = slotOf(p.key); if (s) scrollTo(s.top * zoom - topInset());
     toast(`Page ${pages.length} added`, 1400);
   }
   async function deletePage(s = currentSlot()) {
@@ -2141,7 +2205,7 @@
   function followTo(peer) {
     if (!peer.vp) return;
     const s = slotOf(peer.vp.pg); if (!s) return;
-    scrollTo((s.top + peer.vp.y) * zoom - H / 2, peer.vp.x != null ? (s.left + peer.vp.x) * zoom - W / 2 : null);
+    scrollTo((s.top + peer.vp.y) * zoom - (H + topInset()) / 2, peer.vp.x != null ? (s.left + peer.vp.x) * zoom - W / 2 : null);
   }
   function setFollow(u) { following = u; renderPeople(); if (u && peers.get(u)) followTo(peers.get(u)); }
   function stopFollow() { if (following) setFollow(null); }
@@ -2180,7 +2244,7 @@
     if (changed) { renderPeople(); render(); }
     if (!channel || !channel.joined) return;
     const s = currentSlot();
-    const vp = s ? { pg: s.page.key, y: Math.round((camY + H / 2) / zoom - s.top), x: Math.round((camX + W / 2) / zoom - s.left) } : null;
+    const vp = s ? { pg: s.page.key, y: Math.round((camY + (H + topInset()) / 2) / zoom - s.top), x: Math.round((camX + W / 2) / zoom - s.left) } : null;
     const vpStr = JSON.stringify(vp);
     const strokeNews = out && (out.p.length > out.sent || out.ended);
     const act = myActivity(), actStr = JSON.stringify(act);
@@ -2699,9 +2763,10 @@
     if (!r || (sel && sel.dragging)) { bar.classList.add("hidden"); return; }
     bar.classList.remove("hidden");
     const bw = bar.offsetWidth, bh = bar.offsetHeight;
-    let y = r.y - bh - 10; if (y < 60) y = r.y + r.h + 10;
+    const inset = topInset();
+    let y = r.y - bh - 10; if (y < inset) y = r.y + r.h + 10;
     bar.style.left = clamp(r.x + r.w / 2 - bw / 2, 8, W - bw - 8) + "px";
-    bar.style.top = clamp(y, 60, H - bh - 70) + "px";
+    bar.style.top = clamp(y, inset, H - bh - 70) + "px";
   }
   function buildSelColors() {
     const hasSticky = sel && sel.items.some(it => it.data.t === "sticky");
@@ -2856,7 +2921,7 @@
     const p = at || (pointer.x != null ? pointer : null);
     const s = (p && slotAt(p.x, p.y)) || currentSlot();
     if (!s) return null;
-    const c = p && slotAt(p.x, p.y) === s ? toPage(s, p.x, p.y) : toPage(s, W / 2, H / 2);
+    const c = p && slotAt(p.x, p.y) === s ? toPage(s, p.x, p.y) : toPage(s, W / 2, (H + topInset()) / 2);
     return { s, x: clamp(c.x, 0, s.page.w), y: clamp(c.y, 0, s.page.h) };
   }
   /** Adds copies of item data (offset by dx, dy) with fresh ids; connectors keep pointing at the copied items. */
@@ -3092,7 +3157,7 @@
     const local = URL.createObjectURL(img.blob);
     const page = s.page, maxW = page.w * 0.38, maxH = page.h * 0.32;
     const k = Math.min(maxW / img.w, maxH / img.h, 1.0), w = img.w * k, h = img.h * k;
-    const c = at ? toPage(s, at.x, at.y) : toPage(s, W / 2, H / 2);
+    const c = at ? toPage(s, at.x, at.y) : toPage(s, W / 2, (H + topInset()) / 2);
     const cx = clamp(c.x, w / 2, page.w - w / 2), cy = clamp(c.y, h / 2, Math.max(h / 2, page.h - h / 2));
     const id = newId(), key = page.key;
     const it = makeItem(id, key, { t: "img", u: local, x0: r1(cx - w / 2), y0: r1(cy - h / 2), x1: r1(cx + w / 2), y1: r1(cy + h / 2) });
@@ -3331,8 +3396,8 @@
     if (mod && k === "d" && sel) { e.preventDefault(); duplicateSelection(); return; }
     if (mod && k === "a") { e.preventDefault(); selectAllOnPage(); return; }
     if (mod && k === "f") { e.preventDefault(); searchDialog(); return; }
-    if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); zoomAround(W / 2, H / 2, 1.2); moved(); return; }
-    if (mod && e.key === "-") { e.preventDefault(); zoomAround(W / 2, H / 2, 1 / 1.2); moved(); return; }
+    if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); zoomAround(W / 2, (H + topInset()) / 2, 1.2); moved(); return; }
+    if (mod && e.key === "-") { e.preventDefault(); zoomAround(W / 2, (H + topInset()) / 2, 1 / 1.2); moved(); return; }
     if (mod && e.key === "0") { e.preventDefault(); zoomFactor = 1; updateFit(); moved(); return; }
     if (mod) return;
     if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); deleteSelection(); return; }
@@ -3481,7 +3546,7 @@
     const s = slotOf(key); if (!s) return;
     const z = clamp(Math.min((W - 60) / w, (H - (title ? 190 : 140)) / h), 0.02, fitZoom * 8);
     zoomFactor = z / fitZoom; zoom = z;
-    camX = (s.left + x + w / 2) * zoom - W / 2; camY = (s.top + y + h / 2) * zoom - H / 2 + (title ? 10 : 0);
+    camX = (s.left + x + w / 2) * zoom - W / 2; camY = (s.top + y + h / 2) * zoom - (H + topInset()) / 2 + (title ? 10 : 0);
     stopFollow(); anim = null; moved();
   }
   const zoomToFrame = it => zoomToBox(it.page, it.data.x, it.data.y - 44, it.data.w, it.data.h + 44, true);
@@ -3728,7 +3793,7 @@
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const d of list) if (d.t !== "conn") { const h = d.t === "frame" ? 44 : 0; x0 = Math.min(x0, d.x); y0 = Math.min(y0, d.y - h); x1 = Math.max(x1, d.x + d.w); y1 = Math.max(y1, d.y + d.h); }
     const page = s.page, k = page.inf ? 1 : Math.min(1, (page.w - 80) / (x1 - x0), (page.h - 80) / (y1 - y0));
-    const c = toPage(s, W / 2, H / 2);
+    const c = toPage(s, W / 2, (H + topInset()) / 2);
     const w = (x1 - x0) * k, h = (y1 - y0) * k;
     const left = clamp(c.x - w / 2, 40, Math.max(40, page.w - w - 40)), top = clamp(c.y - h / 2, 40 + 44 * k, Math.max(40, page.h - h - 40));
     const scaled = list.map(d => { const nd = transformData(d, k, x0, y0, left - x0, top - y0); return nd.t === "sticky" ? Object.assign(nd, { s: Math.round(nd.w / 7.5) }) : nd; });
@@ -3775,7 +3840,7 @@
       if (t.dataset.key) {
         c();
         const s = slotOf(t.dataset.key), it = pageItems(t.dataset.key).get(t.dataset.id);
-        if (s && it) { stopFollow(); scrollTo((s.top + it.b.y0) * zoom - H / 3); flash = { key: t.dataset.key, b: it.b, t: performance.now() + 380 }; }
+        if (s && it) { stopFollow(); scrollTo((s.top + it.b.y0) * zoom - (H + topInset()) / 3); flash = { key: t.dataset.key, b: it.b, t: performance.now() + 380 }; }
       }
     });
     void close;
@@ -3932,7 +3997,7 @@
         c.width = c.height = 0;
         const url = await upload(blob, "jpg", p => tk.set(null, (i - 1 + p) / pdf.numPages, "Pages appear as they're ready"));
         const [p] = await addBackgroundPages([{ url, w: vp1.width, h: vp1.height }]);
-        if (!firstKey) { firstKey = p.key; const s = slotOf(firstKey); if (s) scrollTo(s.top * zoom - 12); }
+        if (!firstKey) { firstKey = p.key; const s = slotOf(firstKey); if (s) scrollTo(s.top * zoom - topInset()); }
       }
       if (!tk.cancelled) tk.done(`Imported ${pdf.numPages} page${pdf.numPages > 1 ? "s" : ""}`, 2500);
     } catch (e) { tk.fail("PDF import failed: " + e.message); }
@@ -3982,7 +4047,7 @@
       el.appendChild(meta);
       el.onclick = e => {
         const b = e.target.closest("[data-pp]");
-        if (!b) { const s = slotOf(p.key); if (s) { stopFollow(); scrollTo(s.top * zoom - 12); } return; }
+        if (!b) { const s = slotOf(p.key); if (s) { stopFollow(); scrollTo(s.top * zoom - topInset()); } return; }
         e.stopPropagation();
         ({ up: () => movePage(p.key, -1), down: () => movePage(p.key, 1), dup: () => duplicatePage(p.key),
           style: () => pageStyleDialog(slotOf(p.key)), del: () => deletePage(slotOf(p.key)) })[b.dataset.pp]();
@@ -4009,7 +4074,7 @@
     if (i < 0 || j < 0 || j >= pages.length) return;
     [pages[i], pages[j]] = [pages[j], pages[i]];
     await savePageOrder();
-    const s = slotOf(key); if (s) scrollTo(s.top * zoom - 12);
+    const s = slotOf(key); if (s) scrollTo(s.top * zoom - topInset());
   }
   async function duplicatePage(key) {
     const i = pages.findIndex(p => p.key === key); if (i < 0) return;
@@ -4024,7 +4089,7 @@
       return makeItem(ids.get(it.id), copy.key, d);
     });
     if (copies.length) { commit(copy.key, [], copies); copies.filter(c => c.data.t === "conn").forEach(measure); }
-    const s = slotOf(copy.key); if (s) scrollTo(s.top * zoom - 12);
+    const s = slotOf(copy.key); if (s) scrollTo(s.top * zoom - topInset());
     toast(`Page ${i + 1} duplicated`, 1600);
   }
 
@@ -4236,7 +4301,7 @@
         for (let i = 0; i < res.length; i++) {
           const url = await upload(res[i].blob, "jpg", p => tk.set(`Uploading page ${i + 1} of ${res.length}`, (i + p) / res.length));
           const [p] = await addBackgroundPages([{ url, w: res[i].w, h: res[i].h }]);
-          if (!firstKey) { firstKey = p.key; const s = slotOf(p.key); if (s) scrollTo(s.top * zoom - 12); }
+          if (!firstKey) { firstKey = p.key; const s = slotOf(p.key); if (s) scrollTo(s.top * zoom - topInset()); }
         }
         tk.done(`Added ${res.length} scanned page${res.length > 1 ? "s" : ""}`);
       } catch (err) { tk.fail("Scan upload failed: " + err.message); }
@@ -4357,8 +4422,8 @@
       totext: inkToText, font: toggleSelectionFont })[b.dataset.sel]();
   }));
   $("undo").onclick = undo; $("redo").onclick = redo;
-  if ($("zoom-in")) $("zoom-in").onclick = () => { zoomAround(W / 2, H / 2, 1.25); moved(); };
-  if ($("zoom-out")) $("zoom-out").onclick = () => { zoomAround(W / 2, H / 2, 0.8); moved(); };
+  if ($("zoom-in")) $("zoom-in").onclick = () => { zoomAround(W / 2, (H + topInset()) / 2, 1.25); moved(); };
+  if ($("zoom-out")) $("zoom-out").onclick = () => { zoomAround(W / 2, (H + topInset()) / 2, 0.8); moved(); };
   $("zoom-label").onclick = () => { zoomFactor = 1; updateFit(); moved(); };
   if ($("page-label")) $("page-label").onclick = () => togglePages();
   if ($("page-add")) $("page-add").onclick = addPage;
@@ -4436,17 +4501,17 @@
         const pad = 80;
         const bw = Math.max(120, maxX - minX + pad * 2);
         const bh = Math.max(120, maxY - minY + pad * 2);
-        const z = clamp(Math.min((W - 60) / bw, (H - 140) / bh), 0.1, 4.0);
+        const z = clamp(Math.min((W - 60) / bw, (H - topInset() - 80) / bh), 0.1, 4.0);
         zoom = z;
         zoomFactor = z / fitZoom;
         camX = (s.left + (minX + maxX) / 2) * zoom - W / 2;
-        camY = (s.top + (minY + maxY) / 2) * zoom - H / 2;
+        camY = (s.top + (minY + maxY) / 2) * zoom - (H + topInset()) / 2;
       } else {
-        const z = clamp(Math.min((W - 80) / s.page.w, (H - 120) / s.page.h), 0.1, 4.0);
+        const z = clamp(Math.min((W - 80) / s.page.w, (H - topInset() - 60) / s.page.h), 0.1, 4.0);
         zoom = z;
         zoomFactor = z / fitZoom;
         camX = (s.left + s.page.w / 2) * zoom - W / 2;
-        camY = (s.top + s.page.h / 2) * zoom - H / 2;
+        camY = (s.top + s.page.h / 2) * zoom - (H + topInset()) / 2;
       }
       stopFollow(); anim = null; moved(); renderMinimap();
     };
@@ -4457,7 +4522,7 @@
       const s = currentSlot() || slots[0];
       if (!s) return;
       camX = (s.left + s.page.w / 2) * zoom - W / 2;
-      camY = (s.top + s.page.h / 2) * zoom - H / 2;
+      camY = (s.top + s.page.h / 2) * zoom - (H + topInset()) / 2;
       stopFollow(); anim = null; moved(); renderMinimap();
     };
   }
@@ -4493,7 +4558,7 @@
       }
 
       const targetX = (s.left + pageX) * zoom - W / 2;
-      const targetY = (s.top + pageY) * zoom - H / 2;
+      const targetY = (s.top + pageY) * zoom - (H + topInset()) / 2;
       if (Number.isFinite(targetX) && Number.isFinite(targetY)) {
         camX = targetX;
         camY = targetY;
@@ -5013,6 +5078,7 @@
       }
     }
     code = c;
+    centered = false;
     document.body.classList.add("editing");
     $("home").classList.add("hidden"); $("editor").classList.remove("hidden");
     desk = deskColor(); loadFonts();
@@ -5056,6 +5122,7 @@
 
   function openLocalEditor() {
     code = null;
+    centered = false;
     document.body.classList.add("editing");
     $("home").classList.add("hidden"); $("editor").classList.remove("hidden");
     desk = deskColor(); loadFonts();
