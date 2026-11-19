@@ -368,7 +368,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         selNode.discardDisplayList()
     }
 
+    private var pendingRelayout = false
+    private var pendingSurfaceInvalidate = false
+
     fun relayout() {
+        if (mode == Mode.INK) {
+            pendingRelayout = true
+            return
+        }
         val pages = session?.pages ?: emptyList()
         val anchorDocY = (camY + (height + topInset) / 2f) / zoom
         val anchorDocX = (camX + width / 2f) / zoom
@@ -668,7 +675,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             }
             removeCallbacks(mergeOverlays)
             postDelayed(mergeOverlays, 1200)
-            surface.invalidate()
+            if (mode == Mode.INK) {
+                pendingSurfaceInvalidate = true
+            } else {
+                surface.invalidate()
+            }
             return
         }
         if (dirty == null) n?.invalidateAll() else n?.invalidate(dirty.top - 8f, dirty.bottom + 8f)
@@ -682,7 +693,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 if (still.isEmpty()) clearSelection() else { sel.items = still; selValid = false; notifySelection() }
             }
         }
-        surface.invalidate()
+        if (mode == Mode.INK) {
+            pendingSurfaceInvalidate = true
+        } else {
+            surface.invalidate()
+        }
         overlayView.invalidate()
     }
 
@@ -1918,7 +1933,6 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val hy = if (edge != null) snapToRuler(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h), edge).y else e.getHistoricalY(idx, h)
             val p = toPage(slot, hx, hy, scratchPoint)
             if (collectHold) holdPoints += PointF(p.x, p.y)
-            sink?.strokePoint(p.x, p.y, e.getHistoricalPressure(idx, h))
         }
         val last = toPage(slot, inputX, inputY, scratchPoint)
         if (collectHold) holdPoints += PointF(last.x, last.y)
@@ -1947,6 +1961,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         onItemsAdded?.invoke(meta.pageId, items)
         performHapticFeedback(HapticFeedbackConstants.CONFIRM)
         mode = Mode.DONE
+        if (pendingRelayout) {
+            pendingRelayout = false
+            relayout()
+        } else if (pendingSurfaceInvalidate) {
+            pendingSurfaceInvalidate = false
+            surface.invalidate()
+        }
     }
 
     private fun inkUp(e: MotionEvent, cancelled: Boolean) {
@@ -1963,6 +1984,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             }
         }
         strokeId = null
+        if (pendingRelayout) {
+            pendingRelayout = false
+            relayout()
+        } else if (pendingSurfaceInvalidate) {
+            pendingSurfaceInvalidate = false
+            surface.invalidate()
+        }
     }
 
     private fun startShape(x: Float, y: Float) {

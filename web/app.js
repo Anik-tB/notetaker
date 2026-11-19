@@ -1156,7 +1156,9 @@
     if (W > 1100) fitZoom = Math.min(fitZoom, (Math.min(W, 1400) - 28) / fitW * 0.8);
     zoom = fitZoom * zoomFactor;
   }
+  let pendingRelayout = false;
   function relayout() {
+    if (local) { pendingRelayout = true; return; }
     const inset = topInset();
     const anchor = (camY + (H + inset) / 2) / zoom;
     const anchorX = (camX + W / 2) / zoom;
@@ -2549,6 +2551,7 @@
   }
   function endStroke(cancel) {
     const st = local; local = null;
+    if (pendingRelayout) { pendingRelayout = false; relayout(); }
     if (out) out.ended = true;
     if (!st || cancel || !st.p.length) { render(); return; }
     for (let i = 7; i < st.p.length; i += 4) st.p[i] = Math.max(st.p[i], st.p[i - 4]);
@@ -5196,6 +5199,12 @@
 
   // ================================================================== START
 
+  let tickTimer = null;
+  function startTicker() {
+    if (tickTimer) clearInterval(tickTimer);
+    tickTimer = setInterval(tick, TICK_MS);
+  }
+
   async function openEditor(c) {
     let b = null;
     let isLocal = false;
@@ -5254,7 +5263,7 @@
 
     const pendingTpl = store.get("nt.pendingTpl", null);
     if (pendingTpl && TEMPLATES_BOARD[pendingTpl]) { store.del("nt.pendingTpl"); setTimeout(() => { insertTemplate(TEMPLATES_BOARD[pendingTpl]()); setTool("pen"); }, 350); }
-    setInterval(tick, TICK_MS);
+    startTicker();
     setInterval(() => auth.refresh(), 60000);
     window.addEventListener("beforeunload", () => channel && channel.send("bye", { u: me.id }));
     window.addEventListener("online", () => { if (channel) channel.check(); });
@@ -5283,7 +5292,7 @@
     resize();
     relayout();
     setTool("pen"); updateUndo();
-    setInterval(tick, TICK_MS);
+    startTicker();
     setInterval(() => auth.refresh(), 60000);
     window.addEventListener("online", () => { if (channel) channel.check(); });
   }

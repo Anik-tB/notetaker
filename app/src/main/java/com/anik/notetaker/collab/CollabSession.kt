@@ -411,7 +411,6 @@ class CollabSession(
             if (pageId == null) { waiting.getOrPut(key) { ArrayList() } += list; continue }
             val existing = session.content(pageId)?.items?.mapTo(HashSet()) { it.id }
             val remove = HashSet<Long>()
-            val put = ArrayList<PageItem>()
             val files = HashMap<String, String>()
             for (r in list) {
                 val d = r.optJSONObject("data") ?: continue
@@ -420,15 +419,20 @@ class CollabSession(
                     if (url.startsWith("http") && url !in files) localFileFor(url, "img")?.let { files[url] = it }
                 }
             }
-            for (r in list) {
-                val id = r.optString("id").toLongOrNull() ?: continue
-                if (store.outbox.containsKey(id)) { recheck = true; continue } // ours is newer here; confirm after saving
-                if (r.optBoolean("del")) { remove += id; continue }
-                if (pushedIds.containsKey(id) && existing?.contains(id) == true) continue // our own echo
-                val data = r.optJSONObject("data") ?: continue
-                Wire.decode(id, data) { files[it] }?.let { put += it }
-                liveDone(id)
+            // Decode items off the UI thread so complex stroke tessellation doesn't stall pen input
+            val put = withContext(Dispatchers.Default) {
+                val putList = ArrayList<PageItem>()
+                for (r in list) {
+                    val id = r.optString("id").toLongOrNull() ?: continue
+                    if (store.outbox.containsKey(id)) { recheck = true; continue } // ours is newer here; confirm after saving
+                    if (r.optBoolean("del")) { remove += id; continue }
+                    if (pushedIds.containsKey(id) && existing?.contains(id) == true) continue // our own echo
+                    val data = r.optJSONObject("data") ?: continue
+                    Wire.decode(id, data) { files[it] }?.let { putList += it }
+                }
+                putList
             }
+            for (item in put) liveDone(item.id)
             withContext(Dispatchers.IO) { put.filterIsInstance<ImageItem>().forEach { repo.loadImageBitmap(notebookId, it) } }
             session.applyRemote(pageId, remove, put)
         }
@@ -446,20 +450,24 @@ class CollabSession(
         put.forEach { store.outbox[it.id] = key to false }
         del.forEach { store.outbox[it.id] = key to true }
 
-        // Broadcast right away; the database write follows in the background.
-        val putArr = JSONArray()
-        var unsent = false
-        put.forEach { item ->
-            val data = Wire.encode(item, imgUrl)
-            if (data == null) unsent = true // new image: goes out after its upload
-            else putArr.put(JSONObject().put("id", item.id.toString()).put("data", data))
+        // Encode and broadcast in background so local stroke handoff has 0ms UI delay
+        scope.launch(Dispatchers.Default) {
+            val putArr = JSONArray()
+            var unsent = false
+            put.forEach { item ->
+                val data = Wire.encode(item, imgUrl)
+                if (data == null) unsent = true // new image: goes out after its upload
+                else putArr.put(JSONObject().put("id", item.id.toString()).put("data", data))
+            }
+            val msg = JSONObject().put("u", me.id).put("pg", key).put("put", putArr)
+                .put("del", JSONArray(del.map { it.id.toString() }))
+            val text = msg.toString()
+            val hint = text.length > MAX_BROADCAST || unsent
+            if (!hint) channel.send("ops", msg)
+            withContext(Dispatchers.Main) {
+                scheduleFlush(hint)
+            }
         }
-        val msg = JSONObject().put("u", me.id).put("pg", key).put("put", putArr)
-            .put("del", JSONArray(del.map { it.id.toString() }))
-        val text = msg.toString()
-        val hint = text.length > MAX_BROADCAST || unsent
-        if (!hint) channel.send("ops", msg)
-        scheduleFlush(hint)
     }
 
     private var hintAfterFlush = false
@@ -706,7 +714,7 @@ class CollabSession(
         override fun strokePoint(x: Float, y: Float, pressure: Float) {
             val s = out ?: return
             if (s.ended) return
-            if (!s.lastX.isNaN() && hypot(x - s.lastX, y - s.lastY) < 1.2f) return
+            if (!s.lastX.isNaN() && hypot(x - s.lastX, y - s.lastY) < 1.8f) return
             s.lastX = x; s.lastY = y
             s.pts += r1(x); s.pts += r1(y); s.pts += (pressure.coerceIn(0f, 1f) * 100f).toInt() / 100f
         }

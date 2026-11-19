@@ -122,7 +122,12 @@ class RealtimeChannel(
         val url = "$base/realtime/v1/websocket?apikey=${CollabConfig.SUPABASE_KEY}&vsn=1.0.0"
         ws = Supabase.http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = main.post { if (webSocket === ws) join() }.let { }
-            override fun onMessage(webSocket: WebSocket, text: String) = main.post { if (webSocket === ws) handle(text) }.let { }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== ws) return
+                // Parse JSON on OkHttp's worker thread to avoid blocking the main UI thread during pen drawing
+                val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
+                main.post { if (webSocket === ws) handle(msg) }
+            }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = main.post { if (webSocket === ws) dropped() }.let { }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w("NoteTaker", "realtime: ${t.message}")
@@ -160,8 +165,7 @@ class RealtimeChannel(
         }
     }
 
-    private fun handle(text: String) {
-        val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
+    private fun handle(msg: JSONObject) {
         val event = msg.optString("event")
         val payload = msg.optJSONObject("payload") ?: JSONObject()
         when (event) {
@@ -196,11 +200,18 @@ class RealtimeChannel(
         }
     }
 
-    /** Sends a broadcast; silently dropped while disconnected (callers resync on reconnect). */
+    /** Sends a broadcast; silently dropped while disconnected (callers resync on reconnect). Offloaded to background. */
     fun send(event: String, payload: JSONObject): Boolean {
         if (!joined) return false
-        val p = JSONObject().put("type", "broadcast").put("event", event).put("payload", payload)
-        return rawSend(fullTopic, "broadcast", p, joinRef)
+        val joinRefSnap = joinRef
+        val nextRef = (++this.ref).toString()
+        scope.launch(Dispatchers.Default) {
+            val p = JSONObject().put("type", "broadcast").put("event", event).put("payload", payload)
+            val m = JSONObject().put("topic", fullTopic).put("event", "broadcast").put("payload", p).put("ref", nextRef)
+            if (joinRefSnap != null) m.put("join_ref", joinRefSnap)
+            ws?.send(m.toString())
+        }
+        return true
     }
 
     private fun rawSend(topic: String, event: String, payload: JSONObject, joinRef: String?, ref: String = (++this.ref).toString()): Boolean {
