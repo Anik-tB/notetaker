@@ -146,7 +146,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         surface.invalidate()
     }
 
-    data class SelectionInfo(val screenRect: RectF, val count: Int, val inkCount: Int)
+    data class SelectionInfo(
+        val screenRect: RectF,
+        val count: Int,
+        val inkCount: Int,
+        val textCount: Int = 0,
+        val singleText: TextItem? = null
+    )
 
     var listener: Listener? = null
     var session: EditorSession? = null
@@ -1286,10 +1292,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val hr = 9f * density
             val isSingleText = selection?.let { it.items.size == 1 && it.items[0] is TextItem } == true
             if (isSingleText) {
-                // Width handle at middle-right for horizontal text resizing
-                canvas.drawCircle(r.right, r.centerY(), hr, handlePaint)
-                canvas.drawCircle(r.right, r.centerY(), hr * 0.55f, handleInner)
+                // Width handle at middle-right: pill handle for horizontal text reflow
+                val pw = 6f * density
+                val ph = 22f * density
+                val pillR = RectF(r.right - pw / 2, r.centerY() - ph / 2, r.right + pw / 2, r.centerY() + ph / 2)
+                canvas.drawRoundRect(pillR, 3f * density, 3f * density, handlePaint)
+                val innerPill = RectF(pillR).apply { inset(1.5f * density, 2.5f * density) }
+                canvas.drawRoundRect(innerPill, 2f * density, 2f * density, handleInner)
             }
+            // Corner scale handle: circle for uniform scale (font size + width)
             canvas.drawCircle(r.right, r.bottom, hr, handlePaint)
             canvas.drawCircle(r.right, r.bottom, hr * 0.55f, handleInner)
         }
@@ -1648,9 +1659,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val hitSide = isSingleText && hypot(downX - r.right, downY - r.centerY()) < hr
             val hitRightEdge = isSingleText && abs(downX - r.right) < hr * 0.7f && downY >= r.top - hr && downY <= r.bottom + hr
             // The floating bar hides while dragging and comes back at the new position.
-            if (hitCorner || hitSide || hitRightEdge) {
+            if (hitCorner) {
                 listener?.onSelection(null)
-                startSelScale(r, isWidthOnly = isSingleText)
+                startSelScale(r, isWidthOnly = false)
+                return
+            }
+            if (hitSide || hitRightEdge) {
+                listener?.onSelection(null)
+                startSelScale(r, isWidthOnly = true)
                 return
             }
             val inside = RectF(r).apply { inset(-12f * density, -12f * density) }
@@ -2455,7 +2471,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         overlayView.invalidate()
         val sel = selection ?: return
         val r = selectionScreenRect() ?: return
-        listener?.onSelection(SelectionInfo(r, sel.items.size, sel.items.count { it is InkItem }))
+        val texts = sel.items.filterIsInstance<TextItem>()
+        listener?.onSelection(
+            SelectionInfo(
+                screenRect = r,
+                count = sel.items.size,
+                inkCount = sel.items.count { it is InkItem },
+                textCount = texts.size,
+                singleText = if (sel.items.size == 1) texts.firstOrNull() else null
+            )
+        )
     }
 
     private var selTextOrig: TextItem? = null
@@ -2522,8 +2547,85 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val old = sel.items
         sel.items = moved
         selValid = false
+        val slot = slotById(sel.pageId)
+        if (slot != null) {
+            val isDark = PaperColors.isDark(slot.page.paperColor)
+            moved.filterIsInstance<TextItem>().forEach { renderer.layoutFor(it, isDark) }
+        }
         session?.apply(EditAction(sel.pageId, old, moved))
         notifySelection()
+    }
+
+    fun stepSelectedTextSize(increase: Boolean) {
+        val sel = selection ?: return
+        val slot = slotById(sel.pageId) ?: return
+        val isDark = PaperColors.isDark(slot.page.paperColor)
+        val steps = floatArrayOf(10f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 32f, 36f, 42f, 48f, 56f, 64f, 72f, 84f, 96f, 120f)
+        val modified = sel.items.map {
+            if (it is TextItem) {
+                val nextSize = if (increase) {
+                    steps.firstOrNull { s -> s > it.fontSize + 0.5f } ?: (it.fontSize + 4f).coerceAtMost(200f)
+                } else {
+                    steps.lastOrNull { s -> s < it.fontSize - 0.5f } ?: (it.fontSize - 4f).coerceAtLeast(8f)
+                }
+                it.copy(fontSize = nextSize).also { item -> renderer.layoutFor(item, isDark) }
+            } else it
+        }
+        if (modified == sel.items) return
+        session?.apply(EditAction(sel.pageId, sel.items, modified))
+        sel.items = modified
+        selValid = false
+        invalidateBands(sel.pageId, sel.bounds())
+        surface.invalidate()
+        overlayView.invalidate()
+        notifySelection()
+    }
+
+    fun toggleSelectedTextBold() {
+        val sel = selection ?: return
+        val slot = slotById(sel.pageId) ?: return
+        val isDark = PaperColors.isDark(slot.page.paperColor)
+        val modified = sel.items.map {
+            if (it is TextItem) {
+                it.copy(bold = !it.bold).also { item -> renderer.layoutFor(item, isDark) }
+            } else it
+        }
+        if (modified == sel.items) return
+        session?.apply(EditAction(sel.pageId, sel.items, modified))
+        sel.items = modified
+        selValid = false
+        invalidateBands(sel.pageId, sel.bounds())
+        surface.invalidate()
+        overlayView.invalidate()
+        notifySelection()
+    }
+
+    fun toggleSelectedTextFont() {
+        val sel = selection ?: return
+        val slot = slotById(sel.pageId) ?: return
+        val isDark = PaperColors.isDark(slot.page.paperColor)
+        val modified = sel.items.map {
+            if (it is TextItem) {
+                val nextFont = if (it.font == Fonts.HAND) Fonts.SANS else Fonts.HAND
+                it.copy(font = nextFont).also { item -> renderer.layoutFor(item, isDark) }
+            } else it
+        }
+        if (modified == sel.items) return
+        session?.apply(EditAction(sel.pageId, sel.items, modified))
+        sel.items = modified
+        selValid = false
+        invalidateBands(sel.pageId, sel.bounds())
+        surface.invalidate()
+        overlayView.invalidate()
+        notifySelection()
+    }
+
+    fun editSelectedText() {
+        val sel = selection ?: return
+        val textItem = sel.items.filterIsInstance<TextItem>().firstOrNull() ?: return
+        val pageId = sel.pageId
+        clearSelection()
+        beginTextEdit(pageId, textItem.x, textItem.y, textItem)
     }
 
     val hasSelection get() = selection != null

@@ -1591,10 +1591,19 @@
         ctx.setLineDash([8, 5]); ctx.strokeStyle = "#2f6bff"; ctx.lineWidth = 1.5; ctx.strokeRect(r.x, r.y, r.w, r.h); ctx.setLineDash([]);
         const isSingleText = sel.items.length === 1 && sel.items[0].data.t === "text";
         if (isSingleText) {
+          // Pill handle on the middle-right for horizontal width / reflow
           const cy = r.y + r.h / 2;
-          ctx.beginPath(); ctx.arc(r.x + r.w, cy, 9, 0, 7); ctx.fillStyle = "#2f6bff"; ctx.fill();
-          ctx.beginPath(); ctx.arc(r.x + r.w, cy, 5, 0, 7); ctx.fillStyle = "#fff"; ctx.fill();
+          const pw = 6, ph = 22;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(r.x + r.w - pw / 2, cy - ph / 2, pw, ph, 3);
+          else ctx.rect(r.x + r.w - pw / 2, cy - ph / 2, pw, ph);
+          ctx.fillStyle = "#2f6bff"; ctx.fill();
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(r.x + r.w - pw / 2 + 1, cy - ph / 2 + 1, pw - 2, ph - 2, 2);
+          else ctx.rect(r.x + r.w - pw / 2 + 1, cy - ph / 2 + 1, pw - 2, ph - 2);
+          ctx.fillStyle = "#fff"; ctx.fill();
         }
+        // Corner circular handle for uniform scaling (font size + width)
         ctx.beginPath(); ctx.arc(r.x + r.w, r.y + r.h, 9, 0, 7); ctx.fillStyle = "#2f6bff"; ctx.fill();
         ctx.beginPath(); ctx.arc(r.x + r.w, r.y + r.h, 5, 0, 7); ctx.fillStyle = "#fff"; ctx.fill();
       }
@@ -2781,6 +2790,16 @@
     document.querySelectorAll("#selbar .ink-only").forEach(e => e.classList.toggle("hidden", !hasInk));
     document.querySelectorAll("#selbar .text-only").forEach(e => e.classList.toggle("hidden", !hasText));
     document.querySelectorAll("#selbar .sticky-only").forEach(e => e.classList.toggle("hidden", !hasSticky));
+    const szVal = $("sel-size-val");
+    if (szVal) {
+      const anyT = sel && sel.items.find(it => it.data.t === "text" || it.data.t === "sticky");
+      szVal.textContent = anyT ? Math.round(anyT.data.s || 18) : "18";
+    }
+    const boldBtn = document.querySelector('[data-sel="bold"]');
+    if (boldBtn) {
+      const isBold = sel && sel.items.some(it => it.data.t === "text" && it.data.b);
+      boldBtn.classList.toggle("active", !!isBold);
+    }
     const sb = $("sel-sticky"); sb.innerHTML = "";
     if (hasSticky) for (const c of STICKY_COLORS) {
       const b = document.createElement("button"); b.className = "swatch sq"; b.style.background = css(c); b.title = "Sticky colour";
@@ -2835,7 +2854,7 @@
       }
     }
     sel.dragging = true; sel.start = pt; sel.dragKey = randomKey(6);
-    if (mode === "scale" && sel.items.length === 1 && sel.items[0].data.t === "text") {
+    if (mode === "text-width" && sel.items.length === 1 && sel.items[0].data.t === "text") {
       sel.mode = "text-width";
       sel.textOrig = Object.assign({}, sel.items[0].data);
     } else {
@@ -3314,7 +3333,8 @@
         const hitCorner = Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h)) < 18;
         const hitSide = isSingleText && Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h / 2)) < 18;
         const hitRightEdge = isSingleText && Math.abs(e.offsetX - (r.x + r.w)) < 14 && e.offsetY >= r.y - 10 && e.offsetY <= r.y + r.h + 10;
-        if (hitCorner || hitSide || hitRightEdge) { beginSelDrag("scale", pt); return; }
+        if (hitCorner) { beginSelDrag("scale", pt); return; }
+        if (hitSide || hitRightEdge) { beginSelDrag("text-width", pt); return; }
         if (e.offsetX >= r.x && e.offsetX <= r.x + r.w && e.offsetY >= r.y && e.offsetY <= r.y + r.h) { beginSelDrag("move", pt); return; }
         clearSelection();
       }
@@ -3367,7 +3387,7 @@
       const hitCorner = r && Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h)) < 18;
       const hitSide = isSingleText && r && (Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h / 2)) < 18 || (Math.abs(e.offsetX - (r.x + r.w)) < 14 && e.offsetY >= r.y - 10 && e.offsetY <= r.y + r.h + 10));
       canvas.style.cursor = hitSide ? "ew-resize"
-        : hitCorner ? (isSingleText ? "ew-resize" : "nwse-resize")
+        : hitCorner ? "nwse-resize"
         : r && e.offsetX >= r.x && e.offsetX <= r.x + r.w && e.offsetY >= r.y && e.offsetY <= r.y + r.h ? "move" : "default";
     }
     const s = slotAt(e.offsetX, e.offsetY);
@@ -3438,6 +3458,7 @@
     if (mod && k === "s") { e.preventDefault(); saveLocal(); exportJson(); toast("Saved to " + (title || "drawing") + ".json", 1200); return; }
     if (mod && e.shiftKey && k === "e") { e.preventDefault(); exportPng(); return; }
     if (mod && k === "d" && sel) { e.preventDefault(); duplicateSelection(); return; }
+    if (mod && k === "b" && sel && sel.items.some(it => it.data.t === "text")) { e.preventDefault(); toggleSelTextBold(); return; }
     if (mod && k === "a") { e.preventDefault(); selectAllOnPage(); return; }
     if (mod && k === "f") { e.preventDefault(); searchDialog(); return; }
     if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); zoomAround(W / 2, (H + topInset()) / 2, 1.2); moved(); return; }
@@ -3445,6 +3466,7 @@
     if (mod && e.key === "0") { e.preventDefault(); zoomFactor = 1; updateFit(); moved(); return; }
     if (mod) return;
     if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); deleteSelection(); return; }
+    if (e.key === "Enter" && sel && sel.items.some(it => it.data.t === "text" || it.data.t === "sticky")) { e.preventDefault(); editSelectionText(); return; }
     if (e.key === "Escape") { stopPresent(); closeThread(); clearSelection(); closeContext(); togglePages(false); $("more").classList.add("hidden"); $("menu").classList.add("hidden"); document.body.classList.remove("menu-open"); $("menu-btn").setAttribute("data-tip", "Menu"); return; }
     if (e.key === "?") { shortcutsDialog(); return; }
     if (k === "g") { togglePages(); return; }
@@ -4449,6 +4471,58 @@
     textFont = toHand ? 1 : 0; store.set("nt.textFont", textFont); markKinds();
   }
 
+  const FONT_STEP_SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 42, 48, 56, 64, 72, 84, 96, 120];
+  function stepSelTextSize(increase) {
+    if (!sel) return;
+    const list = sel.items.filter(it => it.data.t === "text" || it.data.t === "sticky");
+    if (!list.length) return;
+    const changed = list.map(it => {
+      const cur = it.data.s || 18;
+      let next;
+      if (increase) {
+        next = FONT_STEP_SIZES.find(s => s > cur + 0.5) || Math.min(200, cur + 4);
+      } else {
+        next = [...FONT_STEP_SIZES].reverse().find(s => s < cur - 0.5) || Math.max(8, cur - 4);
+      }
+      const d = Object.assign({}, it.data, { s: Math.round(next) });
+      return makeItem(it.id, it.page, d);
+    });
+    const key = sel.key, keep = sel.items.map(it => changed.find(c => c.id === it.id) || it);
+    commit(key, list, changed);
+    setSelection(key, keep);
+    textSize = changed[0].data.s;
+    store.set("nt.textSize", textSize);
+  }
+
+  function toggleSelTextBold() {
+    if (!sel) return;
+    const list = sel.items.filter(it => it.data.t === "text");
+    if (!list.length) return;
+    const anyBold = list.some(it => it.data.b);
+    const changed = list.map(it => {
+      const d = Object.assign({}, it.data, { b: !anyBold });
+      return makeItem(it.id, it.page, d);
+    });
+    const key = sel.key, keep = sel.items.map(it => changed.find(c => c.id === it.id) || it);
+    commit(key, list, changed);
+    setSelection(key, keep);
+  }
+
+  function editSelectionText() {
+    if (!sel) return;
+    const it = sel.items.find(x => x.data.t === "text" || x.data.t === "sticky");
+    if (!it) return;
+    if (it.data.t === "sticky") {
+      openSticky(it);
+      return;
+    }
+    const s = slotOf(sel.key);
+    if (!s) return;
+    const sp = toScreen(s, it.data.x, it.data.y);
+    clearSelection();
+    openText(sp.x, sp.y, it);
+  }
+
   // ---------------------------------------------------------------- wiring
 
   document.querySelectorAll("[data-tool]").forEach(b => b.addEventListener("click", () => {
@@ -4471,8 +4545,21 @@
   }));
   markKinds();
   document.querySelectorAll("[data-sel]").forEach(b => b.addEventListener("click", () => {
-    ({ delete: deleteSelection, duplicate: duplicateSelection, copy: () => copySelection(false), cut: cutSelection, image: copySelectionImage,
-      totext: inkToText, font: toggleSelectionFont })[b.dataset.sel]();
+    const act = b.dataset.sel;
+    const actions = {
+      delete: deleteSelection,
+      duplicate: duplicateSelection,
+      copy: () => copySelection(false),
+      cut: cutSelection,
+      image: copySelectionImage,
+      totext: inkToText,
+      font: toggleSelectionFont,
+      edit: editSelectionText,
+      "size-down": () => stepSelTextSize(false),
+      "size-up": () => stepSelTextSize(true),
+      bold: toggleSelTextBold
+    };
+    if (actions[act]) actions[act]();
   }));
   $("undo").onclick = undo; $("redo").onclick = redo;
   if ($("zoom-in")) $("zoom-in").onclick = () => { zoomAround(W / 2, (H + topInset()) / 2, 1.25); moved(); };

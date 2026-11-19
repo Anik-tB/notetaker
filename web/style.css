@@ -692,6 +692,22 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   background: rgba(239, 68, 68, 0.12) !important; border-color: #ef4444 !important; color: #ef4444 !important;
 }
 #selbar .sep { width: 1px; height: 18px; background: var(--line-strong); margin: 0 3px; flex: none; }
+.text-size-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 22px;
+  text-align: center;
+  padding: 0 2px;
+  user-select: none;
+  display: inline-block;
+  flex: none;
+}
+#selbar .tool.active {
+  background: rgba(105, 101, 219, 0.15) !important;
+  border-color: #6965db !important;
+  color: #6965db !important;
+}
 #sel-colors, #sel-sticky { display: inline-flex; align-items: center; gap: 4px; }
 #selbar .sel-dot { width: 18px; height: 18px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; transition: transform .1s; flex: none; }
 #selbar .sel-dot:hover { transform: scale(1.18); }

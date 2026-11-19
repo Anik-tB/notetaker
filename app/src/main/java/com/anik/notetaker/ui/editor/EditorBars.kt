@@ -124,6 +124,7 @@ import androidx.compose.ui.unit.sp
 import com.anik.notetaker.PenPreset
 import com.anik.notetaker.ink.DEFAULT_PALETTE
 import com.anik.notetaker.ink.EraserMode
+import com.anik.notetaker.ink.Fonts
 import com.anik.notetaker.ink.HIGHLIGHTER_PALETTE
 import com.anik.notetaker.ink.ImageItem
 import com.anik.notetaker.ink.InkItem
@@ -136,6 +137,7 @@ import com.anik.notetaker.ink.TextItem
 import com.anik.notetaker.ink.Tool
 import com.anik.notetaker.ink.ToolState
 import com.anik.notetaker.ui.ColorDot
+import kotlin.math.roundToInt
 
 
 
@@ -1482,6 +1484,7 @@ private fun PresetDot(p: PenPreset, active: Boolean, onClick: () -> Unit, onLong
 @Composable
 fun SelectionBar(
     inkCount: Int,
+    textItem: TextItem? = null,
     onDelete: () -> Unit,
     onCut: () -> Unit,
     onCopy: () -> Unit,
@@ -1489,6 +1492,11 @@ fun SelectionBar(
     onColor: (Int) -> Unit,
     onToText: () -> Unit,
     onClose: () -> Unit,
+    onSizeDown: (() -> Unit)? = null,
+    onSizeUp: (() -> Unit)? = null,
+    onBold: (() -> Unit)? = null,
+    onFont: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
 ) {
     var colors by remember { mutableStateOf(false) }
     val isDark = isAppDark
@@ -1514,6 +1522,52 @@ fun SelectionBar(
             }
             IconButton(onClick = onCut, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Default.ContentCut, "Cut", modifier = Modifier.size(18.dp))
+            }
+            if (textItem != null) {
+                Box(Modifier.width(1.dp).height(18.dp).background(if (isDark) Color(0x2EFFFFFF) else Color(0x18000000)))
+                IconButton(onClick = { onEdit?.invoke() }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Edit, "Edit text", modifier = Modifier.size(18.dp))
+                }
+                TextButton(
+                    onClick = { onSizeDown?.invoke() },
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Text("A−", style = MaterialTheme.typography.labelLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+                }
+                Text(
+                    text = "${textItem.fontSize.roundToInt()}",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                TextButton(
+                    onClick = { onSizeUp?.invoke() },
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Text("A+", style = MaterialTheme.typography.labelLarge.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+                }
+                IconButton(
+                    onClick = { onBold?.invoke() },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Text(
+                        "B",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Black),
+                        color = if (textItem.bold) MaterialTheme.colorScheme.primary else androidx.compose.material3.LocalContentColor.current
+                    )
+                }
+                TextButton(
+                    onClick = { onFont?.invoke() },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text(
+                        if (textItem.font == Fonts.HAND) "Hand" else "Clean",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                Box(Modifier.width(1.dp).height(18.dp).background(if (isDark) Color(0x2EFFFFFF) else Color(0x18000000)))
             }
             Box {
                 IconButton(onClick = { colors = true }, modifier = Modifier.size(36.dp)) {

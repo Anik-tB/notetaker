@@ -641,6 +641,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 Box(Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }) {
                     SelectionBar(
                         inkCount = sel.inkCount,
+                        textItem = sel.singleText,
                         onDelete = {
                             view.deleteSelection()
                             selection = null
@@ -670,6 +671,11 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                             view.clearSelection()
                             selection = null
                         },
+                        onSizeDown = { view.stepSelectedTextSize(false) },
+                        onSizeUp = { view.stepSelectedTextSize(true) },
+                        onBold = { view.toggleSelectedTextBold() },
+                        onFont = { view.toggleSelectedTextFont() },
+                        onEdit = { view.editSelectedText() }
                     )
                 }
             }
