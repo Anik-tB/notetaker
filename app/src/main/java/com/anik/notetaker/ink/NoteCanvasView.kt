@@ -212,7 +212,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     // ------------------------------------------------------------------ layout & camera
 
-    private class Slot(val page: Page, val left: Float, val top: Float) {
+    private class Slot(var page: Page, val left: Float, val top: Float) {
         val right get() = left + page.width
         val bottom get() = top + page.height
     }
@@ -566,7 +566,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     /** Immediately changes paper color of a page in memory and invalidates all rendered tiles. */
     fun updatePagePaperColor(pageId: Long, newPaperColor: Int) {
         val s = session ?: return
-        s.pages = s.pages.map { if (it.id == pageId) it.copy(paperColor = newPaperColor) else it }
+        s.setPages(s.pages.map { if (it.id == pageId) it.copy(paperColor = newPaperColor) else it })
         slots.firstOrNull { it.page.id == pageId }?.let { slot ->
             slot.page = slot.page.copy(paperColor = newPaperColor)
         }
@@ -590,7 +590,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     /** Immediately changes paper color of all pages in memory and invalidates all rendered tiles. */
     fun updateAllPagesPaperColor(newPaperColor: Int) {
         val s = session ?: return
-        s.pages = s.pages.map { it.copy(paperColor = newPaperColor) }
+        s.setPages(s.pages.map { it.copy(paperColor = newPaperColor) })
         slots.forEach { slot ->
             slot.page = slot.page.copy(paperColor = newPaperColor)
         }
