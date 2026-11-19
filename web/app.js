@@ -1097,7 +1097,7 @@
 
   /** Paper, background/template and all items of page rows [top, bottom), in page units. */
   function paintPage(c, page, top, bottom, skip, left = 0, right = page.w) {
-    c.fillStyle = canvasBg || css(page.paper); c.fillRect(left, top, right - left, bottom - top);
+    c.fillStyle = css(page.paper); c.fillRect(left, top, right - left, bottom - top);
     // Clip a little past the tile: the canvas edge cuts it cleanly, so tiles meet without hairline gaps.
     c.save(); c.beginPath(); c.rect(left - 6, top - 6, right - left + 12, bottom - top + 12); c.clip();
     const bg = page.bg ? image(page.bg, page.key) : null;
@@ -1254,7 +1254,7 @@
     if (!t.canvas) { t.canvas = document.createElement("canvas"); t.ctx = t.canvas.getContext("2d"); }
     if (t.canvas.width !== w || t.canvas.height !== h) { t.canvas.width = w; t.canvas.height = h; }
     const c = t.ctx;
-    c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = canvasBg || css(page.paper); c.fillRect(0, 0, w, h);
+    c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = css(page.paper); c.fillRect(0, 0, w, h);
     c.setTransform(scale, 0, 0, scale, -left * scale, -top * scale);
     paintPage(c, page, top, bottom, hiddenIds(page.key), left, right);
     t.scale = scale; t.valid = true;
@@ -1331,10 +1331,10 @@
       const pw = p.w * zoom, ph = p.h * zoom;
       const pr = Math.min(16 * zoom, 20);
 
-      const paperCol = canvasBg || css(p.paper);
+      const paperCol = css(p.paper);
       const deskCol = canvasBg || desk;
       const isDarkDesk = isColorDark(deskCol);
-      const isDarkPaper = canvasBg ? isColorDark(canvasBg) : isDark(p.paper);
+      const isDarkPaper = isDark(p.paper);
 
       // Smooth physical drop shadow (ambient contact halo + directional elevation)
       ctx.save();
@@ -1589,6 +1589,12 @@
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.fillStyle = "rgba(47,107,255,0.07)"; ctx.fillRect(r.x, r.y, r.w, r.h);
         ctx.setLineDash([8, 5]); ctx.strokeStyle = "#2f6bff"; ctx.lineWidth = 1.5; ctx.strokeRect(r.x, r.y, r.w, r.h); ctx.setLineDash([]);
+        const isSingleText = sel.items.length === 1 && sel.items[0].data.t === "text";
+        if (isSingleText) {
+          const cy = r.y + r.h / 2;
+          ctx.beginPath(); ctx.arc(r.x + r.w, cy, 9, 0, 7); ctx.fillStyle = "#2f6bff"; ctx.fill();
+          ctx.beginPath(); ctx.arc(r.x + r.w, cy, 5, 0, 7); ctx.fillStyle = "#fff"; ctx.fill();
+        }
         ctx.beginPath(); ctx.arc(r.x + r.w, r.y + r.h, 9, 0, 7); ctx.fillStyle = "#2f6bff"; ctx.fill();
         ctx.beginPath(); ctx.arc(r.x + r.w, r.y + r.h, 5, 0, 7); ctx.fillStyle = "#fff"; ctx.fill();
       }
@@ -2828,12 +2834,29 @@
         }
       }
     }
-    sel.dragging = true; sel.mode = mode; sel.start = pt; sel.dragKey = randomKey(6);
+    sel.dragging = true; sel.start = pt; sel.dragKey = randomKey(6);
+    if (mode === "scale" && sel.items.length === 1 && sel.items[0].data.t === "text") {
+      sel.mode = "text-width";
+      sel.textOrig = Object.assign({}, sel.items[0].data);
+    } else {
+      sel.mode = mode;
+      sel.textOrig = null;
+    }
     sel.m = { s: 1, ox: sel.box.x0, oy: sel.box.y0, dx: 0, dy: 0 };
     invalidate(sel.key, sel.box.y0, sel.box.y1);
     $("selbar").classList.add("hidden"); render();
   }
   function moveSelDrag(pt) {
+    if (sel.mode === "text-width") {
+      const it = sel.items[0];
+      const newW = clamp(r1(pt.x - it.data.x), 60, 2400);
+      it.data.w = newW;
+      measure(it);
+      sel.box = Object.assign({}, it.b);
+      invalidate(sel.key, it.b.y0, it.b.y1);
+      render();
+      return;
+    }
     const m = sel.m;
     if (sel.mode === "move") { m.dx = pt.x - sel.start.x; m.dy = pt.y - sel.start.y; }
     else {
@@ -2843,6 +2866,19 @@
     render();
   }
   function endSelDrag() {
+    if (sel.mode === "text-width") {
+      const orig = sel.textOrig;
+      const it = sel.items[0];
+      sel.dragging = false;
+      sel.mode = null;
+      sel.textOrig = null;
+      invalidate(sel.key, it.b.y0, it.b.y1);
+      if (orig && Math.abs(it.data.w - orig.w) < 1) { placeSelbar(); render(); return; }
+      const oldItem = makeItem(it.id, it.page, orig);
+      commit(sel.key, [oldItem], [it]);
+      setSelection(sel.key, [it]);
+      return;
+    }
     const m = sel.m; sel.dragging = false;
     invalidate(sel.key, sel.box.y0, sel.box.y1);
     if (Math.abs(m.dx) < 0.5 && Math.abs(m.dy) < 0.5 && Math.abs(m.s - 1) < 0.005) { sel.m = null; placeSelbar(); render(); return; }
@@ -3274,7 +3310,11 @@
       const r = selScreenRect();
       if (sel && r) {
         const ss = slotOf(sel.key), pt = toPage(ss, e.offsetX, e.offsetY);
-        if (Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h)) < 16) { beginSelDrag("scale", pt); return; }
+        const isSingleText = sel.items.length === 1 && sel.items[0].data.t === "text";
+        const hitCorner = Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h)) < 18;
+        const hitSide = isSingleText && Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h / 2)) < 18;
+        const hitRightEdge = isSingleText && Math.abs(e.offsetX - (r.x + r.w)) < 14 && e.offsetY >= r.y - 10 && e.offsetY <= r.y + r.h + 10;
+        if (hitCorner || hitSide || hitRightEdge) { beginSelDrag("scale", pt); return; }
         if (e.offsetX >= r.x && e.offsetX <= r.x + r.w && e.offsetY >= r.y && e.offsetY <= r.y + r.h) { beginSelDrag("move", pt); return; }
         clearSelection();
       }
@@ -3323,7 +3363,11 @@
     if (tool === "eraser" && (e.buttons & 1)) eraseAt(e.offsetX, e.offsetY);
     if (tool === "lasso" && sel) {
       const r = selScreenRect();
-      canvas.style.cursor = r && Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h)) < 16 ? "nwse-resize"
+      const isSingleText = sel.items.length === 1 && sel.items[0].data.t === "text";
+      const hitCorner = r && Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h)) < 18;
+      const hitSide = isSingleText && r && (Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h / 2)) < 18 || (Math.abs(e.offsetX - (r.x + r.w)) < 14 && e.offsetY >= r.y - 10 && e.offsetY <= r.y + r.h + 10));
+      canvas.style.cursor = hitSide ? "ew-resize"
+        : hitCorner ? (isSingleText ? "ew-resize" : "nwse-resize")
         : r && e.offsetX >= r.x && e.offsetX <= r.x + r.w && e.offsetY >= r.y && e.offsetY <= r.y + r.h ? "move" : "default";
     }
     const s = slotAt(e.offsetX, e.offsetY);
@@ -3823,9 +3867,18 @@
       if (a === "ok") {
         close();
         const targets = all ? pages : [page];
-        for (const p of targets) { if (!p.bg) { p.tpl = tpl; p.inf = inf; } p.paper = paper; }
-        caches.forEach(pc => pc.tiles.forEach(tl => tl.valid = false));
-        relayout(); await pushPages(targets);
+        for (const p of targets) {
+          if (!p.bg) {
+            p.tpl = tpl;
+            p.inf = inf;
+          }
+          p.paper = paper;
+        }
+        caches.clear();
+        relayout();
+        render();
+        renderPagesPanel();
+        await pushPages(targets);
         return;
       }
       card.innerHTML = html();

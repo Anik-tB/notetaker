@@ -1284,6 +1284,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             canvas.drawRect(r, selFill)
             canvas.drawRect(r, selPaint)
             val hr = 9f * density
+            val isSingleText = selection?.let { it.items.size == 1 && it.items[0] is TextItem } == true
+            if (isSingleText) {
+                // Width handle at middle-right for horizontal text resizing
+                canvas.drawCircle(r.right, r.centerY(), hr, handlePaint)
+                canvas.drawCircle(r.right, r.centerY(), hr * 0.55f, handleInner)
+            }
             canvas.drawCircle(r.right, r.bottom, hr, handlePaint)
             canvas.drawCircle(r.right, r.bottom, hr * 0.55f, handleInner)
         }
@@ -1636,8 +1642,17 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         // Grab handles of an existing selection with any tool.
         selectionScreenRect()?.let { r ->
             val hr = 26f * density
+            val sel = selection
+            val isSingleText = sel != null && sel.items.size == 1 && sel.items[0] is TextItem
+            val hitCorner = hypot(downX - r.right, downY - r.bottom) < hr
+            val hitSide = isSingleText && hypot(downX - r.right, downY - r.centerY()) < hr
+            val hitRightEdge = isSingleText && abs(downX - r.right) < hr * 0.7f && downY >= r.top - hr && downY <= r.bottom + hr
             // The floating bar hides while dragging and comes back at the new position.
-            if (hypot(downX - r.right, downY - r.bottom) < hr) { listener?.onSelection(null); startSelScale(r); return }
+            if (hitCorner || hitSide || hitRightEdge) {
+                listener?.onSelection(null)
+                startSelScale(r, isWidthOnly = isSingleText)
+                return
+            }
             val inside = RectF(r).apply { inset(-12f * density, -12f * density) }
             if (inside.contains(downX, downY)) {
                 selDragging = false
@@ -2412,6 +2427,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val pageId = sel.pageId
         val bounds = sel.bounds()
         selection = null
+        selTextOrig = null
         selMatrix.reset()
         selNode.discardDisplayList()
         invalidateBands(pageId, bounds)
@@ -2442,10 +2458,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         listener?.onSelection(SelectionInfo(r, sel.items.size, sel.items.count { it is InkItem }))
     }
 
-    private fun startSelScale(r: RectF) {
+    private var selTextOrig: TextItem? = null
+
+    private fun startSelScale(r: RectF, isWidthOnly: Boolean = false) {
         mode = Mode.SEL_SCALE
         val sel = selection ?: return
         val slot = slotById(sel.pageId) ?: return
+        if (isWidthOnly && sel.items.size == 1 && sel.items[0] is TextItem) {
+            selTextOrig = sel.items[0] as TextItem
+            selMatrix.reset()
+            return
+        }
+        selTextOrig = null
         val b = sel.bounds()
         scaleAnchorX = b.left; scaleAnchorY = b.top
         pageToScreen(slot, m1)
@@ -2456,6 +2480,21 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun selScaleMove(x: Float, y: Float) {
+        val orig = selTextOrig
+        if (orig != null) {
+            val sel = selection ?: return
+            val slot = slotById(sel.pageId) ?: return
+            val pagePt = toPage(slot, x, y)
+            val newW = (pagePt.x - orig.x).coerceIn(60f, 2400f)
+            val current = TextItem(orig.id, orig.x, orig.y, newW, orig.text, orig.fontSize, orig.color, orig.bold, orig.font)
+            renderer.layoutFor(current, PaperColors.isDark(slot.page.paperColor))
+            sel.items = listOf(current)
+            selMatrix.reset()
+            selValid = false
+            surface.invalidate()
+            overlayView.invalidate()
+            return
+        }
         val d = hypot(x - downX, y - downY)
         val s = (d / scaleStartDist).coerceIn(0.1f, 12f)
         selMatrix.setScale(s, s, scaleAnchorX, scaleAnchorY)
@@ -2465,6 +2504,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun commitSelectionTransform() {
         val sel = selection ?: return
+        val orig = selTextOrig
+        if (orig != null) {
+            selTextOrig = null
+            val current = sel.items.firstOrNull() as? TextItem
+            if (current != null && abs(current.width - orig.width) >= 1f) {
+                session?.apply(EditAction(sel.pageId, listOf(orig), listOf(current)))
+                invalidateBands(sel.pageId, orig.bounds)
+                invalidateBands(sel.pageId, current.bounds)
+            }
+            notifySelection()
+            return
+        }
         if (selMatrix.isIdentity) return
         val moved = sel.items.map { it.transformed(selMatrix, keepId = true) }
         selMatrix.reset()
@@ -2485,6 +2536,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val bounds = sel.bounds()
         val items = sel.items
         selection = null
+        selTextOrig = null
         selMatrix.reset()
         selNode.discardDisplayList()
         invalidateBands(pageId, bounds)
@@ -2495,6 +2547,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     fun duplicateSelection() {
+        selTextOrig = null
         val sel = selection ?: return
         val copies = sel.items.map { it.transformed(Matrix().apply { setTranslate(30f, 30f) }) }
         session?.apply(EditAction(sel.pageId, emptyList(), copies))
@@ -2766,7 +2819,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             if (text.isBlank()) {
                 if (ex != null) s.apply(EditAction(page.id, listOf(ex), emptyList()))
             } else {
-                val w = fitTextWidth(text, te.size, te.bold, textMaxWidth(page, te.x), te.font)
+                val fitW = fitTextWidth(text, te.size, te.bold, max(ex?.width ?: 0f, textMaxWidth(page, te.x)), te.font)
+                val w = if (ex != null) max(ex.width, fitW) else fitW
                 if (ex == null) {
                     s.apply(EditAction(page.id, emptyList(), listOf(TextItem(newItemId(), te.x, te.y, w, text, te.size, te.color, te.bold, te.font))))
                 } else if (ex.text != text || ex.fontSize != te.size || ex.color != te.color || ex.bold != te.bold || ex.width != w || ex.font != te.font) {
