@@ -1026,8 +1026,6 @@ fun EditorTopBar(
                                 if (tools.tool == Tool.HIGHLIGHTER) onTools(tools.copy(highlighterSize = 42f))
                                 else onTools(tools.copy(tool = Tool.PEN, penSize = 8f))
                             },
-                                else onTools(tools.copy(penSize = 8f))
-                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
