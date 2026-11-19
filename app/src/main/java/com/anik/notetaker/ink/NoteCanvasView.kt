@@ -3,6 +3,7 @@ package com.anik.notetaker.ink
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -354,6 +355,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     fun release() {
         finishTextEdit()
         scope.cancel()
+        shadowBmp?.recycle()
+        shadowBmp = null
         nodes.values.forEach { it.discard() }
         nodes.clear()
         selNode.discardDisplayList()
@@ -680,8 +683,86 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     // ------------------------------------------------------------------ drawing
 
     private val paperPaint = Paint()
-    // Multi-layer drop shadow and crisp page outline for clear boundary separation from desk
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    // High-fidelity smooth Gaussian drop shadow and crisp page outline
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isFilterBitmap = true }
+    private var shadowBmp: Bitmap? = null
+    private val shadowSrc = Rect()
+    private val shadowDst = RectF()
+    private val shadowPad = 32f
+    private val shadowCorner = 16f
+    private val shadowBmpSize = (shadowPad * 2 + shadowCorner * 2).toInt() // 96
+
+    private fun getOrCreateShadowBitmap(): Bitmap {
+        shadowBmp?.let { if (!it.isRecycled) return it }
+        val bmp = Bitmap.createBitmap(shadowBmpSize, shadowBmpSize, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            maskFilter = BlurMaskFilter(shadowPad * 0.5f, BlurMaskFilter.Blur.NORMAL)
+        }
+        val rect = RectF(shadowPad, shadowPad, shadowBmpSize - shadowPad, shadowBmpSize - shadowPad)
+        c.drawRoundRect(rect, shadowCorner, shadowCorner, p)
+        shadowBmp = bmp
+        return bmp
+    }
+
+    private fun drawSmoothPageShadow(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        r: Float,
+        spread: Float,
+        dy: Float,
+        alpha: Int
+    ) {
+        if (alpha <= 0) return
+        val bmp = getOrCreateShadowBitmap()
+        shadowPaint.alpha = alpha
+        val p = shadowPad
+        val c = shadowCorner
+        val sz = shadowBmpSize.toFloat()
+
+        // 1. Top-Left
+        shadowSrc.set(0, 0, (p + c).toInt(), (p + c).toInt())
+        shadowDst.set(-spread, -spread + dy, r, r + dy)
+        canvas.drawBitmap(bmp, shadowSrc, shadowDst, shadowPaint)
+
+        // 2. Top Edge
+        shadowSrc.set((p + c).toInt(), 0, (sz - (p + c)).toInt(), p.toInt())
+        shadowDst.set(r, -spread + dy, w - r, dy)
+        canvas.drawBitmap(bmp, shadowSrc, shadowDst, shadowPaint)
+
+        // 3. Top-Right
+        shadowSrc.set((sz - (p + c)).toInt(), 0, sz.toInt(), (p + c).toInt())
+        shadowDst.set(w - r, -spread + dy, w + spread, r + dy)
+        canvas.drawBitmap(bmp, shadowSrc, shadowDst, shadowPaint)
+
+        // 4. Left Edge
+        shadowSrc.set(0, (p + c).toInt(), p.toInt(), (sz - (p + c)).toInt())
+        shadowDst.set(-spread, r + dy, 0f, h - r + dy)
+        canvas.drawBitmap(bmp, shadowSrc, shadowDst, shadowPaint)
+
+        // 5. Right Edge
+        shadowSrc.set((sz - p).toInt(), (p + c).toInt(), sz.toInt(), (sz - (p + c)).toInt())
+        shadowDst.set(w, r + dy, w + spread, h - r + dy)
+        canvas.drawBitmap(bmp, shadowSrc, shadowDst, shadowPaint)
+
+        // 6. Bottom-Left
+        shadowSrc.set(0, (sz - (p + c)).toInt(), (p + c).toInt(), sz.toInt())
+        shadowDst.set(-spread, h - r + dy, r, h + spread + dy)
+        canvas.drawBitmap(bmp, shadowSrc, shadowDst, shadowPaint)
+
+        // 7. Bottom Edge
+        shadowSrc.set((p + c).toInt(), (sz - p).toInt(), (sz - (p + c)).toInt(), sz.toInt())
+        shadowDst.set(r, h + dy, w - r, h + spread + dy)
+        canvas.drawBitmap(bmp, shadowSrc, shadowDst, shadowPaint)
+
+        // 8. Bottom-Right
+        shadowSrc.set((sz - (p + c)).toInt(), (sz - (p + c)).toInt(), sz.toInt(), sz.toInt())
+        shadowDst.set(w - r, h - r + dy, w + spread, h + spread + dy)
+        canvas.drawBitmap(bmp, shadowSrc, shadowDst, shadowPaint)
+    }
+
     private val pageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val paperPaint2 = Paint()
     private val pageRadius: Float = 16f
@@ -879,34 +960,25 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 val pr = pageRadius
                 val isDarkDesk = PaperColors.isDark(deskColor)
 
-                // 4-tier smooth ambient + directional elevation shadow
-                val a1 = if (isDarkDesk) 0x1E000000.toInt() else 0x0A000000.toInt() // outer diffuse
-                val a2 = if (isDarkDesk) 0x30000000.toInt() else 0x12000000.toInt() // mid drop
-                val a3 = if (isDarkDesk) 0x48000000.toInt() else 0x1E000000.toInt() // near shadow
-                val a4 = if (isDarkDesk) 0x66000000.toInt() else 0x2A000000.toInt() // tight contact
+                // Smooth photorealistic Gaussian drop shadows (ambient halo + directional elevation)
+                val ambientAlpha = if (isDarkDesk) 55 else 18
+                drawSmoothPageShadow(canvas, page.width, page.height, pr, spread = 10f * px, dy = 0f, alpha = ambientAlpha)
 
-                // Tier 4: Broad soft diffuse
-                shadowPaint.color = a1
-                canvas.drawRoundRect(-12f * px, (-3f + 8f) * px, page.width + 12f * px, page.height + (12f + 8f) * px, pr + 12f * px, pr + 12f * px, shadowPaint)
-
-                // Tier 3: Medium directional drop shadow
-                shadowPaint.color = a2
-                canvas.drawRoundRect(-6f * px, (-1f + 5f) * px, page.width + 6f * px, page.height + (6f + 5f) * px, pr + 6f * px, pr + 6f * px, shadowPaint)
-
-                // Tier 2: Near contact shadow
-                shadowPaint.color = a3
-                canvas.drawRoundRect(-2.5f * px, (-0.5f + 2f) * px, page.width + 2.5f * px, page.height + (2.5f + 2f) * px, pr + 2.5f * px, pr + 2.5f * px, shadowPaint)
-
-                // Tier 1: Tight grounding edge
-                shadowPaint.color = a4
-                canvas.drawRoundRect(-1f * px, 0f, page.width + 1f * px, page.height + 1f * px, pr + 1f * px, pr + 1f * px, shadowPaint)
+                val keyAlpha = if (isDarkDesk) 75 else 26
+                drawSmoothPageShadow(canvas, page.width, page.height, pr, spread = 18f * px, dy = 3.5f * px, alpha = keyAlpha)
 
                 // Paper surface
                 paperPaint2.color = page.paperColor
                 canvas.drawRoundRect(0f, 0f, page.width, page.height, pr, pr, paperPaint2)
 
                 // Crisp border outline so the paper is unmistakably separated from the desk
-                pageBorderPaint.color = if (isDarkDesk) 0x33FFFFFF.toInt() else 0x1C000000.toInt()
+                val isDarkPaper = PaperColors.isDark(page.paperColor)
+                pageBorderPaint.color = when {
+                    isDarkDesk && isDarkPaper -> 0x2AFFFFFF.toInt()
+                    isDarkDesk && !isDarkPaper -> 0x14000000.toInt()
+                    !isDarkDesk && isDarkPaper -> 0x1E000000.toInt()
+                    else -> 0x12000000.toInt()
+                }
                 pageBorderPaint.strokeWidth = 1f * px
                 canvas.drawRoundRect(0f, 0f, page.width, page.height, pr, pr, pageBorderPaint)
                 pageLocalRect.set(0f, 0f, page.width, page.height)
