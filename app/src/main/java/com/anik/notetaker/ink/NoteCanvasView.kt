@@ -1460,10 +1460,25 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     mode = Mode.IGNORE // palm resting while the pen is near the screen
                 } else if (tools.fingerErase && !readOnly) {
                     beginPen(e, idx, finger = true, force = Tool.ERASER)
-                } else if ((tools.fingerDrawing || tools.tool == Tool.SHAPE || tools.tool == Tool.LASSO) && !readOnly && isDrawingTool(tools.tool)) {
-                    beginPen(e, idx, finger = true)
                 } else {
-                    beginGesture(e)
+                    val selRect = selectionScreenRect()
+                    val isSelectionHit = if (selRect != null && !readOnly) {
+                        val hr = 26f * density
+                        val isSingleText = selection?.let { it.items.size == 1 && it.items[0] is TextItem } == true
+                        val hitCorner = hypot(e.getX(idx) - selRect.right, e.getY(idx) - selRect.bottom) < hr
+                        val hitSide = isSingleText && (hypot(e.getX(idx) - selRect.right, e.getY(idx) - selRect.centerY()) < hr ||
+                            (abs(e.getX(idx) - selRect.right) < hr * 0.7f && e.getY(idx) >= selRect.top - hr && e.getY(idx) <= selRect.bottom + hr))
+                        val hitInside = RectF(selRect).apply { inset(-12f * density, -12f * density) }.contains(e.getX(idx), e.getY(idx))
+                        hitCorner || hitSide || hitInside
+                    } else false
+
+                    if (isSelectionHit) {
+                        beginPen(e, idx, finger = true)
+                    } else if (tools.fingerDrawing && !readOnly && isDrawingTool(tools.tool)) {
+                        beginPen(e, idx, finger = true)
+                    } else {
+                        beginGesture(e)
+                    }
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -1492,7 +1507,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                         lastStylusTime = e.eventTime
                         beginPen(e, idx, finger = false)
                     }
-                    fingerInk && (mode == Mode.INK || mode == Mode.ERASE || mode == Mode.SHAPE_DRAG) && e.eventTime - penDownTime < 300 -> {
+                    fingerInk && (mode == Mode.INK || mode == Mode.ERASE || mode == Mode.SHAPE_DRAG || mode == Mode.LASSO) && e.eventTime - penDownTime < 300 -> {
                         // second finger right after a finger stroke started: it's a pinch/scroll
                         if (mode == Mode.INK) {
                             strokeId?.let { inProgress.cancelStroke(it, e); strokeMeta.remove(it) }
@@ -1501,6 +1516,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                             eraseUp()
                         } else if (mode == Mode.SHAPE_DRAG) {
                             shapeSlot = null
+                            mode = Mode.NONE
+                            surface.invalidate()
+                        } else if (mode == Mode.LASSO) {
+                            lassoSlot = null
+                            marqueeActive = false
                             mode = Mode.NONE
                             surface.invalidate()
                         }
@@ -3161,7 +3181,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     return
                 }
                 lastTapTime = time; lastTapX = x; lastTapY = y
-                if (tools.tool == Tool.LASSO && !readOnly) {
+                if (tools.fingerDrawing && tools.tool == Tool.LASSO && !readOnly) {
                     // Select tool: a finger tap picks the object under it, or clears on empty paper.
                     val slot = slotAt(x, y)
                     val hit = slot?.let { sl -> session?.content(sl.page.id)?.let { hitTest(it, toPage(sl, x, y)) } }
