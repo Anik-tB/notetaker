@@ -346,6 +346,7 @@ fun EditorTopBar(
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onImage: () -> Unit,
+    onScan: () -> Unit = onImage,
     onToggleRuler: () -> Unit,
     audioState: AudioState,
     onToggleAudioRecord: () -> Unit,
@@ -440,8 +441,8 @@ fun EditorTopBar(
                         IconButton(onClick = onCloud, modifier = Modifier.size(34.dp)) {
                             Icon(CloudSyncIcon, "Cloud sync", modifier = Modifier.size(18.dp), tint = iconNormal)
                         }
-                        IconButton(onClick = onImage, modifier = Modifier.size(34.dp)) {
-                            Icon(CameraScanIcon, "Camera / Image", modifier = Modifier.size(18.dp), tint = iconNormal)
+                        IconButton(onClick = onScan, modifier = Modifier.size(34.dp)) {
+                            Icon(CameraScanIcon, "Scan document / Camera", modifier = Modifier.size(18.dp), tint = iconNormal)
                         }
                         IconButton(
                             onClick = { onTools(tools.copy(tool = Tool.LASSO)) },
@@ -566,6 +567,18 @@ fun EditorTopBar(
                             "Redo",
                             modifier = Modifier.size(17.dp),
                             tint = if (canRedo) iconNormal else iconDisabled
+                        )
+                    }
+                    IconButton(
+                        onClick = onPaste,
+                        enabled = canPaste,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.ContentPaste,
+                            "Paste",
+                            modifier = Modifier.size(17.dp),
+                            tint = if (canPaste) iconNormal else iconDisabled
                         )
                     }
 
@@ -844,24 +857,80 @@ fun EditorTopBar(
                     // Divider
                     Box(modifier = Modifier.height(18.dp).width(1.dp).background(barBorder))
 
-                    // Active Color Swatch with chevron & blue ring
+                    // Active Color Swatch with chevron & blue ring + quick palette dropdown
                     val curColor = if (tools.tool == Tool.HIGHLIGHTER) tools.highlighterColor else tools.penColor
                     val isBright = (Color(curColor).red * 0.299f + Color(curColor).green * 0.587f + Color(curColor).blue * 0.114f) > 0.5f
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(Color(curColor))
-                            .border(2.dp, accentBlue, CircleShape)
-                            .clickable(onClick = onToggleProps),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            ChevronDownIcon,
-                            "Pick color",
-                            modifier = Modifier.size(12.dp),
-                            tint = if (isBright) Color.Black else Color.White
-                        )
+                    var colorFlyoutOpen by remember { mutableStateOf(false) }
+
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(curColor))
+                                .border(2.dp, accentBlue, CircleShape)
+                                .clickable { colorFlyoutOpen = !colorFlyoutOpen },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                ChevronDownIcon,
+                                "Pick color",
+                                modifier = Modifier.size(12.dp),
+                                tint = if (isBright) Color.Black else Color.White
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = colorFlyoutOpen,
+                            onDismissRequest = { colorFlyoutOpen = false },
+                            modifier = Modifier
+                                .background(barBg)
+                                .border(1.dp, barBorder, RoundedCornerShape(12.dp))
+                        ) {
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "PALETTE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = textMuted
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    maxItemsInEachRow = 6
+                                ) {
+                                    DEFAULT_PALETTE.forEach { c ->
+                                        val isSel = curColor == c
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(c))
+                                                .border(if (isSel) 2.dp else 1.dp, if (isSel) accentBlue else Color(0x33FFFFFF), CircleShape)
+                                                .clickable {
+                                                    if (tools.tool == Tool.HIGHLIGHTER) {
+                                                        onTools(tools.copy(highlighterColor = c))
+                                                    } else {
+                                                        onTools(tools.copy(tool = Tool.PEN, penColor = c))
+                                                    }
+                                                    colorFlyoutOpen = false
+                                                }
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        colorFlyoutOpen = false
+                                        onCustomColor()
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(32.dp),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Icon(Icons.Default.Star, null, Modifier.size(14.dp), tint = accentBlue)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Custom Color…", style = MaterialTheme.typography.labelMedium, color = accentBlue)
+                                }
+                            }
+                        }
                     }
 
                     // 4 Quick Color Swatches
@@ -887,7 +956,7 @@ fun EditorTopBar(
                                     if (tools.tool == Tool.HIGHLIGHTER) {
                                         onTools(tools.copy(highlighterColor = qc))
                                     } else {
-                                        onTools(tools.copy(penColor = qc))
+                                        onTools(tools.copy(tool = Tool.PEN, penColor = qc))
                                     }
                                 }
                         )
@@ -915,7 +984,7 @@ fun EditorTopBar(
                             .border(if (isThin) 2.dp else 0.dp, if (isThin) accentBlue else Color.Transparent, CircleShape)
                             .clickable {
                                 if (tools.tool == Tool.HIGHLIGHTER) onTools(tools.copy(highlighterSize = 14f))
-                                else onTools(tools.copy(penSize = 3f))
+                                else onTools(tools.copy(tool = Tool.PEN, penSize = 3f))
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -935,7 +1004,7 @@ fun EditorTopBar(
                             .border(if (isMed) 2.dp else 0.dp, if (isMed) accentBlue else Color.Transparent, CircleShape)
                             .clickable {
                                 if (tools.tool == Tool.HIGHLIGHTER) onTools(tools.copy(highlighterSize = 28f))
-                                else onTools(tools.copy(penSize = 5f))
+                                else onTools(tools.copy(tool = Tool.PEN, penSize = 5f))
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -955,6 +1024,8 @@ fun EditorTopBar(
                             .border(if (isThick) 2.dp else 0.dp, if (isThick) accentBlue else Color.Transparent, CircleShape)
                             .clickable {
                                 if (tools.tool == Tool.HIGHLIGHTER) onTools(tools.copy(highlighterSize = 42f))
+                                else onTools(tools.copy(tool = Tool.PEN, penSize = 8f))
+                            },
                                 else onTools(tools.copy(penSize = 8f))
                             },
                         contentAlignment = Alignment.Center
@@ -1051,63 +1122,66 @@ fun AudioPlaybackBar(
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shadowElevation = 6.dp,
+            color = Color(0xF0222326),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x33FFFFFF)),
+            shadowElevation = 8.dp,
             modifier = Modifier.height(48.dp)
         ) {
             Row(
-                Modifier.padding(horizontal = 12.dp),
+                Modifier.padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (audioState.isRecording) {
                     Box(
                         Modifier
-                            .size(10.dp)
-                            .background(MaterialTheme.colorScheme.error, CircleShape)
+                            .size(12.dp)
+                            .background(Color(0xFFEF4444), CircleShape)
                     )
                     Text(
                         "Recording: ${formatAudioTime(audioState.recordDurationMs)}",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.error
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                        color = Color(0xFFEF4444)
                     )
                     Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = onStopRecord,
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                        modifier = Modifier.height(32.dp)
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp),
+                        shape = RoundedCornerShape(16.dp)
                     ) {
-                        Icon(Icons.Default.Stop, "Stop", Modifier.size(16.dp))
+                        Icon(Icons.Default.Stop, "Stop", Modifier.size(16.dp), tint = Color.White)
                         Spacer(Modifier.width(4.dp))
-                        Text("Stop", style = MaterialTheme.typography.labelMedium)
+                        Text("Stop & Save", style = MaterialTheme.typography.labelMedium, color = Color.White)
                     }
                 } else {
                     IconButton(onClick = onTogglePlay, modifier = Modifier.size(36.dp)) {
                         Icon(
                             if (audioState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             "Play/Pause",
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = Color(0xFF38BDF8)
                         )
                     }
                     Text(
                         formatAudioTime(audioState.playPositionMs),
-                        style = MaterialTheme.typography.labelMedium
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFF1F5F9)
                     )
                     val maxDur = maxOf(1f, audioState.playDurationMs.toFloat())
                     Slider(
                         value = audioState.playPositionMs.toFloat().coerceIn(0f, maxDur),
                         onValueChange = { onSeek(it.toLong()) },
                         valueRange = 0f..maxDur,
-                        modifier = Modifier.width(if (isPortrait) 100.dp else 180.dp)
+                        modifier = Modifier.width(if (isPortrait) 120.dp else 220.dp)
                     )
                     Text(
                         formatAudioTime(audioState.playDurationMs),
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = Color(0xFF94A3B8)
                     )
                     IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, "Close audio bar", Modifier.size(16.dp))
+                        Icon(Icons.Default.Close, "Close audio bar", Modifier.size(16.dp), tint = Color(0xFFCBD5E1))
                     }
                 }
             }

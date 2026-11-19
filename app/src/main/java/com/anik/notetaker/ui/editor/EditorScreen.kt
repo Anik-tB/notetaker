@@ -130,7 +130,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     val notebook by repo.dao.notebookFlow(notebookId).collectAsState(initial = null)
     val pages by repo.pagesFlow(notebookId).collectAsState(initial = null)
 
-    var tools by remember { mutableStateOf(prefs.loadTools()) }
+    var tools by remember { mutableStateOf(prefs.loadTools().let { if (!it.fingerDrawing) it.copy(fingerDrawing = true) else it }) }
     var presets by remember { mutableStateOf(prefs.presets) }
     var toolBeforeButton by remember { mutableStateOf(Tool.PEN) }
     var zoomMenu by remember { mutableStateOf(false) }
@@ -160,7 +160,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     /** 0…1 when the busy job knows how far it is (PDF export), else null (spinner bar). */
     var busyFrac by remember { mutableStateOf<Float?>(null) }
     var readOnly by remember { mutableStateOf(false) }
-    var stylusOnly by remember { mutableStateOf(true) }
+    var stylusOnly by remember { mutableStateOf(!tools.fingerDrawing) }
     var toolbarCollapsed by remember { mutableStateOf(false) }
     var pendingScrollTo by remember { mutableStateOf(startPageId) }
     var firstLayout by remember { mutableStateOf(true) }
@@ -174,9 +174,14 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     val audioState by audioManager.state.collectAsState()
     val recordPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            audioManager.startRecording()
+            val started = audioManager.startRecording()
+            if (started) {
+                toast("Recording started...")
+            } else {
+                toast("Microphone unavailable or in use")
+            }
         } else {
-            toast("Microphone permission needed to record lecture audio")
+            toast("Microphone permission needed to record audio")
         }
     }
     var collab by remember { mutableStateOf<CollabSession?>(null) }
@@ -498,17 +503,35 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     prefs.presets = presets
                     toast("Saved current pen to preset ${i + 1}")
                 },
-                onPaste = { view.paste() },
+                onPaste = {
+                    view.paste()
+                    toast("Pasted")
+                },
                 onUndo = { session.undo() },
                 onRedo = { session.redo() },
                 onImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onScan = { startScan() },
                 onToggleRuler = { tools = tools.copy(rulerEnabled = !tools.rulerEnabled) },
                 audioState = audioState,
                 onToggleAudioRecord = {
                     if (audioState.isRecording) {
                         audioManager.stopRecording()
+                        toast("Recording stopped and saved")
                     } else {
-                        recordPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                            context,
+                            android.Manifest.permission.RECORD_AUDIO
+                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                        if (hasMic) {
+                            val started = audioManager.startRecording()
+                            if (started) {
+                                toast("Recording started...")
+                            } else {
+                                toast("Could not start recording - microphone may be in use")
+                            }
+                        } else {
+                            recordPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                        }
                     }
                 },
                 onPages = { showPages = !showPages; if (showPages) showAi = false },
@@ -522,10 +545,15 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 onToggleStylusOnly = {
                     stylusOnly = !stylusOnly
                     tools = tools.copy(fingerDrawing = !stylusOnly)
-                    toast(if (stylusOnly) "Stylus only (Palm rejection ON)" else "Finger drawing ON")
+                    toast(if (stylusOnly) "Stylus only (Palm rejection ON: pen writes, finger scrolls)" else "Finger drawing ON (Draw with finger or pen)")
                 },
                 onToggleBookmark = {
-                    curPage?.let { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } }
+                    curPage?.let { p ->
+                        scope.launch {
+                            repo.setBookmarked(p, !p.bookmarked)
+                            toast(if (!p.bookmarked) "Page bookmarked" else "Bookmark removed")
+                        }
+                    }
                 },
                 onPageStyle = { styleFor = curPage },
                 onInsertSticky = { view.insertSticky(com.anik.notetaker.ink.StickyItem.COLORS[0]) },
@@ -589,8 +617,12 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                         onCut = {
                             view.cutSelection()
                             selection = null
+                            toast("Cut to clipboard — tap Paste to insert")
                         },
-                        onCopy = { view.copySelection(); toast("Copied — press and hold on the page to paste") },
+                        onCopy = {
+                            view.copySelection()
+                            toast("Copied to clipboard — tap Paste to insert")
+                        },
                         onDuplicate = { view.duplicateSelection() },
                         onColor = { view.recolorSelection(it) },
                         onToText = {

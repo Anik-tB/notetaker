@@ -2186,7 +2186,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     fun copySelection() {
-        clipboard = selection?.items?.toList()
+        val sel = selection ?: return
+        val items = sel.items.toList()
+        clipboard = items
+        val text = items.filterIsInstance<TextItem>().joinToString("\n") { it.text }
+        if (text.isNotBlank()) {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("NoteTaker", text))
+        }
     }
 
     fun cutSelection() {
