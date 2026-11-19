@@ -591,8 +591,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     }
                 },
                 onToggleCollapse = { toolbarCollapsed = !toolbarCollapsed },
-                onToggleMinimap = { showMinimap = !showMinimap },
-                onCloud = { showCollab = true }
+                onToggleMinimap = { showMinimap = !showMinimap }
             )
             AudioPlaybackBar(
                 audioState = audioState,

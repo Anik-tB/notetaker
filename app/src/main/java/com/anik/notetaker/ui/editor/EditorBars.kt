@@ -377,7 +377,6 @@ fun EditorTopBar(
     onSplitScreen: () -> Unit = {},
     onToggleCollapse: () -> Unit = {},
     onToggleMinimap: () -> Unit = {},
-    onCloud: () -> Unit = {},
 ) {
     val isDark = isAppDark
     val barBg = if (isDark) Color(0xFF222326) else Color(0xFFFFFFFF)
@@ -453,9 +452,6 @@ fun EditorTopBar(
                     ) {
                         IconButton(onClick = onBack, modifier = Modifier.size(34.dp)) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", modifier = Modifier.size(18.dp), tint = iconNormal)
-                        }
-                        IconButton(onClick = onCloud, modifier = Modifier.size(34.dp)) {
-                            Icon(CloudSyncIcon, "Cloud sync", modifier = Modifier.size(18.dp), tint = iconNormal)
                         }
                         IconButton(onClick = onScan, modifier = Modifier.size(34.dp)) {
                             Icon(CameraScanIcon, "Scan document / Camera", modifier = Modifier.size(18.dp), tint = iconNormal)
@@ -2811,13 +2807,6 @@ val DualSplitIcon: ImageVector by lazy {
 val CameraScanIcon: ImageVector by lazy {
     ImageVector.Builder("CameraScan", 24.dp, 24.dp, 24f, 24f).addPath(
         pathData = PathParser().parsePathString("M12,12m-3.2,0a3.2,3.2 0 1,0 6.4,0a3.2,3.2 0 1,0 -6.4,0 M9,2L7.17,4H4c-1.1,0 -2,0.9 -2,2v12c0,1.1 0.9,2 2,2h16c1.1,0 2,-0.9 2,-2V6c0,-1.1 -0.9,-2 -2,-2h-3.17L15,2H9z").toNodes(),
-        fill = SolidColor(Color.Black),
-    ).build()
-}
-
-val CloudSyncIcon: ImageVector by lazy {
-    ImageVector.Builder("CloudSync", 24.dp, 24.dp, 24f, 24f).addPath(
-        pathData = PathParser().parsePathString("M19.35,10.04C18.67,6.59 15.64,4 12,4 9.11,4 6.6,5.64 5.35,8.04 2.34,8.36 0,10.91 0,14c0,3.31 2.69,6 6,6h13c2.76,0 5,-2.24 5,-5 0,-2.64 -2.05,-4.78 -4.65,-4.96z").toNodes(),
         fill = SolidColor(Color.Black),
     ).build()
 }
