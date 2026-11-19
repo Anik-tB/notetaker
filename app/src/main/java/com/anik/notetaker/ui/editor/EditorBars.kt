@@ -701,22 +701,83 @@ fun EditorTopBar(
                         Icon(GridTemplateIcon, "Page template", modifier = Modifier.size(18.dp), tint = iconNormal)
                     }
 
-                    // Shapes
+                    // Shapes with flyout selector (Rect, Diamond, Ellipse, Arrow, Line)
+                    var shapeFlyoutOpen by remember { mutableStateOf(false) }
+                    val currentShapeIcon = when (tools.shapeKind) {
+                        ShapeKind.RECT -> RectIcon
+                        ShapeKind.DIAMOND -> DiamondIcon
+                        ShapeKind.ELLIPSE -> EllipseIcon
+                        ShapeKind.ARROW -> ArrowIcon
+                        ShapeKind.LINE -> LineIcon
+                        ShapeKind.AUTO -> ShapesComboIcon
+                    }
                     val isShape = tools.tool == Tool.SHAPE
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (isShape) activePillBg else Color.Transparent)
-                            .clickable { onTools(tools.copy(tool = Tool.SHAPE)) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            ShapesComboIcon,
-                            "Geometric shapes",
-                            modifier = Modifier.size(18.dp),
-                            tint = if (isShape) accentBlue else iconNormal
-                        )
+
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (isShape) activePillBg else Color.Transparent)
+                                .clickable {
+                                    if (tools.tool == Tool.SHAPE) {
+                                        shapeFlyoutOpen = !shapeFlyoutOpen
+                                    } else {
+                                        onTools(tools.copy(tool = Tool.SHAPE))
+                                        shapeFlyoutOpen = true
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (isShape) currentShapeIcon else ShapesComboIcon,
+                                "Geometric shapes",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (isShape) accentBlue else iconNormal
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = shapeFlyoutOpen,
+                            onDismissRequest = { shapeFlyoutOpen = false },
+                            modifier = Modifier
+                                .background(barBg)
+                                .border(1.dp, barBorder, RoundedCornerShape(12.dp))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                listOf(
+                                    Triple(ShapeKind.RECT, RectIcon, "Rectangle"),
+                                    Triple(ShapeKind.DIAMOND, DiamondIcon, "Diamond"),
+                                    Triple(ShapeKind.ELLIPSE, EllipseIcon, "Circle / Ellipse"),
+                                    Triple(ShapeKind.ARROW, ArrowIcon, "Arrow"),
+                                    Triple(ShapeKind.LINE, LineIcon, "Line")
+                                ).forEach { (kind, icon, label) ->
+                                    val isSelected = tools.tool == Tool.SHAPE && tools.shapeKind == kind
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSelected) activePillBg else Color.Transparent)
+                                            .clickable {
+                                                onTools(tools.copy(tool = Tool.SHAPE, shapeKind = kind))
+                                                shapeFlyoutOpen = false
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            icon,
+                                            label,
+                                            modifier = Modifier.size(20.dp),
+                                            tint = if (isSelected) accentBlue else iconNormal
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Emoji / Stickers
