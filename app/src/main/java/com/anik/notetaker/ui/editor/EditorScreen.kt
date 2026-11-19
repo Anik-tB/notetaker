@@ -345,12 +345,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         }
     }
     LaunchedEffect(tools) { view.tools = tools }
-    LaunchedEffect(pages) {
-        val list = pages ?: return@LaunchedEffect
-        if (list.isNotEmpty()) {
-            session.setPages(list)
-        }
-    }
     val isDark = isAppDark
     val pagePaper = pages?.getOrNull(pageIndex)?.paperColor ?: PaperColors.WHITE
     val isPageDark = PaperColors.isDark(pagePaper)

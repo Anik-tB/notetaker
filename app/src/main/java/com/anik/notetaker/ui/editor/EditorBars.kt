@@ -2822,8 +2822,6 @@ val CloudSyncIcon: ImageVector by lazy {
     ).build()
 }
 
-val CropSelectIcon: ImageVector by lazy { LassoToolIcon }
-
 val LassoToolIcon: ImageVector by lazy {
     ImageVector.Builder("LassoTool", 24.dp, 24.dp, 24f, 24f).addPath(
         pathData = PathParser().parsePathString(
@@ -2864,8 +2862,6 @@ val HighlighterChiselIcon: ImageVector by lazy {
         fill = SolidColor(Color.Black),
     ).build()
 }
-
-val ChiselHighlighterIcon: ImageVector by lazy { HighlighterChiselIcon }
 
 val StickyMemoIcon: ImageVector by lazy {
     ImageVector.Builder("StickyMemo", 24.dp, 24.dp, 24f, 24f).addPath(
