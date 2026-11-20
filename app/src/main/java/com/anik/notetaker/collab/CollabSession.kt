@@ -1,5 +1,6 @@
 package com.anik.notetaker.collab
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Matrix
@@ -10,16 +11,19 @@ import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.ink.strokes.StrokeInput
 import com.anik.notetaker.data.Page
 import com.anik.notetaker.data.Repository
+import com.anik.notetaker.ink.DataItem
 import com.anik.notetaker.ink.EditAction
 import com.anik.notetaker.ink.EditorSession
 import com.anik.notetaker.ink.ImageItem
-import android.graphics.Bitmap
-import kotlinx.coroutines.withContext
+import com.anik.notetaker.ink.InkItem
 import com.anik.notetaker.ink.NoteCanvasView
 import com.anik.notetaker.ink.PageItem
 import com.anik.notetaker.ink.PenKind
+import com.anik.notetaker.ink.StickyItem
+import com.anik.notetaker.ink.TextItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -399,8 +403,63 @@ class CollabSession(
 
     // ---------------------------------------------------------------- items
 
+    private fun isEcho(ex: PageItem, data: JSONObject): Boolean {
+        return when (ex) {
+            is InkItem -> {
+                if (data.optString("t") != "ink") return false
+                val p = data.optJSONArray("p") ?: return false
+                val batch = ex.stroke.inputs
+                if (batch.size * 4 != p.length()) return false
+                if (ex.color != data.optInt("c", ex.color)) return false
+                if (kotlin.math.abs(ex.size - data.optDouble("s", ex.size.toDouble()).toFloat()) > 0.1f) return false
+                if (batch.size > 0) {
+                    val input = StrokeInput()
+                    batch.populate(0, input)
+                    if (kotlin.math.abs(input.x - p.optDouble(0).toFloat()) > 0.5f ||
+                        kotlin.math.abs(input.y - p.optDouble(1).toFloat()) > 0.5f) return false
+                    if (batch.size > 1) {
+                        val lastIdx = batch.size - 1
+                        batch.populate(lastIdx, input)
+                        if (kotlin.math.abs(input.x - p.optDouble(lastIdx * 4).toFloat()) > 0.5f ||
+                            kotlin.math.abs(input.y - p.optDouble(lastIdx * 4 + 1).toFloat()) > 0.5f) return false
+                    }
+                }
+                true
+            }
+            is TextItem -> {
+                if (data.optString("t") != "text") return false
+                if (kotlin.math.abs(ex.x - data.optDouble("x").toFloat()) > 0.5f ||
+                    kotlin.math.abs(ex.y - data.optDouble("y").toFloat()) > 0.5f ||
+                    ex.text != data.optString("v") ||
+                    ex.color != data.optInt("c", ex.color) ||
+                    kotlin.math.abs(ex.fontSize - data.optDouble("s", ex.fontSize.toDouble()).toFloat()) > 0.5f) return false
+                true
+            }
+            is StickyItem -> {
+                if (data.optString("t") != "sticky") return false
+                if (kotlin.math.abs(ex.x - data.optDouble("x").toFloat()) > 0.5f ||
+                    kotlin.math.abs(ex.y - data.optDouble("y").toFloat()) > 0.5f ||
+                    ex.text != data.optString("v") ||
+                    ex.color != data.optInt("c", ex.color)) return false
+                true
+            }
+            is ImageItem -> {
+                if (data.optString("t") != "img") return false
+                val x0 = data.optDouble("x0").toFloat()
+                val y0 = data.optDouble("y0").toFloat()
+                if (kotlin.math.abs(ex.rect.left - x0) > 0.5f ||
+                    kotlin.math.abs(ex.rect.top - y0) > 0.5f) return false
+                true
+            }
+            is DataItem -> {
+                ex.data.toString() == data.toString()
+            }
+            else -> false
+        }
+    }
+
     /** rows: [{id, page, data, del}] */
-    private suspend fun applyItems(rows: JSONArray) {
+    private suspend fun applyItems(rows: JSONArray, isBroadcast: Boolean = false) {
         val byPage = LinkedHashMap<String, MutableList<JSONObject>>()
         for (i in 0 until rows.length()) {
             val r = rows.getJSONObject(i)
@@ -409,7 +468,6 @@ class CollabSession(
         for ((key, list) in byPage) {
             val pageId = store.pageOf(key)
             if (pageId == null) { waiting.getOrPut(key) { ArrayList() } += list; continue }
-            val existing = session.content(pageId)?.items?.mapTo(HashSet()) { it.id }
             val remove = HashSet<Long>()
             val files = HashMap<String, String>()
             for (r in list) {
@@ -420,21 +478,34 @@ class CollabSession(
                 }
             }
             // Decode items off the UI thread so complex stroke tessellation doesn't stall pen input
+            val existingItems = if (!isBroadcast) session.content(pageId)?.items?.associateBy { it.id } ?: emptyMap() else emptyMap()
             val put = withContext(Dispatchers.Default) {
                 val putList = ArrayList<PageItem>()
                 for (r in list) {
                     val id = r.optString("id").toLongOrNull() ?: continue
                     if (store.outbox.containsKey(id)) { recheck = true; continue } // ours is newer here; confirm after saving
                     if (r.optBoolean("del")) { remove += id; continue }
-                    if (pushedIds.containsKey(id) && existing?.contains(id) == true) continue // our own echo
                     val data = r.optJSONObject("data") ?: continue
+                    if (!isBroadcast && pushedIds.containsKey(id)) {
+                        val ex = existingItems[id]
+                        if (ex != null && isEcho(ex, data)) continue // our own echo
+                    }
+                    pushedIds.remove(id)
                     Wire.decode(id, data) { files[it] }?.let { putList += it }
                 }
                 putList
             }
             for (item in put) liveDone(item.id)
+            for (id in remove) liveDone(id)
+            for (peer in peerMap.values) {
+                if (peer.mvPage == pageId && (peer.mvIds.isEmpty() || put.any { it.id in peer.mvIds } || remove.any { it in peer.mvIds })) {
+                    onActivity(peer, null)
+                }
+            }
             withContext(Dispatchers.IO) { put.filterIsInstance<ImageItem>().forEach { repo.loadImageBitmap(notebookId, it) } }
-            session.applyRemote(pageId, remove, put)
+            withContext(Dispatchers.Main) {
+                session.applyRemote(pageId, remove, put)
+            }
         }
     }
 
@@ -560,7 +631,7 @@ class CollabSession(
                 p.optJSONArray("del")?.let { a ->
                     for (i in 0 until a.length()) rows.put(JSONObject().put("id", a.optString(i)).put("page", key).put("del", true))
                 }
-                scope.launch { applyItems(rows) }
+                scope.launch { applyItems(rows, isBroadcast = true) }
             }
             "sync" -> requestSync()
             "live" -> onLive(u, p)

@@ -2,6 +2,7 @@ package com.anik.notetaker.ink
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Looper
 import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
@@ -109,6 +110,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val remoteHidden = HashMap<Long, Set<Long>>()
 
     fun setRemoteHidden(pageId: Long, ids: Set<Long>?) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            post { setRemoteHidden(pageId, ids) }
+            return
+        }
         if (ids.isNullOrEmpty()) { if (remoteHidden.remove(pageId) == null) return } else remoteHidden[pageId] = ids
         nodes[pageId]?.invalidateAll()
         surface.invalidate()
@@ -667,6 +672,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     /** Called by the host when a page's items changed or finished loading. */
     fun onPageContentChanged(pageId: Long, dirty: RectF? = null, added: List<PageItem>? = null) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            post { onPageContentChanged(pageId, dirty, added) }
+            return
+        }
         val n = nodes[pageId]
         if (added != null && n != null && selection?.pageId != pageId) {
             // Fast path for new strokes: don't re-render the band (cost grows with everything
