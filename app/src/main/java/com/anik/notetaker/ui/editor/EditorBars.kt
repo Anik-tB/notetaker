@@ -89,7 +89,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
-import com.anik.notetaker.audio.AudioState
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -111,6 +113,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -331,7 +334,7 @@ private fun WhiteboardToolCluster(
 
 /**
  * Modern aesthetic full-width dual-tier tablet toolbar for digital notebook creation.
- * Row 1: System, document info, collab, audio recording, reading mode, stylus mode, pages, properties, and menu.
+ * Row 1: System, document info, collab, reading mode, stylus mode, pages, properties, and menu.
  * Row 2: Inking tools, shapes, text, sticky notes, eraser, color palette swatches, and stroke width selectors.
  */
 @Composable
@@ -364,8 +367,6 @@ fun EditorTopBar(
     onImage: () -> Unit,
     onScan: () -> Unit = onImage,
     onToggleRuler: () -> Unit,
-    audioState: AudioState,
-    onToggleAudioRecord: () -> Unit,
     onPages: () -> Unit,
     onSearch: () -> Unit = {},
     onAi: () -> Unit = {},
@@ -457,14 +458,6 @@ fun EditorTopBar(
                         }
                         IconButton(onClick = onScan, modifier = Modifier.size(34.dp)) {
                             Icon(CameraScanIcon, "Scan document / Camera", modifier = Modifier.size(18.dp), tint = iconNormal)
-                        }
-                        IconButton(onClick = onToggleAudioRecord, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                if (audioState.isRecording) Icons.Default.MicOff else Icons.Default.Mic,
-                                "Audio record",
-                                modifier = Modifier.size(18.dp),
-                                tint = if (audioState.isRecording) Color(0xFFEF4444) else iconNormal
-                            )
                         }
                     }
 
@@ -1174,102 +1167,6 @@ fun FloatingPageNavDock(
     }
 }
 
-@Composable
-fun AudioPlaybackBar(
-    audioState: AudioState,
-    onTogglePlay: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onStopRecord: () -> Unit,
-    onClose: () -> Unit,
-) {
-    if (!audioState.isRecording && !audioState.isPlaying && audioState.activeSession == null) return
-    val isPortrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
-    val isDark = isAppDark
-    val barBg = if (isDark) Color(0xF0222326) else Color(0xF8FFFFFF)
-    val barBorder = if (isDark) Color(0x33FFFFFF) else Color(0x18000000)
-
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = if (isPortrait) 8.dp else 16.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = barBg,
-            border = androidx.compose.foundation.BorderStroke(1.dp, barBorder),
-            shadowElevation = 8.dp,
-            modifier = Modifier.height(48.dp)
-        ) {
-            Row(
-                Modifier.padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (audioState.isRecording) {
-                    Box(
-                        Modifier
-                            .size(12.dp)
-                            .background(Color(0xFFEF4444), CircleShape)
-                    )
-                    Text(
-                        "Recording: ${formatAudioTime(audioState.recordDurationMs)}",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                        color = Color(0xFFEF4444)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = onStopRecord,
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                        modifier = Modifier.height(32.dp),
-                        shape = RoundedCornerShape(16.dp)
-                    ) {
-                        Icon(Icons.Default.Stop, "Stop", Modifier.size(16.dp), tint = Color.White)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Stop & Save", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                    }
-                } else {
-                    IconButton(onClick = onTogglePlay, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            if (audioState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            "Play/Pause",
-                            tint = Color(0xFF38BDF8)
-                        )
-                    }
-                    Text(
-                        formatAudioTime(audioState.playPositionMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFFF1F5F9)
-                    )
-                    val maxDur = maxOf(1f, audioState.playDurationMs.toFloat())
-                    Slider(
-                        value = audioState.playPositionMs.toFloat().coerceIn(0f, maxDur),
-                        onValueChange = { onSeek(it.toLong()) },
-                        valueRange = 0f..maxDur,
-                        modifier = Modifier.width(if (isPortrait) 120.dp else 220.dp)
-                    )
-                    Text(
-                        formatAudioTime(audioState.playDurationMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color(0xFF94A3B8)
-                    )
-                    IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-                        Icon(Icons.Default.Close, "Close audio bar", Modifier.size(16.dp), tint = Color(0xFFCBD5E1))
-                    }
-                }
-            }
-        }
-    }
-}
-
-fun formatAudioTime(ms: Long): String {
-    val sec = (ms / 1000).coerceAtLeast(0)
-    val m = sec / 60
-    val s = sec % 60
-    return "%02d:%02d".format(m, s)
-}
-
 /** Liquid Frosted Glass floating pill used for every toolbar group. */
 @Composable
 fun Capsule(
@@ -1706,12 +1603,12 @@ fun ExcalidrawPropertiesPanel(
 
     Surface(
         modifier = modifier
-            .width(286.dp)
-            .fillMaxHeight(0.78f),
-        shape = RoundedCornerShape(20.dp),
+            .width(314.dp)
+            .fillMaxHeight(0.82f),
+        shape = RoundedCornerShape(22.dp),
         color = cardBg,
         border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
-        shadowElevation = 10.dp
+        shadowElevation = 12.dp
     ) {
         Column(
             Modifier
@@ -1861,7 +1758,12 @@ fun ExcalidrawPropertiesPanel(
                         value = tools.eraserSize,
                         onValueChange = { onTools(tools.copy(eraserSize = it)) },
                         valueRange = 8f..90f,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = accentBlue,
+                            activeTrackColor = accentBlue,
+                            inactiveTrackColor = if (isDark) Color(0x33FFFFFF) else Color(0x22000000)
+                        )
                     )
                 }
 
@@ -1872,7 +1774,7 @@ fun ExcalidrawPropertiesPanel(
                         .clip(RoundedCornerShape(12.dp))
                         .background(sectionBg)
                         .clickable { onTools(tools.copy(eraseHighlighterOnly = !tools.eraseHighlighterOnly)) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -1881,10 +1783,16 @@ fun ExcalidrawPropertiesPanel(
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = textPrimary
                     )
-                    Checkbox(
+                    Switch(
                         checked = tools.eraseHighlighterOnly,
                         onCheckedChange = { onTools(tools.copy(eraseHighlighterOnly = it)) },
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.scale(0.85f),
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = accentBlue,
+                            uncheckedThumbColor = if (isDark) Color(0xFFAAAAAA) else Color(0xFFDDDDDD),
+                            uncheckedTrackColor = if (isDark) Color(0x33FFFFFF) else Color(0x22000000)
+                        )
                     )
                 }
             } else if (tools.tool == Tool.HIGHLIGHTER) {
@@ -1977,7 +1885,12 @@ fun ExcalidrawPropertiesPanel(
                         value = tools.highlighterSize,
                         onValueChange = { onTools(tools.copy(highlighterSize = it)) },
                         valueRange = 8f..80f,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = accentBlue,
+                            activeTrackColor = accentBlue,
+                            inactiveTrackColor = if (isDark) Color(0x33FFFFFF) else Color(0x22000000)
+                        )
                     )
                 }
             } else {
@@ -2067,7 +1980,7 @@ fun ExcalidrawPropertiesPanel(
                 }
 
                 // Stroke Width Section
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2097,7 +2010,7 @@ fun ExcalidrawPropertiesPanel(
                             Box(
                                 Modifier
                                     .weight(1f)
-                                    .height(30.dp)
+                                    .height(32.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (active) activePillBg else Color.Transparent)
                                     .clickable { onTools(tools.copy(penSize = sz)) },
@@ -2112,11 +2025,35 @@ fun ExcalidrawPropertiesPanel(
                             }
                         }
                     }
+
+                    // Visual live stroke preview
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(sectionBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.85f)
+                                .height(tools.penSize.dp.coerceIn(1.dp, 18.dp))
+                                .clip(CircleShape)
+                                .background(Color(tools.penColor))
+                        )
+                    }
+
                     Slider(
                         value = tools.penSize,
                         onValueChange = { onTools(tools.copy(penSize = it)) },
                         valueRange = 1f..30f,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = accentBlue,
+                            activeTrackColor = accentBlue,
+                            inactiveTrackColor = if (isDark) Color(0x33FFFFFF) else Color(0x22000000)
+                        )
                     )
                 }
 
@@ -2179,7 +2116,7 @@ fun ExcalidrawPropertiesPanel(
                             .clip(RoundedCornerShape(12.dp))
                             .background(sectionBg)
                             .clickable { onTools(tools.copy(holdToShape = !tools.holdToShape)) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -2188,10 +2125,16 @@ fun ExcalidrawPropertiesPanel(
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                             color = textPrimary
                         )
-                        Checkbox(
+                        Switch(
                             checked = tools.holdToShape,
                             onCheckedChange = { onTools(tools.copy(holdToShape = it)) },
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.scale(0.85f),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = accentBlue,
+                                uncheckedThumbColor = if (isDark) Color(0xFFAAAAAA) else Color(0xFFDDDDDD),
+                                uncheckedTrackColor = if (isDark) Color(0x33FFFFFF) else Color(0x22000000)
+                            )
                         )
                     }
                 }
@@ -2205,19 +2148,19 @@ fun ExcalidrawPropertiesPanel(
                     color = textSecondary
                 )
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     PaperColors.all.forEach { c ->
                         val isSel = c == currentPaperColor
                         Box(
                             Modifier
-                                .size(34.dp)
+                                .size(36.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(Color(c))
                                 .border(
                                     width = if (isSel) 2.5.dp else 1.dp,
-                                    color = if (isSel) accentBlue else Color(0x28000000),
+                                    color = if (isSel) accentBlue else (if (isDark) Color(0x33FFFFFF) else Color(0x28000000)),
                                     shape = RoundedCornerShape(10.dp)
                                 )
                                 .clickable { onPaperColor(c) },

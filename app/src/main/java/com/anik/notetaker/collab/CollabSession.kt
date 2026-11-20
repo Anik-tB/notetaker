@@ -24,6 +24,7 @@ import com.anik.notetaker.ink.PageItem
 import com.anik.notetaker.ink.PenKind
 import com.anik.notetaker.ink.StickyItem
 import com.anik.notetaker.ink.TextItem
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers

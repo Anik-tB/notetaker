@@ -2801,8 +2801,9 @@
     const bw = bar.offsetWidth, bh = bar.offsetHeight;
     const inset = topInset();
     let y = r.y - bh - 10; if (y < inset) y = r.y + r.h + 10;
-    bar.style.left = clamp(r.x + r.w / 2 - bw / 2, 8, W - bw - 8) + "px";
-    bar.style.top = clamp(y, inset, H - bh - 70) + "px";
+    const px = Math.round(clamp(r.x + r.w / 2 - bw / 2, 8, W - bw - 8));
+    const py = Math.round(clamp(y, inset, H - bh - 70));
+    bar.style.transform = `translate3d(${px}px, ${py}px, 0)`;
   }
   function buildSelColors() {
     const hasSticky = sel && sel.items.some(it => it.data.t === "sticky");

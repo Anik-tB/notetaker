@@ -63,6 +63,11 @@ class EditorSession(
         onPagesChanged()
     }
 
+    /** In-place paper color update without triggering full relayout */
+    fun updatePagePaperColor(pageId: Long, color: Int) {
+        pages = pages.map { if (it.id == pageId) it.copy(paperColor = color) else it }
+    }
+
     fun page(id: Long) = pages.firstOrNull { it.id == id }
     fun indexOf(id: Long) = pages.indexOfFirst { it.id == id }
 

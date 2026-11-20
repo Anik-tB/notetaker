@@ -599,7 +599,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     /** Immediately changes paper color of a page in memory and invalidates all rendered tiles. */
     fun updatePagePaperColor(pageId: Long, newPaperColor: Int) {
         val s = session ?: return
-        s.setPages(s.pages.map { if (it.id == pageId) it.copy(paperColor = newPaperColor) else it })
+        s.updatePagePaperColor(pageId, newPaperColor)
         slots.firstOrNull { it.page.id == pageId }?.let { slot ->
             slot.page = slot.page.copy(paperColor = newPaperColor)
         }

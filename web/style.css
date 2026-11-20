@@ -670,33 +670,87 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 }
 
 #selbar {
-  position: fixed; z-index: 60; display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px;
-  background: var(--glass-bg); backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
-  border: 1px solid var(--glass-border); border-radius: 999px;
-  box-shadow: var(--glass-shadow);
-  width: auto; max-width: calc(100vw - 24px); overflow-x: auto; white-space: nowrap;
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 6px;
+  background: var(--glass-bg, rgba(30, 32, 40, 0.88));
+  backdrop-filter: var(--glass-blur, blur(16px));
+  -webkit-backdrop-filter: var(--glass-blur, blur(16px));
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.12));
+  border-radius: 999px;
+  box-shadow: var(--glass-shadow, 0 10px 30px -5px rgba(0, 0, 0, 0.35));
+  width: auto;
+  max-width: calc(100vw - 20px);
+  overflow-x: auto;
+  white-space: nowrap;
+  pointer-events: auto;
+  will-change: transform;
+  transition: opacity 0.15s ease, transform 0.08s ease-out;
+}
+#selbar.hidden {
+  display: none !important;
 }
 #selbar button.tool,
 #selbar .tool {
-  width: auto !important; min-width: unset !important; height: 30px !important; padding: 0 12px !important;
-  border-radius: 999px !important; font-size: 12px !important; font-weight: 500 !important;
-  display: inline-flex !important; align-items: center !important; justify-content: center !important;
-  white-space: nowrap !important; color: var(--ink) !important; background: var(--surface-2) !important;
-  border: 1px solid var(--line) !important; cursor: pointer !important; transition: all .12s ease !important;
+  width: 32px !important;
+  min-width: 32px !important;
+  height: 32px !important;
+  padding: 0 !important;
+  border-radius: 50% !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  white-space: nowrap !important;
+  color: var(--ink) !important;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  cursor: pointer !important;
+  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1) !important;
   flex: none !important;
 }
+#selbar .tool svg {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
 #selbar .tool:hover {
-  background: var(--surface-3) !important; border-color: #6965db !important; color: #6965db !important;
+  background: var(--surface-2, rgba(255, 255, 255, 0.1)) !important;
+  border-color: rgba(105, 101, 219, 0.4) !important;
+  color: #6965db !important;
+  transform: translateY(-1px) scale(1.06);
+}
+#selbar .tool:active {
+  transform: scale(0.95);
 }
 #selbar .tool[data-sel="delete"]:hover {
-  background: rgba(239, 68, 68, 0.12) !important; border-color: #ef4444 !important; color: #ef4444 !important;
+  background: rgba(239, 68, 68, 0.16) !important;
+  border-color: #ef4444 !important;
+  color: #ef4444 !important;
 }
-#selbar .sep { width: 1px; height: 18px; background: var(--line-strong); margin: 0 3px; flex: none; }
+#selbar .sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line-strong, rgba(255, 255, 255, 0.15));
+  margin: 0 4px;
+  flex: none;
+}
 .text-size-val {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 700;
   color: var(--ink);
-  min-width: 22px;
+  min-width: 20px;
   text-align: center;
   padding: 0 2px;
   user-select: none;
@@ -704,14 +758,40 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   flex: none;
 }
 #selbar .tool.active {
-  background: rgba(105, 101, 219, 0.15) !important;
+  background: rgba(105, 101, 219, 0.22) !important;
   border-color: #6965db !important;
   color: #6965db !important;
 }
-#sel-colors, #sel-sticky { display: inline-flex; align-items: center; gap: 4px; }
-#selbar .sel-dot { width: 18px; height: 18px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; transition: transform .1s; flex: none; }
-#selbar .sel-dot:hover { transform: scale(1.18); }
-#selbar .sel-dot.active { border-color: #6965db; }
+#sel-colors, #sel-sticky {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+}
+#selbar .swatch,
+#selbar .sel-dot {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  cursor: pointer;
+  border: 2px solid transparent;
+  transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.12s;
+  flex: none;
+  padding: 0;
+}
+#selbar .swatch.sq {
+  border-radius: 5px;
+}
+#selbar .swatch:hover,
+#selbar .sel-dot:hover {
+  transform: scale(1.25);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+#selbar .swatch.active,
+#selbar .sel-dot.active {
+  border-color: #6965db;
+  transform: scale(1.15);
+}
 .more-pop {
   position: fixed;
   top: calc(max(12px, env(safe-area-inset-top)) + 52px);

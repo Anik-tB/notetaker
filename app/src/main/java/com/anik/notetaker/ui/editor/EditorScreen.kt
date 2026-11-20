@@ -62,8 +62,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
-import com.anik.notetaker.audio.AudioSyncManager
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -174,20 +172,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     val session = remember { EditorSession(repo, notebookId, app.appScope) }
     val view = remember { NoteCanvasView(context) }
-    val audioManager = remember { AudioSyncManager(context, repo, notebookId, app.appScope) }
-    val audioState by audioManager.state.collectAsState()
-    val recordPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            val started = audioManager.startRecording()
-            if (started) {
-                toast("Recording started...")
-            } else {
-                toast("Microphone unavailable or in use")
-            }
-        } else {
-            toast("Microphone permission needed to record audio")
-        }
-    }
     var collab by remember { mutableStateOf<CollabSession?>(null) }
     var showCollab by remember { mutableStateOf(false) }
     var collabStarting by remember { mutableStateOf(false) }
@@ -229,19 +213,12 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 } finally { busy = null }
             }
         }
-        view.onItemsAdded = { pageId, items ->
-            for (it in items) audioManager.recordStroke(pageId, it.id)
-        }
         view.listener = object : NoteCanvasView.Listener {
             override fun onCurrentPage(index: Int) { pageIndex = index }
             override fun onSelection(info: NoteCanvasView.SelectionInfo?) {
                 selection = info
                 if (info != null) {
                     pasteAt = null
-                    val first = view.selectedInk().firstOrNull()
-                    if (first != null && (audioState.isPlaying || audioState.activeSession != null)) {
-                        audioManager.seekToStroke(first.id)
-                    }
                 }
             }
             override fun onPasteMenu(x: Float, y: Float) { pasteAt = androidx.compose.ui.geometry.Offset(x, y) }
@@ -280,7 +257,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             )
         }
         onDispose {
-            audioManager.release()
             collab?.close()
             prefs.saveTools(view.tools)
             session.onPageChanged = { _, _, _ -> }
@@ -532,28 +508,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 onImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onScan = { startScan() },
                 onToggleRuler = { tools = tools.copy(rulerEnabled = !tools.rulerEnabled) },
-                audioState = audioState,
-                onToggleAudioRecord = {
-                    if (audioState.isRecording) {
-                        audioManager.stopRecording()
-                        toast("Recording stopped and saved")
-                    } else {
-                        val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
-                            context,
-                            android.Manifest.permission.RECORD_AUDIO
-                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                        if (hasMic) {
-                            val started = audioManager.startRecording()
-                            if (started) {
-                                toast("Recording started...")
-                            } else {
-                                toast("Could not start recording - microphone may be in use")
-                            }
-                        } else {
-                            recordPermission.launch(android.Manifest.permission.RECORD_AUDIO)
-                        }
-                    }
-                },
                 onPages = { showPages = !showPages; if (showPages) showAi = false },
                 onSearch = { showSearch = true },
                 onAi = { showAi = !showAi; if (showAi) showPages = false },
@@ -592,15 +546,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 },
                 onToggleCollapse = { toolbarCollapsed = !toolbarCollapsed },
                 onToggleMinimap = { showMinimap = !showMinimap }
-            )
-            AudioPlaybackBar(
-                audioState = audioState,
-                onTogglePlay = {
-                    if (audioState.isPlaying) audioManager.pausePlayback() else audioManager.resumePlayback()
-                },
-                onSeek = { audioManager.seekTo(it) },
-                onStopRecord = { audioManager.stopRecording() },
-                onClose = { audioManager.dismissAudioBar() }
             )
         }
 

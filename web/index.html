@@ -336,20 +336,20 @@
     <div id="pp-list" class="pp-list"></div>
   </aside>
 
-  <div id="selbar" class="pill hidden">
-    <button data-sel="delete" class="tool small" title="Delete (Del)">Delete</button>
-    <button data-sel="duplicate" class="tool small" title="Duplicate (Ctrl+D)">Duplicate</button>
-    <button data-sel="copy" class="tool small" title="Copy (Ctrl+C)">Copy</button>
-    <button data-sel="cut" class="tool small" title="Cut (Ctrl+X)">Cut</button>
-    <button data-sel="image" class="tool small" title="Copy as a picture, to paste into other apps">Copy image</button>
-    <button data-sel="totext" class="tool small ink-only" title="Turn your handwriting into typed text (Excalidraw font)">✍ To text</button>
+  <div id="selbar" class="pill hidden" role="toolbar" aria-label="Selection options">
+    <button data-sel="delete" class="tool sel-btn" title="Delete (Del)" aria-label="Delete"><svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg></button>
+    <button data-sel="duplicate" class="tool sel-btn" title="Duplicate (Ctrl+D)" aria-label="Duplicate"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg></button>
+    <button data-sel="copy" class="tool sel-btn" title="Copy (Ctrl+C)" aria-label="Copy"><svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/></svg></button>
+    <button data-sel="cut" class="tool sel-btn" title="Cut (Ctrl+X)" aria-label="Cut"><svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg></button>
+    <button data-sel="image" class="tool sel-btn" title="Copy as picture" aria-label="Copy image"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></button>
+    <button data-sel="totext" class="tool sel-btn ink-only" title="Turn handwriting into typed text" aria-label="To text"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><line x1="18" y1="18" x2="22" y2="18"/></svg></button>
     <span class="sep text-only"></span>
-    <button data-sel="edit" class="tool small text-only" title="Edit text (Enter)">Edit</button>
-    <button data-sel="size-down" class="tool small text-only" title="Smaller text (A−)">A−</button>
+    <button data-sel="edit" class="tool sel-btn text-only" title="Edit text (Enter)" aria-label="Edit text"><svg viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg></button>
+    <button data-sel="size-down" class="tool sel-btn text-only" title="Smaller text (A−)" aria-label="Smaller text"><span style="font-size:11px;font-weight:700">A−</span></button>
     <span id="sel-size-val" class="text-only text-size-val" title="Font size">18</span>
-    <button data-sel="size-up" class="tool small text-only" title="Larger text (A+)">A+</button>
-    <button data-sel="bold" class="tool small text-only" title="Bold (Ctrl+B)"><b>B</b></button>
-    <button data-sel="font" class="tool small text-only" title="Switch between the hand-drawn and clean font">Aa Font</button>
+    <button data-sel="size-up" class="tool sel-btn text-only" title="Larger text (A+)" aria-label="Larger text"><span style="font-size:13px;font-weight:700">A+</span></button>
+    <button data-sel="bold" class="tool sel-btn text-only" title="Bold (Ctrl+B)" aria-label="Bold"><svg viewBox="0 0 24 24"><path d="M6 4h8a4 4 0 014 4 4 4 0 01-4 4H6z"/><path d="M6 12h9a4 4 0 014 4 4 4 0 01-4 4H6z"/></svg></button>
+    <button data-sel="font" class="tool sel-btn text-only" title="Toggle font (hand-drawn / clean)" aria-label="Toggle font"><span style="font-size:12px;font-weight:700">Aa</span></button>
     <span class="sep"></span>
     <div id="sel-colors"></div>
     <span class="sep sticky-only"></span>

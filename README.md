@@ -269,7 +269,6 @@ The Xiaomi Focus Pen sends Bluetooth key events (default keycode `157`). By defa
 | **Editor UI & Ergonomics** | Streamlined top bar with deduplicated tool icons; unified live collaboration status pill with presence avatars; redesigned properties panel; interactive minimap synced with canvas viewport. |
 | **Brushes & Presets** | Fountain pen, ballpoint, pencil, marker, dashed line, highlighter (rendered beneath ink layer); hex palette + custom color picker; 5 fast presets. |
 | **Straightedge Ruler** | Acrylic straightedge with metric millimeter/centimeter scale ticks, 360° rotation dial with 45° magnetic snap, 0 ms front-buffered edge constraint. |
-| **Lecture Audio Sync** | Synchronized audio recording (AAC `.m4a`); per-stroke timestamp indexing; tap any handwritten stroke to jump playback to that moment; interactive scrubber. |
 | **Eraser** | Object/whole-stroke erasing or precision pixel erasing; adjustable size slider; "highlighter only" filter mode. |
 | **Palm Rejection** | Multi-touch rejection: pen draws while fingers navigate, pinch-zoom, and pan; hovering stylus suppresses stray capacitive touches; strict rejection in Lasso and Shape modes when "Finger drawing" is disabled so hands freely scroll instead of making unwanted selections. |
 | **Typography & Text Editing** | Professional text box manipulation: dual-mode bounding box with side-handle for horizontal width reflow and corner-handle for proportional font-size scaling; rich font, size, and color presets across Pad and Web. |
@@ -288,7 +287,6 @@ The Xiaomi Focus Pen sends Bluetooth key events (default keycode `157`). By defa
 NoteTaker/
 ├── app/src/main/java/com/anik/notetaker/
 │   ├── ink/          # NoteCanvasView (input, tiled rendering, straightedge ruler, brushes, shapes)
-│   ├── audio/        # AudioSyncManager (MediaRecorder AAC, stroke timestamp index, MediaPlayer seek)
 │   ├── data/         # Room database, repository, PdfSource (RGB_565 cache), PdfOutlineParser
 │   ├── recognition/  # ML Kit on-device handwriting recognition
 │   ├── ai/           # Claude study assistant integration
