@@ -496,6 +496,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   flex: 1; height: 28px; min-width: 0; border: 0; background: none; border-radius: 999px; cursor: pointer;
   display: flex; align-items: center; justify-content: center; color: var(--ink-2); transition: all .12s; padding: 0;
 }
+.opt-btn svg { width: 22px; height: 22px; display: block; }
 .opt-btn:hover { background: var(--surface); color: var(--ink); }
 .opt-btn.active { background: var(--surface); color: #6965db; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); font-weight: 600; }
 :root[data-theme="dark"] .opt-btn.active { color: #a5a1f2; }

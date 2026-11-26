@@ -788,9 +788,11 @@
   }
 
   /**
-   * Miro-grade smooth stroke generator:
-   * Uses smooth midpoint quadratic Bezier curves with rounded caps and joins.
-   * Eliminates all sawteeth, polygon crossing, and jitter artifacts.
+   * Smooth stroke generator:
+   * - Uniform / special strokes use midpoint quadratic Bezier curves.
+   * - Variable-pressure strokes (Fountain / Pencil) subdivide the midpoint spline
+   *   and emit consistently clockwise discs + exact external-tangent quads so
+   *   sharp corners and backtracking stems never pinch, split, or self-intersect.
    */
   function inkPath(d) {
     const p = d.p, n = p.length / 4, path = new Path2D();
@@ -799,7 +801,7 @@
 
     if (n < 1) return { path, isStroke: true };
     if (n === 1) {
-      path.arc(p[0], p[1], Math.max(1, (d.s || 4) / 2), 0, Math.PI * 2);
+      path.arc(p[0], p[1], Math.max(1.2, (d.s || 4) / 2), 0, Math.PI * 2);
       return { path, isStroke: false };
     }
 
@@ -818,64 +820,79 @@
       return { path, isStroke: true };
     }
 
-    // Miro-style continuous outline for variable pressure
+    // Smooth variable pressure radii (no destructive endpoint zero-tapering)
     const rad = new Float32Array(n);
     const baseR = (d.s || 4) / 2;
-    let runningR = baseR * (0.45 + 0.75 * clamp(p[2] || 0.5, 0.1, 1.0));
+    let runningR = baseR * (0.45 + 0.75 * clamp(p[2] ?? 0.5, 0.15, 1.0));
     for (let i = 0; i < n; i++) {
-      const rawPr = clamp(p[i * 4 + 2] || 0.5, 0.1, 1.0);
+      const rawPr = clamp(p[i * 4 + 2] ?? 0.5, 0.15, 1.0);
       const targetR = baseR * (0.45 + 0.75 * rawPr);
-      runningR += (targetR - runningR) * 0.35;
-      rad[i] = runningR;
-    }
-    if (n > 4) {
-      rad[0] *= 0.5; rad[1] *= 0.8;
-      rad[n - 1] *= 0.5; rad[n - 2] *= 0.8;
+      runningR += (targetR - runningR) * 0.4;
+      rad[i] = Math.max(0.45, runningR);
     }
 
-    const leftPts = [], rightPts = [];
-    for (let i = 0; i < n; i++) {
-      const xi = p[i * 4], yi = p[i * 4 + 1];
-      let dx = 0, dy = 0;
-      if (i === 0) {
-        dx = p[4] - xi; dy = p[5] - yi;
-      } else if (i === n - 1) {
-        dx = xi - p[(i - 1) * 4]; dy = yi - p[(i - 1) * 4 + 1];
-      } else {
-        dx = p[(i + 1) * 4] - p[(i - 1) * 4];
-        dy = p[(i + 1) * 4 + 1] - p[(i - 1) * 4 + 1];
+    // Subdivide midpoint quadratic Bezier spline into dense smooth samples [x, y, r, ...]
+    const smp = [];
+    const pushSmp = (sx, sy, sr) => {
+      const m = smp.length;
+      if (m >= 3 && Math.hypot(sx - smp[m - 3], sy - smp[m - 2]) < 0.35 && Math.abs(sr - smp[m - 1]) < 0.08) return;
+      smp.push(sx, sy, sr);
+    };
+    pushSmp(p[0], p[1], rad[0]);
+    if (n === 2) {
+      pushSmp(p[4], p[5], rad[1]);
+    } else {
+      for (let i = 1; i < n - 1; i++) {
+        const ax = i === 1 ? p[0] : (p[(i - 1) * 4] + p[i * 4]) / 2;
+        const ay = i === 1 ? p[1] : (p[(i - 1) * 4 + 1] + p[i * 4 + 1]) / 2;
+        const ar = i === 1 ? rad[0] : (rad[i - 1] + rad[i]) / 2;
+        const cx = p[i * 4], cy = p[i * 4 + 1], cr = rad[i];
+        const last = i === n - 2;
+        const bx = last ? p[(n - 1) * 4] : (p[i * 4] + p[(i + 1) * 4]) / 2;
+        const by = last ? p[(n - 1) * 4 + 1] : (p[i * 4 + 1] + p[(i + 1) * 4 + 1]) / 2;
+        const br = last ? rad[n - 1] : (rad[i] + rad[i + 1]) / 2;
+        const len = Math.hypot(cx - ax, cy - ay) + Math.hypot(bx - cx, by - cy);
+        const steps = clamp(Math.ceil(len / 3), 1, 16);
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps, mt = 1 - t;
+          pushSmp(
+            mt * mt * ax + 2 * mt * t * cx + t * t * bx,
+            mt * mt * ay + 2 * mt * t * cy + t * t * by,
+            mt * mt * ar + 2 * mt * t * cr + t * t * br
+          );
+        }
       }
-      const len = Math.hypot(dx, dy) || 1;
-      const nx = -dy / len, ny = dx / len;
-      const r = rad[i];
-      leftPts.push(xi + nx * r, yi + ny * r);
-      rightPts.push(xi - nx * r, yi - ny * r);
     }
 
-    path.moveTo(leftPts[0], leftPts[1]);
-    for (let i = 1; i < n - 1; i++) {
-      const xc = (leftPts[i * 2] + leftPts[(i + 1) * 2]) / 2;
-      const yc = (leftPts[i * 2 + 1] + leftPts[(i + 1) * 2 + 1]) / 2;
-      path.quadraticCurveTo(leftPts[i * 2], leftPts[i * 2 + 1], xc, yc);
+    // Emit clockwise discs + clockwise external-tangent quads for nonzero winding fill
+    const m = smp.length / 3;
+    path.moveTo(smp[0] + smp[2], smp[1]);
+    path.arc(smp[0], smp[1], smp[2], 0, Math.PI * 2, false);
+    for (let i = 0; i + 1 < m; i++) {
+      const ax = smp[i * 3], ay = smp[i * 3 + 1], ra = smp[i * 3 + 2];
+      const bx = smp[(i + 1) * 3], by = smp[(i + 1) * 3 + 1], rb = smp[(i + 1) * 3 + 2];
+      const dx = bx - ax, dy = by - ay, dist = Math.hypot(dx, dy);
+      if (dist < 0.01) continue;
+      path.moveTo(bx + rb, by);
+      path.arc(bx, by, rb, 0, Math.PI * 2, false);
+      if (dist <= Math.abs(ra - rb) + 0.01) continue;
+      const ux = dx / dist, uy = dy / dist, nx = -uy, ny = ux;
+      const sinA = (ra - rb) / dist, cosA = Math.sqrt(Math.max(0, 1 - sinA * sinA));
+      const tx1 = ux * sinA + nx * cosA, ty1 = uy * sinA + ny * cosA;
+      const tx2 = ux * sinA - nx * cosA, ty2 = uy * sinA - ny * cosA;
+      const p0x = ax + ra * tx1, p0y = ay + ra * ty1;
+      const p1x = bx + rb * tx1, p1y = by + rb * ty1;
+      const p2x = bx + rb * tx2, p2y = by + rb * ty2;
+      const p3x = ax + ra * tx2, p3y = ay + ra * ty2;
+      const cross = (p1x - p0x) * (p2y - p0y) - (p1y - p0y) * (p2x - p0x);
+      path.moveTo(p0x, p0y);
+      if (cross >= 0) {
+        path.lineTo(p1x, p1y); path.lineTo(p2x, p2y); path.lineTo(p3x, p3y);
+      } else {
+        path.lineTo(p3x, p3y); path.lineTo(p2x, p2y); path.lineTo(p1x, p1y);
+      }
+      path.closePath();
     }
-    path.lineTo(leftPts[(n - 1) * 2], leftPts[(n - 1) * 2 + 1]);
-    path.arc(
-      p[(n - 1) * 4], p[(n - 1) * 4 + 1], rad[n - 1],
-      Math.atan2(leftPts[(n - 1) * 2 + 1] - p[(n - 1) * 4 + 1], leftPts[(n - 1) * 2] - p[(n - 1) * 4]),
-      Math.atan2(rightPts[(n - 1) * 2 + 1] - p[(n - 1) * 4 + 1], rightPts[(n - 1) * 2] - p[(n - 1) * 4])
-    );
-    for (let i = n - 2; i > 0; i--) {
-      const xc = (rightPts[i * 2] + rightPts[(i - 1) * 2]) / 2;
-      const yc = (rightPts[i * 2 + 1] + rightPts[(i - 1) * 2 + 1]) / 2;
-      path.quadraticCurveTo(rightPts[i * 2], rightPts[i * 2 + 1], xc, yc);
-    }
-    path.lineTo(rightPts[0], rightPts[1]);
-    path.arc(
-      p[0], p[1], rad[0],
-      Math.atan2(rightPts[1] - p[1], rightPts[0] - p[0]),
-      Math.atan2(leftPts[1] - p[1], leftPts[0] - p[0])
-    );
-    path.closePath();
     return { path, isStroke: false };
   }
 
@@ -953,7 +970,7 @@
         c.save();
         if (d.op !== undefined) c.globalAlpha = d.op;
         c.fillStyle = css(d.c, paintAlpha(d.k));
-        c.fill(it.path);
+        c.fill(it.path, "nonzero");
         c.restore();
       }
     } else if (d.t === "text") {
@@ -1194,7 +1211,9 @@
   };
   function slotAt(x, y) {
     const dx = (x + camX) / zoom, dy = (y + camY) / zoom;
-    return slots.find(s => dy >= s.top - GAP / 2 && dy <= s.top + s.page.h + GAP / 2 && dx >= s.left - 40 && dx <= s.left + s.page.w + 40);
+    const exact = slots.find(s => dy >= s.top - GAP / 2 && dy <= s.top + s.page.h + GAP / 2 && dx >= s.left - 40 && dx <= s.left + s.page.w + 40);
+    if (exact) return exact;
+    return slots.find((s, i) => s.page.inf && dx >= s.left - 40 && dy >= s.top - GAP / 2 && (i === slots.length - 1 || dy <= slots[i + 1].top - GAP / 2));
   }
   const toPage = (s, x, y) => ({ x: (x + camX) / zoom - s.left, y: (y + camY) / zoom - s.top });
   const toScreen = (s, x, y) => ({ x: (s.left + x) * zoom - camX, y: (s.top + y) * zoom - camY });
@@ -1459,10 +1478,12 @@
     if (n < 1) return;
     const k = local.k, color = local.c, size = local.s;
     const alpha = paintAlpha(k);
+    const op = local.op !== undefined ? local.op : 1;
 
     if (n === 1) {
-      const r = (inkWidth(local, p[2]) || size) / 2;
+      const r = Math.max(1.2, (size || 4) / 2);
       c.save();
+      c.globalAlpha = op;
       c.fillStyle = css(color, alpha);
       c.beginPath();
       c.arc(p[0], p[1], r, 0, Math.PI * 2);
@@ -1471,9 +1492,14 @@
       return;
     }
 
-    const res = inkPath({ k, c: color, s: size, p });
+    if (local._n !== p.length || !local._res) {
+      local._res = inkPath({ k, c: color, s: size, p });
+      local._n = p.length;
+    }
+    const res = local._res;
     if (res.isStroke) {
       c.save();
+      c.globalAlpha = op;
       c.strokeStyle = css(color, alpha);
       c.lineWidth = (k === K.FOUNTAIN || k === K.PENCIL) ? size * 0.9 : size;
       c.lineCap = "round";
@@ -1483,8 +1509,9 @@
       c.restore();
     } else {
       c.save();
+      c.globalAlpha = op;
       c.fillStyle = css(color, alpha);
-      c.fill(res.path);
+      c.fill(res.path, "nonzero");
       c.restore();
     }
   }
@@ -1695,7 +1722,11 @@
       }
     }
     if (animating) render();
-    renderMinimap();
+    const activelyDrawing = !!(local || shapeDraft || lasso || (sel && sel.dragging));
+    if (!activelyDrawing || (now - (renderMinimap._t || 0) > 120)) {
+      renderMinimap._t = now;
+      renderMinimap();
+    }
   }
   function drawCursor(x, y, color, name) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2339,13 +2370,14 @@
   const touches = new Map();
   let pinch = null, erasing = null;
 
-  const PEN_B64 = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABqElEQVR4nO3WXU/aUADG8eeY3S+RWaCVTkApFFooFhybGb4lxgu/rXdE47txyS5MduE3UEF3PeG0zy42K94Bpicm8k+a9DTp+aXNyWmBadOmTXvvidfcvLWzy1ASQTCAlCGk7OPy/GisOWcmxde2dzl47OOgsyf6fYmz446QUqLmr3CceT5Mgrc3thk8/sHJYUc0v63z4nRfeH6LMhhADoJJphy91fYWW6ubBIDGlzYBoOav0K036LjLYz392DVb3/mEen6LAODWGyxX67RdbyJ85AXjNb8SIUGEIImrnz+E4/kMZIiQAa5/Xb1qQY+c4/kEANv1WHJqLFaq8b724ezyP8wquyzYDgslVx1uFSsEgEWrwrxlM2/Z6vBcoUQAyC4V+XQow7O5wgssk1tSh5uf8xE2v5Dn8Dj20hkzwnRzgbqZVYfrRobD58Pj2EuljQhLGjrTuqkOT6b0CNN0g5puxI5H2+eclmKveyu0ZDpCu3c3sW+vETCrJSn4fOG+d6dkbxcAkEjMEeLZe7jvqvmw4P8PCTEDMMTvh54yOOpj4pO6Vf4W+wugH6HoyrJdEwAAAABJRU5ErkJggg==";
+  const PEN_SVG_RECTS = `<rect x="15" y="10" width="1" height="1" fill="#44494d"/><rect x="16" y="10" width="1" height="1" fill="#42454c"/><rect x="17" y="10" width="1" height="1" fill="#3f4247"/><rect x="18" y="10" width="1" height="1" fill="#3b3e45"/><rect x="19" y="10" width="1" height="1" fill="#373a3f"/><rect x="14" y="11" width="1" height="1" fill="#40474d"/><rect x="15" y="11" width="1" height="1" fill="#3f4247"/><rect x="17" y="11" width="1" height="1" fill="#393c43"/><rect x="19" y="11" width="1" height="1" fill="#33363b"/><rect x="20" y="11" width="1" height="1" fill="#303437"/><rect x="13" y="12" width="1" height="1" fill="#3f4247"/><rect x="14" y="12" width="1" height="1" fill="#3d4045"/><rect x="16" y="12" width="1" height="1" fill="#363b41"/><rect x="18" y="12" width="1" height="1" fill="#313439"/><rect x="19" y="12" width="1" height="1" fill="#2f3336"/><rect x="20" y="12" width="1" height="1" fill="#2b2e33"/><rect x="12" y="13" width="1" height="1" fill="#3c3f44"/><rect x="13" y="13" width="1" height="1" fill="#393c43"/><rect x="15" y="13" width="1" height="1" fill="#35383f"/><rect x="17" y="13" width="1" height="1" fill="#303437"/><rect x="18" y="13" width="1" height="1" fill="#2e3235"/><rect x="19" y="13" width="1" height="1" fill="#2d2e33"/><rect x="11" y="14" width="1" height="1" fill="#36393e"/><rect x="12" y="14" width="1" height="1" fill="#35383f"/><rect x="14" y="14" width="1" height="1" fill="#313439"/><rect x="16" y="14" width="1" height="1" fill="#2e3235"/><rect x="17" y="14" width="1" height="1" fill="#2b2f32"/><rect x="18" y="14" width="1" height="1" fill="#2a2e31"/><rect x="10" y="15" width="1" height="1" fill="#31363a"/><rect x="11" y="15" width="1" height="1" fill="#313439"/><rect x="12" y="15" width="1" height="1" fill="#303437"/><rect x="13" y="15" width="1" height="1" fill="#2f3336"/><rect x="15" y="15" width="1" height="1" fill="#2d3134"/><rect x="16" y="15" width="1" height="1" fill="#2a2d32"/><rect x="17" y="15" width="1" height="1" fill="#282c2f"/><rect x="12" y="16" width="1" height="1" fill="#2d3134"/><rect x="14" y="16" width="1" height="1" fill="#2a2e31"/><rect x="15" y="16" width="1" height="1" fill="#292d30"/><rect x="16" y="16" width="1" height="1" fill="#282c2f"/><rect x="11" y="17" width="1" height="1" fill="#2a2b2f"/><rect x="13" y="17" width="1" height="1" fill="#272b2e"/><rect x="14" y="17" width="1" height="1" fill="#262a2d"/><rect x="15" y="17" width="1" height="1" fill="#26292e"/><rect x="10" y="18" width="1" height="1" fill="#27282c"/><rect x="12" y="18" width="1" height="1" fill="#24272c"/><rect x="13" y="18" width="1" height="1" fill="#23272a"/><rect x="14" y="18" width="1" height="1" fill="#23272a"/><rect x="9" y="19" width="1" height="1" fill="#222629"/><rect x="11" y="19" width="1" height="1" fill="#212528"/><rect x="12" y="19" width="1" height="1" fill="#212528"/><rect x="13" y="19" width="1" height="1" fill="#212528"/><rect x="8" y="20" width="1" height="1" fill="#212226"/><rect x="12" y="20" width="1" height="1" fill="#1d2225"/><rect x="7" y="21" width="1" height="1" fill="#1e1f23"/><rect x="10" y="21" width="1" height="1" fill="#1c2023"/><rect x="11" y="21" width="1" height="1" fill="#1e1f23"/><rect x="6" y="22" width="1" height="1" fill="#191d1e"/><rect x="9" y="22" width="1" height="1" fill="#1a1e20"/><rect x="10" y="22" width="1" height="1" fill="#1a1e21"/><rect x="5" y="23" width="1" height="1" fill="#1a1b1d"/><rect x="8" y="23" width="1" height="1" fill="#1a1b1d"/><rect x="9" y="23" width="1" height="1" fill="#1a1b1d"/><rect x="4" y="24" width="1" height="1" fill="#18191b"/><rect x="7" y="24" width="1" height="1" fill="#171b1a"/><rect x="8" y="24" width="1" height="1" fill="#191a1e"/><rect x="3" y="25" width="1" height="1" fill="#17181a"/><rect x="6" y="25" width="1" height="1" fill="#161a1b"/><rect x="7" y="25" width="1" height="1" fill="#161a1b"/><rect x="2" y="26" width="1" height="1" fill="#151618"/><rect x="4" y="26" width="1" height="1" fill="#161719"/><rect x="5" y="26" width="1" height="1" fill="#161719"/><rect x="6" y="26" width="1" height="1" fill="#161719"/><rect x="2" y="27" width="1" height="1" fill="#121617"/><rect x="3" y="27" width="1" height="1" fill="#131517"/><rect x="4" y="27" width="1" height="1" fill="#141517"/><rect x="5" y="27" width="1" height="1" fill="#141517"/><rect x="1" y="28" width="1" height="1" fill="#131315"/><rect x="2" y="28" width="1" height="1" fill="#131416"/><rect x="3" y="28" width="1" height="1" fill="#131416"/><rect x="4" y="28" width="1" height="1" fill="#131416"/><rect x="1" y="29" width="1" height="1" fill="#121317"/><rect x="2" y="29" width="1" height="1" fill="#121315"/><rect x="0" y="30" width="1" height="1" fill="#0f1314"/>`;
 
   function penCursor(color) {
     const c = color || (tool === "highlighter" ? hlColor : penColor);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" shape-rendering="crispEdges">` +
-      `<image href="data:image/png;base64,${PEN_B64}" width="32" height="32" style="image-rendering:pixelated;image-rendering:crisp-edges"/>` +
-      `<circle cx="3" cy="27.5" r="1.8" fill="${c}" stroke="#ffffff" stroke-width="0.8"/>` +
+      `<g stroke="#ffffff" stroke-width="0.9" stroke-opacity="0.75">${PEN_SVG_RECTS}</g>` +
+      PEN_SVG_RECTS +
+      `<circle cx="3" cy="27.5" r="2" fill="${c}" stroke="#ffffff" stroke-width="0.9"/>` +
       `</svg>`;
     return `url("data:image/svg+xml;base64,${btoa(svg)}") 0 30, url("pen-cursor-32.png") 0 30, crosshair`;
   }
@@ -2425,6 +2457,7 @@
         b.onclick = () => {
           penColor = c;
           store.set("nt.penColor", c);
+          if (editing) { editing.color = hexToArgb(c); ta.style.color = c; }
           if (sel) recolorSelection(hexToArgb(c));
           buildPalette();
           updateCursor();
@@ -2442,6 +2475,7 @@
         const c = inp.value;
         penColor = c;
         store.set("nt.penColor", c);
+        if (editing) { editing.color = hexToArgb(c); ta.style.color = c; }
         if (sel) recolorSelection(hexToArgb(c));
         buildPalette();
         updateCursor();
@@ -2531,21 +2565,49 @@
 
   // ---------------------------------------------------------------- ink
 
+  function canvasXY(e, rect) {
+    if (e.clientX !== undefined && e.clientY !== undefined) {
+      const r = rect || canvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    }
+    return { x: e.offsetX, y: e.offsetY };
+  }
+
   function startStroke(e) {
-    const s = slotAt(e.offsetX, e.offsetY); if (!s) return false;
+    const xy = canvasXY(e);
+    const s = slotAt(xy.x, xy.y); if (!s) return false;
     const hl = tool === "highlighter", k = hl ? K.HIGHLIGHTER : penKind;
-    local = { page: s.page.key, slot: s, id: newId(), k, c: hexToArgb(hl ? hlColor : penColor), s: hl ? hlSize : penSize, p: [], t0: e.timeStamp };
+    local = { page: s.page.key, slot: s, id: newId(), k, c: hexToArgb(hl ? hlColor : penColor), s: hl ? hlSize : penSize, op: strokeOpacity / 100, p: [], t0: e.timeStamp || performance.now() };
     out = { id: local.id, pg: local.page, k, c: local.c, sz: local.s, p: [], sent: 0, ended: false };
-    addPoint(e);
+    addPoint({ offsetX: xy.x, offsetY: xy.y, pressure: e.pressure, pointerType: e.pointerType, timeStamp: e.timeStamp }, true);
     return true;
   }
-  function addPoint(e) {
+  function addPoint(e, exact = false) {
+    if (!local) return;
     const pt = toPage(local.slot, e.offsetX, e.offsetY), n = local.p.length;
     const isMouse = e.pointerType === "mouse";
     let x = pt.x, y = pt.y;
 
-    const minDist = (isMouse ? 1.0 : 0.5) / zoom;
-    if (n >= 4 && Math.hypot(x - local.p[n - 4], y - local.p[n - 3]) < minDist) return;
+    if (n >= 4) {
+      const prevX = local.p[n - 4], prevY = local.p[n - 3];
+      const dist = Math.hypot(x - prevX, y - prevY);
+      const minDist = (isMouse ? (exact ? 0.6 : 1.5) : 0.5) / zoom;
+      if (dist < minDist) return;
+      if (isMouse && !exact) {
+        const stepPx = dist * zoom;
+        let alpha = clamp(0.58 + stepPx * 0.032, 0.60, 0.90);
+        if (n >= 8) {
+          const vx0 = prevX - local.p[n - 8], vy0 = prevY - local.p[n - 7];
+          const len0 = Math.hypot(vx0, vy0);
+          if (len0 > 0.01 && dist > 0.01) {
+            const dot = (vx0 * (x - prevX) + vy0 * (y - prevY)) / (len0 * dist);
+            if (dot < 0.4) alpha = Math.max(alpha, 0.88);
+          }
+        }
+        x = prevX + (x - prevX) * alpha;
+        y = prevY + (y - prevY) * alpha;
+      }
+    }
 
     let pr = 0.5;
     if (e.pointerType === "pen") {
@@ -2553,11 +2615,11 @@
     } else {
       const now = e.timeStamp || performance.now();
       const dt = Math.max(4, now - (local.lastT || local.t0 || now));
-      const dist = n >= 4 ? Math.hypot(x - local.p[n - 4], y - local.p[n - 3]) : 0;
-      const speed = dist / dt;
-      // Smooth Miro-like dynamic pressure from speed
-      const rawPr = clamp(0.65 - speed * 0.08, 0.42, 0.72);
-      pr = local.lastPr ? (local.lastPr * 0.7 + rawPr * 0.3) : rawPr;
+      const segDist = n >= 4 ? Math.hypot(x - local.p[n - 4], y - local.p[n - 3]) : 0;
+      const speed = (segDist * zoom) / dt;
+      // Smooth dynamic pressure from screen-space speed
+      const rawPr = clamp(0.68 - speed * 0.12, 0.40, 0.74);
+      pr = local.lastPr ? (local.lastPr * 0.75 + rawPr * 0.25) : rawPr;
       local.lastPr = pr;
       local.lastT = now;
     }
@@ -2573,7 +2635,9 @@
     if (out) out.ended = true;
     if (!st || cancel || !st.p.length) { render(); return; }
     for (let i = 7; i < st.p.length; i += 4) st.p[i] = Math.max(st.p[i], st.p[i - 4]);
-    commit(st.page, [], [makeItem(st.id, st.page, { t: "ink", k: st.k, c: st.c, s: st.s, p: st.p })]);
+    const itemData = { t: "ink", k: st.k, c: st.c, s: st.s, p: st.p };
+    if (st.op !== undefined && st.op < 0.999) itemData.op = Math.round(st.op * 100) / 100;
+    commit(st.page, [], [makeItem(st.id, st.page, itemData)]);
   }
 
   // ---------------------------------------------------------------- shapes
@@ -2643,8 +2707,10 @@
     const s = shapeDraft.slot;
     const b = toPage(s, e.offsetX, e.offsetY);
     shapeDraft.b = b;
-    if (s.page && s.page.inf && b.y > s.page.h - GROW_MARGIN) {
-      growPage(s.page, b.y);
+    if (s.page && s.page.inf && (b.y + GROW_MARGIN > s.page.h || b.x + GROW_MARGIN > s.page.w)) {
+      if (b.y + GROW_MARGIN > s.page.h) s.page.h = Math.ceil((b.y + GROW_MARGIN) / GROW_STEP) * GROW_STEP;
+      if (b.x + GROW_MARGIN > s.page.w) s.page.w = Math.ceil((b.x + GROW_MARGIN) / GROW_STEP) * GROW_STEP;
+      relayout();
     }
     shapeDraft.polys = shapePolys(shapeDraft.kind, shapeDraft.a, b, e.shiftKey);
     shapeDraft.strokes = shapeDraft.polys.map(poly => poly.flat());
@@ -3183,13 +3249,16 @@
       color: css(editing.color), fontWeight: editing.bold && !editing.font ? "700" : "400", height: "auto", fontFamily: editing.font ? HAND : "" });
     ta.value = d ? d.v : "";
     ta.classList.remove("hidden");
+    editing.initW = ta.offsetWidth;
     if (hit) { invalidate(s.page.key, hit.b.y0, hit.b.y1); hit.hidden = true; }
     ta.focus({ preventScroll: true });
     setTimeout(() => { if (editing && document.activeElement !== ta) ta.focus({ preventScroll: true }); }, 0);
   }
   function closeText(save) {
     if (!editing) return;
-    const e = editing; editing = null;
+    const e = editing;
+    const resizedW = (e.initW && ta.offsetWidth && Math.abs(ta.offsetWidth - e.initW) > 4) ? Math.max(60, r1(ta.offsetWidth / zoom)) : null;
+    editing = null;
     ta.blur(); // give the keyboard back to the board (shortcuts)
     ta.classList.add("hidden"); ta.classList.remove("sticky"); ta.style.padding = "0"; ta.style.fontFamily = "";
     if (e.existing) { e.existing.hidden = false; invalidate(e.key, e.existing.b.y0, e.existing.b.y1); render(); }
@@ -3201,15 +3270,15 @@
     }
     if (e.existing) {
       if (!text) { commit(e.key, [e.existing], []); return; }
-      if (text === e.existing.data.v) return;
-      measureCtx.font = FONT({ s: e.size, b: e.bold, f: e.font ? 1 : 0 });
-      const longest = Math.max(...text.split("\n").map(l => measureCtx.measureText(l).width));
-      const w = clamp(longest + 16, 60, Math.max(e.existing.data.w, longest + 16));
-      commit(e.key, [e.existing], [makeItem(e.existing.id, e.key, Object.assign({}, e.existing.data, { v: text, w: r1(w) }))]);
+      const nextW = resizedW || clamp(Math.max(...text.split("\n").map(l => (measureCtx.font = FONT({ s: e.size, b: e.bold, f: e.font ? 1 : 0 }), measureCtx.measureText(l).width))) + 16, 60, Math.max(e.existing.data.w, 60));
+      if (text === e.existing.data.v && e.color === e.existing.data.c && e.font === (e.existing.data.f === 1 ? 1 : 0) && e.bold === !!e.existing.data.b && !resizedW) return;
+      const nd = Object.assign({}, e.existing.data, { v: text, w: r1(nextW), c: e.color, b: e.bold });
+      if (e.font) nd.f = 1; else delete nd.f;
+      commit(e.key, [e.existing], [makeItem(e.existing.id, e.key, nd)]);
     } else if (text) {
       measureCtx.font = FONT({ s: e.size, b: e.bold, f: e.font ? 1 : 0 });
       const longest = Math.max(...text.split("\n").map(l => measureCtx.measureText(l).width));
-      const w = clamp(longest + 16, 60, e.w);
+      const w = resizedW || clamp(longest + 16, 60, e.w);
       commit(e.key, [], [makeItem(newId(), e.key, Object.assign({ t: "text", x: r1(e.x), y: r1(e.y), w: r1(w), s: e.size, c: e.color, b: e.bold, v: text }, e.font ? { f: 1 } : {}))]);
     }
   }
@@ -3286,7 +3355,7 @@
   function panBy(dx, dy) { camX -= dx; camY -= dy; stopFollow(); anim = null; moved(); }
 
   canvas.addEventListener("pointerdown", e => {
-    canvas.setPointerCapture(e.pointerId);
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     $("menu").classList.add("hidden");
     if (editing) { closeText(true); return; }
     if (e.pointerType === "pen") sawPen = true;
@@ -3365,7 +3434,7 @@
   });
 
   canvas.addEventListener("dblclick", e => {
-    if (tool !== "lasso" && tool !== "pen" && tool !== "hand") return;
+    if (tool !== "lasso" && tool !== "hand" && tool !== "text") return;
     const s = slotAt(e.offsetX, e.offsetY); if (!s) return;
     const pt = toPage(s, e.offsetX, e.offsetY);
     const st = stickyAt(s, pt);
@@ -3390,10 +3459,12 @@
     }
     if (panning) { panBy(e.offsetX - panning.x, e.offsetY - panning.y); panning = { x: e.offsetX, y: e.offsetY }; return; }
     if (local) {
-      const isMouse = e.pointerType === "mouse";
-      const evs = (!isMouse && e.getCoalescedEvents) ? e.getCoalescedEvents() : [e];
-      for (const ce of evs.length ? evs : [e]) {
-        addPoint({ offsetX: ce.offsetX !== undefined ? ce.offsetX : ce.clientX, offsetY: ce.offsetY !== undefined ? ce.offsetY : ce.clientY, pressure: ce.pressure, pointerType: ce.pointerType || e.pointerType, timeStamp: ce.timeStamp || e.timeStamp });
+      const rect = canvas.getBoundingClientRect();
+      const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+      const list = evs.length ? evs : [e];
+      for (const ce of list) {
+        const xy = canvasXY(ce, rect);
+        addPoint({ offsetX: xy.x, offsetY: xy.y, pressure: ce.pressure, pointerType: ce.pointerType || e.pointerType, timeStamp: ce.timeStamp || e.timeStamp });
       }
       return;
     }
@@ -3421,7 +3492,13 @@
     touches.delete(e.pointerId);
     if (touches.size < 2) pinch = null;
     if (panning) { panning = null; canvas.style.cursor = tool === "hand" || spaceDown ? "grab" : canvas.style.cursor; setTool(tool); return; }
-    if (local) endStroke(e.type === "pointercancel");
+    if (local) {
+      if (e.type !== "pointercancel") {
+        const xy = canvasXY(e);
+        addPoint({ offsetX: xy.x, offsetY: xy.y, pressure: e.pressure, pointerType: e.pointerType, timeStamp: e.timeStamp }, true);
+      }
+      endStroke(e.type === "pointercancel");
+    }
     if (shapeDraft) endShape();
     if (connDraft) endConn();
     if (frameDraft) endFrame();
@@ -4774,6 +4851,10 @@
     setMinimapVisible(true);
   }
 
+  const propsCardEl = $("props");
+  if (propsCardEl) propsCardEl.addEventListener("mousedown", e => {
+    if (editing && !e.target.closest("input")) e.preventDefault();
+  });
   const pCollapse = $("props-collapse-btn");
   if (pCollapse) pCollapse.onclick = () => $("props").classList.toggle("collapsed");
   document.querySelectorAll(".rail-opt").forEach(b => b.addEventListener("click", () => {
@@ -5183,6 +5264,7 @@
     })[act]?.();
   });
   window.addEventListener("resize", () => { if (isEditing()) resize(); });
+  window.addEventListener("blur", () => { if (spaceDown) { spaceDown = false; setTool(tool); } });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { desk = deskColor(); render(); });
 
   // Coming back to the tab / app: browsers may have dropped canvas memory (blank, dark board) and
@@ -5338,6 +5420,10 @@
     refreshMe();
     if (auth.user) initUserChannel();
     const hash = location.hash.slice(1);
+    if (hash === "whiteboard") {
+      openLocalEditor();
+      return;
+    }
     const c = parseCode(hash);
     if (c) {
       try {
@@ -5347,10 +5433,6 @@
         console.warn("Could not join shared notebook:", e);
         location.hash = "";
       }
-    }
-    if (hash === "whiteboard") {
-      openLocalEditor();
-      return;
     }
     showHome();
   }

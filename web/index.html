@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=4.1">
+<link rel="stylesheet" href="style.css?v=4.2">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="icon" type="image/png" sizes="192x192" href="logo-192.png">
 <link rel="preload" href="fonts/Excalifont-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -199,15 +199,15 @@
         <div class="prop-label">Pressure</div>
         <div id="pressure-row" class="excal-btn-row">
           <button data-pressure="uniform" class="opt-btn" title="Architect (Uniform line)">
-            <svg viewBox="0 0 24 24"><path d="M4 12c4-3 8-3 12 0s8 3 12 0" fill="none" stroke="currentColor" stroke-width="2.2"/></svg>
+            <svg viewBox="0 0 24 24"><path d="M3 12c3-3 6-3 9 0s6 3 9 0" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
           </button>
           <button data-pressure="dynamic" class="opt-btn active" title="Artist (Variable pressure)">
-            <svg viewBox="0 0 24 24"><path d="M4 12c4-4 8-4 12 0s8 4 12 0" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"/></svg>
+            <svg viewBox="0 0 24 24"><path d="M3 12c3-4 6-4 9 0s6 4 9 0" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round"/></svg>
           </button>
         </div>
       </div>
 
-      <div class="prop-sec" id="sec-font" class="hidden">
+      <div class="prop-sec hidden" id="sec-font">
         <div class="prop-label">Font family</div>
         <div id="font-kinds" class="excal-btn-row">
           <button data-font="1" class="opt-btn active hand-font" title="Excalifont handwriting">Hand</button>
@@ -375,7 +375,7 @@
 <div id="tasks"></div>
 
 <script src="config.js"></script>
-<script src="app.js?v=4.1"></script>
+<script src="app.js?v=4.2"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {
