@@ -89,7 +89,7 @@ object RealtimeSync {
                             runCatching {
                                 val active = CollabSession.activeSession(localId)
                                 if (active != null) {
-                                    active.requestSync(forceFull = true)
+                                    active.nudgeAndSync()
                                 } else {
                                     CollabSession.syncBackground(repo, localId, code)
                                 }

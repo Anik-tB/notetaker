@@ -157,6 +157,12 @@ class CollabSession(
 
     private var firstSyncDone = false
 
+    fun nudgeAndSync() {
+        if (closed || !Supabase.configured) return
+        channel.check()
+        requestSync(forceFull = false)
+    }
+
     fun requestSync(forceFull: Boolean = false) {
         if (syncQueued || closed) return
         syncQueued = true
@@ -195,7 +201,7 @@ class CollabSession(
         }
         val raw = Supabase.rpc("nt_state", JSONObject().put("p_code", store.code).put("p_since", since ?: JSONObject.NULL))
         if (raw == "null") { _status.value = Status.MISSING; return }
-        val state = JSONObject(raw)
+        val state = withContext(Dispatchers.Default) { JSONObject(raw) }
         applyPages(state.optJSONArray("pages") ?: JSONArray())
         applyItems(state.optJSONArray("items") ?: JSONArray())
         store.since = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
@@ -496,8 +502,6 @@ class CollabSession(
                 }
                 putList
             }
-            for (item in put) liveDone(item.id)
-            for (id in remove) liveDone(id)
             for (peer in peerMap.values) {
                 if (peer.mvPage == pageId && (peer.mvIds.isEmpty() || put.any { it.id in peer.mvIds } || remove.any { it in peer.mvIds })) {
                     onActivity(peer, null)
@@ -506,6 +510,8 @@ class CollabSession(
             withContext(Dispatchers.IO) { put.filterIsInstance<ImageItem>().forEach { repo.loadImageBitmap(notebookId, it) } }
             withContext(Dispatchers.Main) {
                 session.applyRemote(pageId, remove, put)
+                for (item in put) liveDone(item.id)
+                for (id in remove) liveDone(id)
             }
         }
     }
@@ -704,6 +710,10 @@ class CollabSession(
 
     private val peerMap = LinkedHashMap<String, Peer>()
 
+    private val recentlyDoneIds = object : LinkedHashMap<String, Boolean>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > 256
+    }
+
     private fun onLive(u: String, p: JSONObject) {
         val peer = peerMap.getOrPut(u) { Peer(u) }
         val isNew = peer.seen == 0L
@@ -725,6 +735,7 @@ class CollabSession(
         }
         p.optJSONObject("s")?.let { s ->
             val sid = s.optString("id")
+            if (sid in recentlyDoneIds) return@let
             val st = peer.strokes.getOrPut(sid) {
                 LiveStroke(s.optString("pg"), PenKind.of(s.optInt("k")), s.optInt("c"), s.optDouble("sz", 4.0).toFloat())
             }
@@ -744,6 +755,7 @@ class CollabSession(
 
     private fun liveDone(itemId: Long) {
         val sid = itemId.toString()
+        recentlyDoneIds[sid] = true
         for (peer in peerMap.values) {
             if (peer.strokes.remove(sid) != null) view.redrawOverlay()
             if (itemId in peer.mvIds) onActivity(peer, null) // the move landed
@@ -905,8 +917,8 @@ class CollabSession(
                 if (!view.pageMatrix(pid, m)) continue
                 val total = st.pts.size / 2
                 if (total == 0) continue
-                // Reveal points smoothly between network updates with cubic/quad bezier midpoint interpolation.
-                st.shown = if (st.ended > 0) total.toFloat() else minOf(total.toFloat(), st.shown + max(1.5f, (total - st.shown) * 0.45f))
+                // Reveal points swiftly between network updates with quad bezier midpoint interpolation.
+                st.shown = if (st.ended > 0) total.toFloat() else minOf(total.toFloat(), st.shown + max(3f, (total - st.shown) * 0.7f))
                 if (st.shown < total) animating = true
                 val n = st.shown.toInt().coerceAtLeast(1)
                 path.rewind()

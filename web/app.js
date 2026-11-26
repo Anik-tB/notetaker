@@ -173,9 +173,13 @@
 
   async function rpc(fn, args) {
     await auth.refresh();
-    const r = await fetch(`${API}/rest/v1/rpc/${fn}`, { method: "POST", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify(args || {}) });
+    const doFetch = () => fetch(`${API}/rest/v1/rpc/${fn}`, { method: "POST", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify(args || {}) });
+    let r = await doFetch();
+    if (r.status === 401 && auth.session) {
+      await auth.refresh(true);
+      r = await doFetch();
+    }
     const text = await r.text();
-    if (r.status === 401 && auth.session) { await auth.refresh(true); }
     if (!r.ok) throw new Error(`${fn}: ${r.status} ${text}`);
     return text ? JSON.parse(text) : null;
   }
@@ -711,6 +715,7 @@
       fontsReady = true;
       for (const m of items.values()) for (const it of m.values()) if (it.data.f === 1) measure(it);
       caches.forEach(pc => pc.tiles.forEach(t => t.valid = false));
+      bgGen++;
       render();
     }).catch(() => { fontsReady = true; });
   }
@@ -738,10 +743,14 @@
         const r = (d.s || 4) / 2 + 2;
         it.b = { x0: x0 - r, y0: y0 - r, x1: x1 + r, y1: y1 + r };
       } else {
-        const p = d.p; let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (let i = 0; i < p.length; i += 4) { x0 = Math.min(x0, p[i]); y0 = Math.min(y0, p[i + 1]); x1 = Math.max(x1, p[i]); y1 = Math.max(y1, p[i + 1]); }
-        const r = d.s / 2 + 1;
-        it.b = { x0: x0 - r, y0: y0 - r, x1: x1 + r, y1: y1 + r };
+        const p = Array.isArray(d.p) ? d.p : []; let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let i = 0; i + 1 < p.length; i += 4) {
+          const x = p[i], y = p[i + 1];
+          if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+          x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+        }
+        const r = (Number.isFinite(d.s) && d.s > 0 ? d.s : 4) / 2 + 1;
+        it.b = x0 <= x1 ? { x0: x0 - r, y0: y0 - r, x1: x1 + r, y1: y1 + r } : { x0: 0, y0: 0, x1: 0, y1: 0 };
       }
     } else if (d.t === "text") {
       it.lines = wrapText(d);
@@ -778,121 +787,170 @@
   }
 
   function hasPressureVariation(p) {
-    const n = p.length / 4;
+    const n = Math.floor((p ? p.length : 0) / 4);
     if (n < 4) return false;
-    const first = p[2];
+    const first = Number.isFinite(p[2]) ? p[2] : 0.5;
     for (let i = 1; i < n; i++) {
-      if (Math.abs(p[i * 4 + 2] - first) > 0.08) return true;
+      const pr = Number.isFinite(p[i * 4 + 2]) ? p[i * 4 + 2] : 0.5;
+      if (Math.abs(pr - first) > 0.08) return true;
     }
     return false;
   }
 
   /**
-   * Smooth stroke generator:
+   * Smooth, fast stroke generator:
    * - Uniform / special strokes use midpoint quadratic Bezier curves.
-   * - Variable-pressure strokes (Fountain / Pencil) subdivide the midpoint spline
-   *   and emit consistently clockwise discs + exact external-tangent quads so
-   *   sharp corners and backtracking stems never pinch, split, or self-intersect.
+   * - Variable-pressure strokes (Fountain / Pencil) emit smooth +1-wound
+   *   quadratic outline ribbons split only on sharp turns / tight bends (with
+   *   a round corner disc at splits), keeping large notebooks fast and gap-free.
    */
   function inkPath(d) {
-    const p = d.p, n = p.length / 4, path = new Path2D();
+    const p = Array.isArray(d.p) ? d.p : [], nRaw = Math.floor(p.length / 4), path = new Path2D();
+    const strokeW = Number.isFinite(d.s) && d.s > 0 ? d.s : 4;
     const isSpecial = d.k === K.DASHED || d.k === K.HIGHLIGHTER;
     const hasPressure = (d.k === K.FOUNTAIN || d.k === K.PENCIL) && hasPressureVariation(p);
 
-    if (n < 1) return { path, isStroke: true };
-    if (n === 1) {
-      path.arc(p[0], p[1], Math.max(1.2, (d.s || 4) / 2), 0, Math.PI * 2);
+    if (nRaw < 1) return { path, isStroke: true };
+    if (nRaw === 1) {
+      if (Number.isFinite(p[0]) && Number.isFinite(p[1])) {
+        path.arc(p[0], p[1], Math.max(1.2, strokeW / 2), 0, Math.PI * 2);
+      }
       return { path, isStroke: false };
     }
 
     if (isSpecial || !hasPressure) {
-      path.moveTo(p[0], p[1]);
-      if (n === 2) {
-        path.lineTo(p[4], p[5]);
-      } else {
-        for (let i = 1; i < n - 1; i++) {
-          const xc = (p[i * 4] + p[(i + 1) * 4]) / 2;
-          const yc = (p[i * 4 + 1] + p[(i + 1) * 4 + 1]) / 2;
-          path.quadraticCurveTo(p[i * 4], p[i * 4 + 1], xc, yc);
-        }
-        path.quadraticCurveTo(p[(n - 2) * 4], p[(n - 2) * 4 + 1], p[(n - 1) * 4], p[(n - 1) * 4 + 1]);
+      let started = false;
+      const pts = [];
+      for (let i = 0; i < nRaw; i++) {
+        const x = p[i * 4], y = p[i * 4 + 1];
+        if (Number.isFinite(x) && Number.isFinite(y)) pts.push(x, y);
       }
+      const m = pts.length / 2;
+      if (m < 1) return { path, isStroke: true };
+      if (m === 1) {
+        path.arc(pts[0], pts[1], Math.max(1.2, strokeW / 2), 0, Math.PI * 2);
+        return { path, isStroke: false };
+      }
+      path.moveTo(pts[0], pts[1]);
+      if (m === 2) {
+        path.lineTo(pts[2], pts[3]);
+      } else {
+        for (let i = 1; i < m - 1; i++) {
+          const xc = (pts[i * 2] + pts[(i + 1) * 2]) / 2;
+          const yc = (pts[i * 2 + 1] + pts[(i + 1) * 2 + 1]) / 2;
+          path.quadraticCurveTo(pts[i * 2], pts[i * 2 + 1], xc, yc);
+        }
+        path.quadraticCurveTo(pts[(m - 2) * 2], pts[(m - 2) * 2 + 1], pts[(m - 1) * 2], pts[(m - 1) * 2 + 1]);
+      }
+      void started;
       return { path, isStroke: true };
     }
 
-    // Smooth variable pressure radii (no destructive endpoint zero-tapering)
-    const rad = new Float32Array(n);
-    const baseR = (d.s || 4) / 2;
-    let runningR = baseR * (0.45 + 0.75 * clamp(p[2] ?? 0.5, 0.15, 1.0));
-    for (let i = 0; i < n; i++) {
-      const rawPr = clamp(p[i * 4 + 2] ?? 0.5, 0.15, 1.0);
+    // Filter non-finite / near-duplicate points and compute smooth radii
+    const baseR = strokeW / 2;
+    const xs = [], ys = [], rs = [];
+    let runningR = baseR * (0.45 + 0.75 * clamp(Number.isFinite(p[2]) ? p[2] : 0.5, 0.15, 1.0));
+    for (let i = 0; i < nRaw; i++) {
+      const xi = p[i * 4], yi = p[i * 4 + 1];
+      if (!Number.isFinite(xi) || !Number.isFinite(yi)) continue;
+      const rawPr = clamp(Number.isFinite(p[i * 4 + 2]) ? p[i * 4 + 2] : 0.5, 0.15, 1.0);
       const targetR = baseR * (0.45 + 0.75 * rawPr);
       runningR += (targetR - runningR) * 0.4;
-      rad[i] = Math.max(0.45, runningR);
+      const ri = Math.max(0.45, runningR);
+      const len = xs.length;
+      if (len > 0) {
+        const dist = Math.hypot(xi - xs[len - 1], yi - ys[len - 1]);
+        if (dist < 0.01) { rs[len - 1] = Math.max(rs[len - 1], ri); continue; }
+        if (i < nRaw - 1 && dist < Math.max(0.4, baseR * 0.15)) continue;
+      }
+      xs.push(xi); ys.push(yi); rs.push(ri);
     }
 
-    // Subdivide midpoint quadratic Bezier spline into dense smooth samples [x, y, r, ...]
-    const smp = [];
-    const pushSmp = (sx, sy, sr) => {
-      const m = smp.length;
-      if (m >= 3 && Math.hypot(sx - smp[m - 3], sy - smp[m - 2]) < 0.35 && Math.abs(sr - smp[m - 1]) < 0.08) return;
-      smp.push(sx, sy, sr);
-    };
-    pushSmp(p[0], p[1], rad[0]);
-    if (n === 2) {
-      pushSmp(p[4], p[5], rad[1]);
-    } else {
-      for (let i = 1; i < n - 1; i++) {
-        const ax = i === 1 ? p[0] : (p[(i - 1) * 4] + p[i * 4]) / 2;
-        const ay = i === 1 ? p[1] : (p[(i - 1) * 4 + 1] + p[i * 4 + 1]) / 2;
-        const ar = i === 1 ? rad[0] : (rad[i - 1] + rad[i]) / 2;
-        const cx = p[i * 4], cy = p[i * 4 + 1], cr = rad[i];
-        const last = i === n - 2;
-        const bx = last ? p[(n - 1) * 4] : (p[i * 4] + p[(i + 1) * 4]) / 2;
-        const by = last ? p[(n - 1) * 4 + 1] : (p[i * 4 + 1] + p[(i + 1) * 4 + 1]) / 2;
-        const br = last ? rad[n - 1] : (rad[i] + rad[i + 1]) / 2;
-        const len = Math.hypot(cx - ax, cy - ay) + Math.hypot(bx - cx, by - cy);
-        const steps = clamp(Math.ceil(len / 3), 1, 16);
-        for (let s = 1; s <= steps; s++) {
-          const t = s / steps, mt = 1 - t;
-          pushSmp(
-            mt * mt * ax + 2 * mt * t * cx + t * t * bx,
-            mt * mt * ay + 2 * mt * t * cy + t * t * by,
-            mt * mt * ar + 2 * mt * t * cr + t * t * br
-          );
+    const n = xs.length;
+    if (n < 1) return { path, isStroke: true };
+    if (n === 1) {
+      path.arc(xs[0], ys[0], Math.max(1.2, rs[0]), 0, Math.PI * 2);
+      return { path, isStroke: false };
+    }
+
+    // Precompute segment unit tangents & lengths
+    const ux = new Float64Array(n - 1), uy = new Float64Array(n - 1), sl = new Float64Array(n - 1);
+    for (let i = 0; i < n - 1; i++) {
+      const dx = xs[i + 1] - xs[i], dy = ys[i + 1] - ys[i];
+      const dist = Math.hypot(dx, dy) || 1;
+      ux[i] = dx / dist; uy[i] = dy / dist; sl[i] = dist;
+    }
+
+    // Emit one smooth +1-wound (clockwise in screen y-down) contour for vertex range [s, e]
+    const emitRun = (s, e) => {
+      const m = e - s + 1;
+      const topX = new Float64Array(m), topY = new Float64Array(m);
+      const botX = new Float64Array(m), botY = new Float64Array(m);
+      for (let j = 0; j < m; j++) {
+        const idx = s + j;
+        let tx, ty, scale = 1;
+        if (j === 0) { tx = ux[s]; ty = uy[s]; }
+        else if (j === m - 1) { tx = ux[e - 1]; ty = uy[e - 1]; }
+        else {
+          const sx = ux[idx - 1] + ux[idx], sy = uy[idx - 1] + uy[idx];
+          const slen = Math.hypot(sx, sy);
+          if (slen > 0.05) { tx = sx / slen; ty = sy / slen; scale = Math.min(1.2, 2 / slen); }
+          else { tx = ux[idx]; ty = uy[idx]; }
         }
+        // Outward normal: top = +ty, -tx; bot = -ty, +tx -> +1 winding when top forward, bot backward
+        const rr = rs[idx] * scale;
+        const nx = ty * rr, ny = -tx * rr;
+        topX[j] = xs[idx] + nx; topY[j] = ys[idx] + ny;
+        botX[j] = xs[idx] - nx; botY[j] = ys[idx] - ny;
       }
-    }
 
-    // Emit clockwise discs + clockwise external-tangent quads for nonzero winding fill
-    const m = smp.length / 3;
-    path.moveTo(smp[0] + smp[2], smp[1]);
-    path.arc(smp[0], smp[1], smp[2], 0, Math.PI * 2, false);
-    for (let i = 0; i + 1 < m; i++) {
-      const ax = smp[i * 3], ay = smp[i * 3 + 1], ra = smp[i * 3 + 2];
-      const bx = smp[(i + 1) * 3], by = smp[(i + 1) * 3 + 1], rb = smp[(i + 1) * 3 + 2];
-      const dx = bx - ax, dy = by - ay, dist = Math.hypot(dx, dy);
-      if (dist < 0.01) continue;
-      path.moveTo(bx + rb, by);
-      path.arc(bx, by, rb, 0, Math.PI * 2, false);
-      if (dist <= Math.abs(ra - rb) + 0.01) continue;
-      const ux = dx / dist, uy = dy / dist, nx = -uy, ny = ux;
-      const sinA = (ra - rb) / dist, cosA = Math.sqrt(Math.max(0, 1 - sinA * sinA));
-      const tx1 = ux * sinA + nx * cosA, ty1 = uy * sinA + ny * cosA;
-      const tx2 = ux * sinA - nx * cosA, ty2 = uy * sinA - ny * cosA;
-      const p0x = ax + ra * tx1, p0y = ay + ra * ty1;
-      const p1x = bx + rb * tx1, p1y = by + rb * ty1;
-      const p2x = bx + rb * tx2, p2y = by + rb * ty2;
-      const p3x = ax + ra * tx2, p3y = ay + ra * ty2;
-      const cross = (p1x - p0x) * (p2y - p0y) - (p1y - p0y) * (p2x - p0x);
-      path.moveTo(p0x, p0y);
-      if (cross >= 0) {
-        path.lineTo(p1x, p1y); path.lineTo(p2x, p2y); path.lineTo(p3x, p3y);
+      path.moveTo(topX[0], topY[0]);
+      if (m === 2) {
+        path.lineTo(topX[1], topY[1]);
       } else {
-        path.lineTo(p3x, p3y); path.lineTo(p2x, p2y); path.lineTo(p1x, p1y);
+        for (let j = 1; j < m - 1; j++) {
+          const xc = (topX[j] + topX[j + 1]) / 2, yc = (topY[j] + topY[j + 1]) / 2;
+          path.quadraticCurveTo(topX[j], topY[j], xc, yc);
+        }
+        path.quadraticCurveTo(topX[m - 2], topY[m - 2], topX[m - 1], topY[m - 1]);
       }
+      path.arc(
+        xs[e], ys[e], rs[e],
+        Math.atan2(topY[m - 1] - ys[e], topX[m - 1] - xs[e]),
+        Math.atan2(botY[m - 1] - ys[e], botX[m - 1] - xs[e]),
+        false
+      );
+      if (m === 2) {
+        path.lineTo(botX[0], botY[0]);
+      } else {
+        for (let j = m - 2; j > 0; j--) {
+          const xc = (botX[j] + botX[j - 1]) / 2, yc = (botY[j] + botY[j - 1]) / 2;
+          path.quadraticCurveTo(botX[j], botY[j], xc, yc);
+        }
+        path.quadraticCurveTo(botX[1], botY[1], botX[0], botY[0]);
+      }
+      path.arc(
+        xs[s], ys[s], rs[s],
+        Math.atan2(botY[0] - ys[s], botX[0] - xs[s]),
+        Math.atan2(topY[0] - ys[s], topX[0] - xs[s]),
+        false
+      );
       path.closePath();
+    };
+
+    // Split into clean smooth sub-ribbons only at sharp turns or tight curvature relative to width
+    let runStart = 0;
+    for (let i = 1; i < n - 1; i++) {
+      const dot = ux[i - 1] * ux[i] + uy[i - 1] * uy[i];
+      const minSeg = Math.min(sl[i - 1], sl[i]);
+      if (dot < 0.55 || (dot < 0.92 && minSeg < rs[i] * 0.9)) {
+        emitRun(runStart, i);
+        path.moveTo(xs[i] + rs[i], ys[i]);
+        path.arc(xs[i], ys[i], rs[i], 0, Math.PI * 2, false);
+        runStart = i;
+      }
     }
+    emitRun(runStart, n - 1);
     return { path, isStroke: false };
   }
 
@@ -1123,7 +1181,9 @@
     const dark = isDark(page.paper), list = [];
     const editingIds = new Set(); for (const p of peers.values()) if (p.tx && p.tx.id) editingIds.add(p.tx.id);
     for (const it of pageItems(page.key).values()) if (it.b.y1 >= top && it.b.y0 <= bottom && it.b.x1 >= left - 6 && it.b.x0 <= right + 6 && !it.hidden && !it.meta && !editingIds.has(it.id) && !(skip && skip.has(it.id))) list.push(it);
-    for (const it of sorted(list)) drawItem(c, it, dark);
+    for (const it of sorted(list)) {
+      try { drawItem(c, it, dark); } catch (err) { console.warn("drawItem skipped", it.id, err); }
+    }
     c.restore();
   }
 
@@ -1164,6 +1224,7 @@
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     updateFit();
     camY = anchor * zoom - (H + topInset()) / 2;
+    bgGen++;
     clampCam(); render(); placeSelbar();
   }
   /** "Fit" is the width of a normal page; an infinite canvas wider than that scrolls sideways. */
@@ -1176,6 +1237,7 @@
   let pendingRelayout = false;
   function relayout() {
     if (local) { pendingRelayout = true; return; }
+    bgGen++;
     const inset = topInset();
     const anchor = (camY + (H + inset) / 2) / zoom;
     const anchorX = (camX + W / 2) / zoom;
@@ -1259,12 +1321,15 @@
   // ------------------------------------------------------------------ tiles
 
   const caches = new Map(); // pageKey -> {key, h, tiles: Map(i -> tile)}
-  let frame = 0;
+  let frame = 0, bgGen = 0;
+  const bgSnap = document.createElement("canvas");
+  const bgSnapCtx = bgSnap.getContext("2d");
+  let snapState = { w: 0, h: 0, dpr: 0, camX: NaN, camY: NaN, zoom: NaN, gen: -1 };
   function pageCache(page) {
     const k = `${page.tpl}|${page.paper}|${page.w}|${page.bg || ""}`;
     let pc = caches.get(page.key);
     if (!pc) caches.set(page.key, pc = { key: k, tiles: new Map(), h: page.h });
-    if (pc.key !== k) { pc.key = k; pc.tiles.clear(); }
+    if (pc.key !== k) { pc.key = k; pc.tiles.clear(); bgGen++; }
     if (pc.h !== page.h) { invalidate(page.key, Math.min(pc.h, page.h) - TILE, Math.max(pc.h, page.h)); pc.h = page.h; }
     return pc;
   }
@@ -1272,6 +1337,7 @@
   // sideways never needs a giant bitmap.
   const tileKey = (i, j) => i * 4096 + j, tileRow = k => Math.floor(k / 4096), tileCol = k => k % 4096;
   function invalidate(key, y0, y1) {
+    bgGen++;
     const pc = caches.get(key); if (!pc) return;
     for (const [k, t] of pc.tiles) { const i = tileRow(k); if ((i + 1) * TILE >= y0 - 8 && i * TILE <= y1 + 8) t.valid = false; }
   }
@@ -1297,6 +1363,7 @@
     return set;
   }
   function addToTiles(it) {
+    bgGen++;
     const pc = caches.get(it.page); if (!pc) return;
     const page = pageByKey(it.page); if (!page) return;
     for (const [k, t] of pc.tiles) {
@@ -1344,84 +1411,104 @@
       if (k >= 1) anim = null; else render();
       updatePageLabel(); placeSelbar();
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = canvasBg || desk; ctx.fillRect(0, 0, W, H);
-    const target = Math.min(zoom * dpr, MAX_SCALE);
-    const t0 = performance.now();
-    let budgetLeft = true;
-    const vTop = camY / zoom, vBot = (camY + H) / zoom, vLeft = camX / zoom, vRight = (camX + W) / zoom;
-    for (const s of slots) {
-      const p = s.page;
-      if (s.top + p.h < vTop - 60 / zoom || s.top > vBot + 60 / zoom) continue;
-      const pc = pageCache(p);
-      const sx = s.left * zoom - camX, sy = s.top * zoom - camY;
-      const pw = p.w * zoom, ph = p.h * zoom;
-      const pr = Math.min(16 * zoom, 20);
-
-      const paperCol = css(p.paper);
-      const deskCol = canvasBg || desk;
-      const isDarkDesk = isColorDark(deskCol);
-      const isDarkPaper = isDark(p.paper);
-
-      // Smooth physical drop shadow (ambient contact halo + directional elevation)
-      ctx.save();
-      // Pass 1: Ambient soft halo around all 4 edges
-      ctx.shadowColor = isDarkDesk ? "rgba(0, 0, 0, 0.45)" : "rgba(15, 23, 42, 0.08)";
-      ctx.shadowBlur = Math.max(6, Math.min(14 * zoom, 24));
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = Math.max(1, 1.5 * zoom);
-      ctx.fillStyle = paperCol;
-      ctx.beginPath();
-      ctx.roundRect(sx, sy, pw, ph, pr);
-      ctx.fill();
-
-      // Pass 2: Directional elevation shadow casting downward
-      ctx.shadowColor = isDarkDesk ? "rgba(0, 0, 0, 0.35)" : "rgba(15, 23, 42, 0.12)";
-      ctx.shadowBlur = Math.max(10, Math.min(28 * zoom, 44));
-      ctx.shadowOffsetX = 0;
-      ctx.shadowOffsetY = Math.max(3, 4.5 * zoom);
-      ctx.beginPath();
-      ctx.roundRect(sx, sy, pw, ph, pr);
-      ctx.fill();
-      ctx.restore();
-
-      // Rounded clipping boundary so paper, template grids, and tiles respect the rounded corners
-      ctx.save();
-      ctx.beginPath();
-      ctx.roundRect(sx, sy, pw, ph, pr);
-      ctx.clip();
-
-      const first = Math.max(0, Math.floor((vTop - s.top) / TILE)), last = Math.min(Math.floor((p.h - 1) / TILE), Math.floor((vBot - s.top) / TILE));
-      const c0 = Math.max(0, Math.floor((vLeft - s.left) / TILE_W)), c1 = Math.min(Math.floor((p.w - 1) / TILE_W), Math.floor((vRight - s.left) / TILE_W));
-      for (let i = first; i <= last; i++) for (let j = c0; j <= c1; j++) {
-        const key = tileKey(i, j);
-        let t = pc.tiles.get(key);
-        if (!t) pc.tiles.set(key, t = { valid: false, scale: 0 });
-        else if (t.ctx && t.ctx.isContextLost && t.ctx.isContextLost()) { t.canvas = null; t.ctx = null; t.valid = false; }
-        const off = Math.abs(t.scale / target - 1) > 0.02;
-        if (!t.canvas || ((!t.valid || (off && !gesturing)) && budgetLeft)) {
-          renderTile(t, p, i, j, target);
-          if (performance.now() - t0 > 10) budgetLeft = false;
-        } else if (!t.valid || off) render();
-        t.used = frame;
-        const bh = Math.min(TILE, p.h - i * TILE), bw = Math.min(TILE_W, p.w - j * TILE_W);
-        const y0 = Math.round((sy + i * TILE * zoom) * dpr) / dpr, y1 = Math.round((sy + (i * TILE + bh) * zoom) * dpr) / dpr;
-        const x0 = Math.round((sx + j * TILE_W * zoom) * dpr) / dpr, x1 = Math.round((sx + (j * TILE_W + bw) * zoom) * dpr) / dpr;
-        ctx.drawImage(t.canvas, x0, y0, x1 - x0, y1 - y0);
+    const staticOk = !anim && snapState.w === canvas.width && snapState.h === canvas.height && snapState.dpr === dpr
+      && snapState.camX === camX && snapState.camY === camY && snapState.zoom === zoom && snapState.gen === bgGen;
+    if (staticOk) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(bgSnap, 0, 0);
+    } else {
+      if (bgSnap.width !== canvas.width || bgSnap.height !== canvas.height) {
+        bgSnap.width = canvas.width; bgSnap.height = canvas.height;
       }
-      ctx.restore();
+      const bc = bgSnapCtx;
+      bc.setTransform(dpr, 0, 0, dpr, 0, 0);
+      bc.fillStyle = canvasBg || desk; bc.fillRect(0, 0, W, H);
+      const target = Math.min(zoom * dpr, MAX_SCALE);
+      const t0 = performance.now();
+      let budgetLeft = true, needsMoreTiles = false;
+      const vTop = camY / zoom, vBot = (camY + H) / zoom, vLeft = camX / zoom, vRight = (camX + W) / zoom;
+      for (const s of slots) {
+        const p = s.page;
+        if (s.top + p.h < vTop - 60 / zoom || s.top > vBot + 60 / zoom) continue;
+        const pc = pageCache(p);
+        const sx = s.left * zoom - camX, sy = s.top * zoom - camY;
+        const pw = p.w * zoom, ph = p.h * zoom;
+        const pr = Math.min(16 * zoom, 20);
 
-      // Crisp subtle boundary line framing the paper sheet
-      ctx.save();
-      const borderCol = isDarkDesk
-        ? (isDarkPaper ? "rgba(255, 255, 255, 0.12)" : "rgba(255, 255, 255, 0.18)")
-        : (isDarkPaper ? "rgba(0, 0, 0, 0.16)" : "rgba(0, 0, 0, 0.07)");
-      ctx.strokeStyle = borderCol;
-      ctx.lineWidth = Math.max(1 / dpr, 0.75);
-      ctx.beginPath();
-      ctx.roundRect(sx, sy, pw, ph, pr);
-      ctx.stroke();
-      ctx.restore();
+        const paperCol = css(p.paper);
+        const deskCol = canvasBg || desk;
+        const isDarkDesk = isColorDark(deskCol);
+        const isDarkPaper = isDark(p.paper);
+
+        // Smooth physical drop shadow (ambient contact halo + directional elevation)
+        bc.save();
+        // Pass 1: Ambient soft halo around all 4 edges
+        bc.shadowColor = isDarkDesk ? "rgba(0, 0, 0, 0.45)" : "rgba(15, 23, 42, 0.08)";
+        bc.shadowBlur = Math.max(6, Math.min(14 * zoom, 24));
+        bc.shadowOffsetX = 0;
+        bc.shadowOffsetY = Math.max(1, 1.5 * zoom);
+        bc.fillStyle = paperCol;
+        bc.beginPath();
+        bc.roundRect(sx, sy, pw, ph, pr);
+        bc.fill();
+
+        // Pass 2: Directional elevation shadow casting downward
+        bc.shadowColor = isDarkDesk ? "rgba(0, 0, 0, 0.35)" : "rgba(15, 23, 42, 0.12)";
+        bc.shadowBlur = Math.max(10, Math.min(28 * zoom, 44));
+        bc.shadowOffsetX = 0;
+        bc.shadowOffsetY = Math.max(3, 4.5 * zoom);
+        bc.beginPath();
+        bc.roundRect(sx, sy, pw, ph, pr);
+        bc.fill();
+        bc.restore();
+
+        // Rounded clipping boundary so paper, template grids, and tiles respect the rounded corners
+        bc.save();
+        bc.beginPath();
+        bc.roundRect(sx, sy, pw, ph, pr);
+        bc.clip();
+
+        const first = Math.max(0, Math.floor((vTop - s.top) / TILE)), last = Math.min(Math.floor((p.h - 1) / TILE), Math.floor((vBot - s.top) / TILE));
+        const c0 = Math.max(0, Math.floor((vLeft - s.left) / TILE_W)), c1 = Math.min(Math.floor((p.w - 1) / TILE_W), Math.floor((vRight - s.left) / TILE_W));
+        for (let i = first; i <= last; i++) for (let j = c0; j <= c1; j++) {
+          const key = tileKey(i, j);
+          let t = pc.tiles.get(key);
+          if (!t) pc.tiles.set(key, t = { valid: false, scale: 0 });
+          else if (t.ctx && t.ctx.isContextLost && t.ctx.isContextLost()) { t.canvas = null; t.ctx = null; t.valid = false; }
+          const off = Math.abs(t.scale / target - 1) > 0.02;
+          if ((!t.canvas || !t.valid || (off && !gesturing)) && budgetLeft) {
+            renderTile(t, p, i, j, target);
+            if (performance.now() - t0 > 12) budgetLeft = false;
+          } else if (!t.canvas || !t.valid || off) { needsMoreTiles = true; render(); }
+          t.used = frame;
+          if (t.canvas) {
+            const bh = Math.min(TILE, p.h - i * TILE), bw = Math.min(TILE_W, p.w - j * TILE_W);
+            const y0 = Math.round((sy + i * TILE * zoom) * dpr) / dpr, y1 = Math.round((sy + (i * TILE + bh) * zoom) * dpr) / dpr;
+            const x0 = Math.round((sx + j * TILE_W * zoom) * dpr) / dpr, x1 = Math.round((sx + (j * TILE_W + bw) * zoom) * dpr) / dpr;
+            bc.drawImage(t.canvas, x0, y0, x1 - x0, y1 - y0);
+          }
+        }
+        bc.restore();
+
+        // Crisp subtle boundary line framing the paper sheet
+        bc.save();
+        const borderCol = isDarkDesk
+          ? (isDarkPaper ? "rgba(255, 255, 255, 0.12)" : "rgba(255, 255, 255, 0.18)")
+          : (isDarkPaper ? "rgba(0, 0, 0, 0.16)" : "rgba(0, 0, 0, 0.07)");
+        bc.strokeStyle = borderCol;
+        bc.lineWidth = Math.max(1 / dpr, 0.75);
+        bc.beginPath();
+        bc.roundRect(sx, sy, pw, ph, pr);
+        bc.stroke();
+        bc.restore();
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(bgSnap, 0, 0);
+      if (!anim && !needsMoreTiles) {
+        snapState = { w: canvas.width, h: canvas.height, dpr, camX, camY, zoom, gen: bgGen };
+      } else {
+        snapState.gen = -1;
+      }
     }
     drawOverlay(now);
     if (frame % 30 === 0) evictTiles();
@@ -1723,7 +1810,7 @@
     }
     if (animating) render();
     const activelyDrawing = !!(local || shapeDraft || lasso || (sel && sel.dragging));
-    if (!activelyDrawing || (now - (renderMinimap._t || 0) > 120)) {
+    if (!activelyDrawing) {
       renderMinimap._t = now;
       renderMinimap();
     }
@@ -1998,7 +2085,11 @@
   function maybeGrow(key, put) {
     const page = pageByKey(key);
     if (!page || !page.inf || !put.length) return;
-    const bottom = Math.max(...put.map(it => it.b.y1)), right = Math.max(...put.map(it => it.b.x1));
+    let bottom = -Infinity, right = -Infinity;
+    for (const it of put) {
+      if (Number.isFinite(it.b.y1) && it.b.y1 > bottom) bottom = it.b.y1;
+      if (Number.isFinite(it.b.x1) && it.b.x1 > right) right = it.b.x1;
+    }
     let grew = false;
     if (bottom + GROW_MARGIN > page.h) { page.h = Math.ceil((bottom + GROW_MARGIN) / GROW_STEP) * GROW_STEP; grew = true; }
     if (right + GROW_MARGIN > page.w) { page.w = Math.ceil((right + GROW_MARGIN) / GROW_STEP) * GROW_STEP; grew = true; }
@@ -2017,7 +2108,12 @@
         if (r.del) { rem.push(id); continue; }
         if (pushed.has(id) && m.has(id) && JSON.stringify(m.get(id).data) === JSON.stringify(r.data)) continue; // our own echo
         if (!r.data) continue;
-        put.push(makeItem(id, key, r.data));
+        try {
+          put.push(makeItem(id, key, r.data));
+        } catch (err) {
+          console.warn("Skipped malformed item", id, err);
+          continue;
+        }
         for (const p of peers.values()) {
           p.strokes.delete(id);
           if (p.mv && p.mv.ids.has(id)) { const k = p.mv.pg; p.mv = null; invalidate(k, -1e9, 1e9); }
@@ -2082,8 +2178,9 @@
       for (const it of del) outbox.set(it.id, { page: key, del: true });
       const msg = { u: me.id, pg: key, put: sendable.map(i => ({ id: i.id, data: i.data })), del: del.map(i => i.id) };
       const big = JSON.stringify(msg).length > 200000;
-      if (!big && channel) channel.send("ops", msg);
-      scheduleFlush(big);
+      const sentOps = !big && channel && channel.send("ops", msg);
+      if (!sentOps && channel) channel.check();
+      scheduleFlush(big || !sentOps);
     }
     updateUndo();
   }
@@ -2092,7 +2189,18 @@
   function redo() { const a = redoStack.pop(); if (!a) return; undoStack.push(a); commit(a.key, a.removed, a.added, false); }
   function updateUndo() { $("undo").disabled = !undoStack.length; $("redo").disabled = !redoStack.length; }
 
-  let flushTimer = 0, flushing = false, hintAfter = false, recheck = false;
+  let flushTimer = 0, boardSyncTimer = 0, flushing = false, hintAfter = false, recheck = false;
+  function scheduleBoardSync() {
+    if (!code) return;
+    clearTimeout(boardSyncTimer);
+    if (!channel || !channel.joined) {
+      broadcastUserLive("board_sync", { code, title, updated: Date.now() });
+      return;
+    }
+    boardSyncTimer = setTimeout(() => {
+      if (code) broadcastUserLive("board_sync", { code, title, updated: Date.now() });
+    }, 1500);
+  }
   const saveOutbox = () => { if (code) store.set("nt.outbox." + code, [...outbox]); };
   function scheduleFlush(hint, delay = 250) {
     if (hint) hintAfter = true;
@@ -2122,7 +2230,7 @@
       for (const [id, v] of snap) if (outbox.get(id) === v) outbox.delete(id);
       saveOutbox();
       if (hintAfter) { hintAfter = false; channel && channel.send("sync", { u: me.id }); }
-      if (code) broadcastUserLive("board_sync", { code, title, updated: Date.now() });
+      if (code) scheduleBoardSync();
       // Someone changed the same item while ours was unsaved: take whatever the server kept (last write wins).
       if (recheck && !outbox.size) { recheck = false; setTimeout(sync, 300); }
     } catch (e) {
@@ -2182,12 +2290,30 @@
       const st = await rpc("nt_state", { p_code: code, p_since });
       if (!st) { toast("This shared notebook no longer exists", 0); return; }
       if (st.title && st.title !== title) setTitle(st.title);
-      applyPageRows(st.pages || []);
-      applyRows(st.items || []);
+      const serverPages = st.pages || [];
+      const serverItems = st.items || [];
+      if (!p_since && pages.length) {
+        const livePageKeys = new Set(serverPages.map(p => p.key));
+        const stalePages = pages.filter(p => !livePageKeys.has(p.key)).map(p => ({ key: p.key, del: true }));
+        if (stalePages.length) applyPageRows(stalePages);
+      }
+      applyPageRows(serverPages);
+      if (!p_since && items.size) {
+        const liveIds = new Set(serverItems.map(r => String(r.id)));
+        for (const [pk, pm] of items) {
+          const remIds = [];
+          for (const id of pm.keys()) if (!liveIds.has(id) && !outbox.has(id)) remIds.push(id);
+          if (remIds.length) applyChange(pk, remIds, []);
+        }
+      }
+      applyRows(serverItems);
       since = st.now;
+      if (!p_since && code && pages.length) { const sc = code; setTimeout(() => { if (code === sc && pages.length) saveLocal(); }, 400); }
       if (outbox.size) flush();
     } catch (e) {
-      console.warn("sync failed", e); setTimeout(sync, 5000);
+      console.warn("sync failed", e);
+      if (!pages.length) toast("Still loading notebook — retrying…", 4000);
+      setTimeout(sync, 3000);
     } finally {
       syncing = false;
       if (syncAgain) { syncAgain = false; sync(); }
@@ -2295,15 +2421,17 @@
   }
 
   let out = null, cur = null, curDirty = false, lastVp = "", lastSent = 0, lastWebActivity = Date.now();
-  function tick() {
+  function tick(force = false) {
     const now = Date.now();
-    let changed = false;
-    for (const [u, p] of peers) {
-      if (now - p.seen > 10000) { peers.delete(u); changed = true; if (following === u) following = null; continue; }
-      for (const [id, st] of p.strokes) if (st.ended && now - st.ended > 3000) { p.strokes.delete(id); render(); }
-      if ((p.mv || p.sh || p.tx || p.cn || p.fr) && now - (p.actAt || 0) > 4000) { onActivity(p, null); render(); }
+    if (!force) {
+      let changed = false;
+      for (const [u, p] of peers) {
+        if (now - p.seen > 10000) { peers.delete(u); changed = true; if (following === u) following = null; continue; }
+        for (const [id, st] of p.strokes) if (st.ended && now - st.ended > 3000) { p.strokes.delete(id); render(); }
+        if ((p.mv || p.sh || p.tx || p.cn || p.fr) && now - (p.actAt || 0) > 4000) { onActivity(p, null); render(); }
+      }
+      if (changed) { renderPeople(); render(); }
     }
-    if (changed) { renderPeople(); render(); }
     if (!channel || !channel.joined) return;
     const s = currentSlot();
     const vp = s ? { pg: s.page.key, y: Math.round((camY + (H + topInset()) / 2) / zoom - s.top), x: Math.round((camX + W / 2) / zoom - s.left) } : null;
@@ -2315,9 +2443,9 @@
     const actNews = actStr !== lastAct || (act && now - lastActAt > 1000);
     if (actNews && act) lastWebActivity = now;
     const isIdle = now - lastWebActivity > 120000;
-    if (!strokeNews && !curDirty && !actNews && vpStr === lastVp && now - lastSent < (isIdle ? 15000 : 3000)) return;
+    if (!force && !strokeNews && !curDirty && !actNews && vpStr === lastVp && now - lastSent < (isIdle ? 15000 : 3000)) return;
     const gap = now - lastSent, ending = out && out.ended;
-    if (!ending && gap < (strokeNews ? 25 : (actNews ? 40 : 80))) return;
+    if (!force && !ending && gap < (strokeNews ? 16 : (actNews ? 36 : 70))) return;
     const msg = { u: me.id, n: me.name, c: me.color };
     if (me.avatar) msg.a = me.avatar;
     if (vp) msg.vp = vp;
@@ -2576,36 +2704,43 @@
   function startStroke(e) {
     const xy = canvasXY(e);
     const s = slotAt(xy.x, xy.y); if (!s) return false;
+    if (channel && !channel.joined) channel.check();
     const hl = tool === "highlighter", k = hl ? K.HIGHLIGHTER : penKind;
     local = { page: s.page.key, slot: s, id: newId(), k, c: hexToArgb(hl ? hlColor : penColor), s: hl ? hlSize : penSize, op: strokeOpacity / 100, p: [], t0: e.timeStamp || performance.now() };
     out = { id: local.id, pg: local.page, k, c: local.c, sz: local.s, p: [], sent: 0, ended: false };
     addPoint({ offsetX: xy.x, offsetY: xy.y, pressure: e.pressure, pointerType: e.pointerType, timeStamp: e.timeStamp }, true);
+    if (channel && channel.joined && out.p.length) tick(true);
     return true;
   }
   function addPoint(e, exact = false) {
     if (!local) return;
     const pt = toPage(local.slot, e.offsetX, e.offsetY), n = local.p.length;
     const isMouse = e.pointerType === "mouse";
-    let x = pt.x, y = pt.y;
+    const x = pt.x, y = pt.y;
 
     if (n >= 4) {
       const prevX = local.p[n - 4], prevY = local.p[n - 3];
       const dist = Math.hypot(x - prevX, y - prevY);
-      const minDist = (isMouse ? (exact ? 0.6 : 1.5) : 0.5) / zoom;
+      const minDist = (isMouse ? (exact ? 0.5 : 1.0) : 0.5) / zoom;
       if (dist < minDist) return;
-      if (isMouse && !exact) {
-        const stepPx = dist * zoom;
-        let alpha = clamp(0.58 + stepPx * 0.032, 0.60, 0.90);
-        if (n >= 8) {
-          const vx0 = prevX - local.p[n - 8], vy0 = prevY - local.p[n - 7];
-          const len0 = Math.hypot(vx0, vy0);
-          if (len0 > 0.01 && dist > 0.01) {
-            const dot = (vx0 * (x - prevX) + vy0 * (y - prevY)) / (len0 * dist);
-            if (dot < 0.4) alpha = Math.max(alpha, 0.88);
+      // Keep the active cursor point exact (zero tip lag) while gently relaxing
+      // only the previous interior vertex along smooth gentle mouse segments.
+      if (isMouse && !exact && n >= 8) {
+        const vx0 = prevX - local.p[n - 8], vy0 = prevY - local.p[n - 7];
+        const len0 = Math.hypot(vx0, vy0);
+        const maxStep = 8 / zoom;
+        if (len0 > 0.01 && dist > 0.01 && len0 < maxStep && dist < maxStep) {
+          const dot = (vx0 * (x - prevX) + vy0 * (y - prevY)) / (len0 * dist);
+          if (dot > 0.72) {
+            const mx = (local.p[n - 8] + x) * 0.5, my = (local.p[n - 7] + y) * 0.5;
+            const sx = r1(prevX + (mx - prevX) * 0.22);
+            const sy = r1(prevY + (my - prevY) * 0.22);
+            local.p[n - 4] = sx; local.p[n - 3] = sy;
+            if (out && out.p.length >= 6 && out.p.length - 6 >= out.sent) {
+              out.p[out.p.length - 3] = sx; out.p[out.p.length - 2] = sy;
+            }
           }
         }
-        x = prevX + (x - prevX) * alpha;
-        y = prevY + (y - prevY) * alpha;
       }
     }
 
@@ -2627,14 +2762,22 @@
     local.p.push(r1(x), r1(y), Math.round(pr * 100) / 100, Math.max(0, Math.round((e.timeStamp || performance.now()) - local.t0)));
     out.p.push(r1(x), r1(y), Math.round(pr * 100) / 100);
     cur = { pg: local.page, x: r1(x), y: r1(y) };
+    curDirty = true;
     render();
+    if (channel && channel.joined && Date.now() - lastSent >= 16) tick(false);
   }
   function endStroke(cancel) {
     const st = local; local = null;
     if (pendingRelayout) { pendingRelayout = false; relayout(); }
-    if (out) out.ended = true;
+    if (out) {
+      if (cancel && out.sent === 0) { out = null; }
+      else {
+        out.ended = true;
+        if (channel && channel.joined) tick(true);
+      }
+    }
     if (!st || cancel || !st.p.length) { render(); return; }
-    for (let i = 7; i < st.p.length; i += 4) st.p[i] = Math.max(st.p[i], st.p[i - 4]);
+    for (let i = 7; i < st.p.length; i += 4) st.p[i] = Math.max(st.p[i - 4] + 1, st.p[i]);
     const itemData = { t: "ink", k: st.k, c: st.c, s: st.s, p: st.p };
     if (st.op !== undefined && st.op < 0.999) itemData.op = Math.round(st.op * 100) / 100;
     commit(st.page, [], [makeItem(st.id, st.page, itemData)]);
@@ -3287,7 +3430,10 @@
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b" && editing) { e.preventDefault(); editing.bold = !editing.bold; ta.style.fontWeight = editing.bold ? "700" : "400"; }
     if (editing) e.stopPropagation(); else ta.blur();
   });
-  ta.addEventListener("input", () => { if (editing && editing.sticky) return; ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; });
+  ta.addEventListener("input", () => {
+    if (editing && !editing.sticky) { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
+    if (channel && channel.joined && Date.now() - lastSent >= 40) tick(false);
+  });
   ta.addEventListener("blur", () => closeText(true));
 
   // ---------------------------------------------------------------- images
@@ -5042,6 +5188,7 @@
     store.set("nt.theme", th);
     document.querySelectorAll("#theme-switch button").forEach(b => b.classList.toggle("active", b.dataset.theme === th));
     desk = deskColor();
+    bgGen++;
     render();
   }
   const curTheme = store.get("nt.theme", "system");
@@ -5060,6 +5207,7 @@
     }
     document.querySelectorAll(".bg-swatch").forEach(b => b.classList.toggle("active", b.dataset.bg === bg));
     caches.forEach(pc => pc.tiles.forEach(tl => tl.valid = false));
+    bgGen++;
     render();
   }
   if (canvasBg) setCanvasBg(canvasBg);
@@ -5265,7 +5413,7 @@
   });
   window.addEventListener("resize", () => { if (isEditing()) resize(); });
   window.addEventListener("blur", () => { if (spaceDown) { spaceDown = false; setTool(tool); } });
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { desk = deskColor(); render(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { desk = deskColor(); bgGen++; render(); });
 
   // Coming back to the tab / app: browsers may have dropped canvas memory (blank, dark board) and
   // the realtime socket may be dead without telling us. Repaint everything and re-check the connection.
@@ -5284,7 +5432,7 @@
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") wake(); else hiddenAt = Date.now(); });
   window.addEventListener("pageshow", e => { if (e.persisted) wake(); });
   window.addEventListener("focus", () => { if (code && channel) channel.check(); });
-  canvas.addEventListener("contextrestored", () => { caches.clear(); if (code) { resize(); render(); } });
+  canvas.addEventListener("contextrestored", () => { caches.clear(); bgGen++; if (isEditing() || code) { resize(); render(); } });
 
   function setStatus(s) {
     const d = $("status-dot"); d.className = "dot " + s;
@@ -5337,28 +5485,37 @@
     setStatus(isLocal ? "offline" : "connecting");
     resize(); setTool("pen"); updateUndo();
 
-    if (isLocal) {
-      const localData = store.get("nt.board." + c, null);
-      if (localData && localData.pages && localData.pages.length) {
-        pages = localData.pages;
-        items.clear();
-        if (localData.items && Array.isArray(localData.items)) {
-          for (const it of localData.items) {
+    const localData = store.get("nt.board." + c, null);
+    if (localData && localData.pages && localData.pages.length) {
+      pages = localData.pages;
+      items.clear();
+      if (localData.items && Array.isArray(localData.items)) {
+        for (const it of localData.items) {
+          try {
             let pm = items.get(it.page);
             if (!pm) items.set(it.page, pm = new Map());
             pm.set(it.id, makeItem(it.id, it.page, it.data));
-          }
+          } catch (err) { console.warn("Cached item skipped", it?.id, err); }
         }
-      } else if (!pages.length) {
-        pages = [{ key: randomKey(10), pos: 0, w: 2400, h: 1600, tpl: "BLANK", paper: PAPERS[0], inf: true }];
       }
       relayout();
       render();
-    } else {
-      $("loading").classList.remove("hidden");
-      channel = new Channel("nt-" + code, onBroadcast, ok => { setStatus(ok ? "live" : "offline"); if (ok) { sync(); lastSent = 0; } });
+    } else if (isLocal && !pages.length) {
+      pages = [{ key: randomKey(10), pos: 0, w: 2400, h: 1600, tpl: "BLANK", paper: PAPERS[0], inf: true }];
+      relayout();
+      render();
+    }
+
+    if (!isLocal) {
+      if (!pages.length) $("loading").classList.remove("hidden");
+      let initialSynced = false;
+      channel = new Channel("nt-" + code, onBroadcast, ok => {
+        setStatus(ok ? "live" : "offline");
+        if (ok && initialSynced) { sync(); lastSent = 0; }
+      });
       channel.connect();
       await sync();
+      initialSynced = true;
       $("loading").classList.add("hidden");
     }
 
