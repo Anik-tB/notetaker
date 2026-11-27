@@ -9,6 +9,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -41,16 +44,14 @@ jobs:
       - name: Build Release APK
         run: ./gradlew :app:assembleRelease --console=plain -Dorg.gradle.jvmargs="-Xmx5120m -XX:+UseG1GC"
 
-      - name: Upload Release APK (NoteTaker-apk)
-        uses: actions/upload-artifact@v4
-        with:
-          name: NoteTaker-apk
-          path: app/build/outputs/apk/release/*.apk
-          retention-days: 14
-
-      - name: Upload All APKs (NoteTaker-apks)
-        uses: actions/upload-artifact@v4
-        with:
-          name: NoteTaker-apks
-          path: app/build/outputs/apk/release/*.apk
-          retention-days: 14
+      - name: Publish Release APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "$APK" --clobber
+            gh release edit latest --title "Latest Build (${GITHUB_SHA::7})" --notes "Built from commit $GITHUB_SHA"
+          else
+            gh release create latest "$APK" --prerelease --title "Latest Build (${GITHUB_SHA::7})" --notes "Built from commit $GITHUB_SHA"
+          fi
