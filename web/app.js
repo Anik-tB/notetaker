@@ -23,7 +23,7 @@
   // Sticky notes: pastel fills like Miro's, with dark text.
   const STICKY_COLORS = [0xFFFFF176, 0xFFFFCC80, 0xFFF8BBD0, 0xFFC5E1A5, 0xFFB3E5FC, 0xFFD1C4E9, 0xFFFFFFFF, 0xFF424242].map(c => c | 0);
   const STICKY_SIZES = [110, 150, 210];
-  const PEN_SIZES = [2, 4, 7, 12], HL_SIZES = [16, 28, 44], TEXT_SIZES = [14, 18, 24, 32];
+  const PEN_SIZES = [2, 4, 7, 12], HL_SIZES = [16, 28, 44];
   const TEMPLATES = [["BLANK", "Blank"], ["LINED", "Lined"], ["NARROW", "Narrow lined"], ["GRID", "Grid"], ["DOTS", "Dotted"],
     ["CORNELL", "Cornell"], ["TODO", "To-do"], ["MUSIC", "Music"], ["ISOMETRIC", "Isometric"], ["PLANNER", "Planner"]];
   const PAPERS = [0xFFFFFFFF, 0xFFFBF5E6, 0xFFEEEFF1, 0xFFE8F3EA, 0xFFE7F0FA, 0xFF23252B, 0xFF111111].map(c => c | 0);
@@ -2487,8 +2487,9 @@
   let penColor = store.get("nt.penColor", EXCAL_STROKES[0]), hlColor = store.get("nt.hlColor", HL_COLORS[0]);
   let stickyColor = store.get("nt.stickyColor", STICKY_COLORS[0]), stickySize = store.get("nt.stickySize", 150);
   if (!STICKY_SIZES.includes(stickySize)) stickySize = 150;
-  let penSize = store.get("nt.penSize", 4), hlSize = store.get("nt.hlSize", 28), textSize = store.get("nt.textSize", 18);
-  if (!TEXT_SIZES.includes(textSize)) textSize = 18;
+  let penSize = store.get("nt.penSize", 4), hlSize = store.get("nt.hlSize", 28);
+  const textSize = 18;
+  store.del("nt.textSize");
   let customColors = store.get("nt.customColors", []);
   let textFont = store.get("nt.textFont", 1); // new text & sticky notes: 1 = hand-drawn (Excalifont), 0 = clean
   let eraserSize = store.get("nt.eraserSize", 20);
@@ -4729,14 +4730,15 @@
       } else {
         next = [...FONT_STEP_SIZES].reverse().find(s => s < cur - 0.5) || Math.max(8, cur - 4);
       }
-      const d = Object.assign({}, it.data, { s: Math.round(next) });
+      const rounded = Math.round(next);
+      if (rounded === cur) return it;
+      const d = Object.assign({}, it.data, { s: rounded });
       return makeItem(it.id, it.page, d);
     });
+    if (changed.every((c, idx) => c === list[idx])) return;
     const key = sel.key, keep = sel.items.map(it => changed.find(c => c.id === it.id) || it);
     commit(key, list, changed);
     setSelection(key, keep);
-    textSize = changed[0].data.s;
-    store.set("nt.textSize", textSize);
   }
 
   function toggleSelTextBold() {

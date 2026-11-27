@@ -39,7 +39,6 @@ object Fonts {
 class ItemRenderer {
     private val strokes = CanvasStrokeRenderer.create()
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val scratch = Matrix()
     /** A laid-out text box, with what it was laid out from (an edited box keeps its id). */
     private class CachedLayout(val text: String, val size: Float, val width: Int, val color: Int, val bold: Boolean, val font: Int, val layout: StaticLayout)
@@ -156,7 +155,6 @@ class ItemRenderer {
 
     private val stickyFill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stickyShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1A000000 }
-    private val stickyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val stickyLayouts = HashMap<Long, Pair<Int, StaticLayout>>()
 
     fun drawSticky(canvas: Canvas, item: StickyItem) {
@@ -179,13 +177,16 @@ class ItemRenderer {
         stickyLayouts[item.id]?.let { (s, l) -> if (s == sig) return l }
         val width = (item.w - pad * 2).toInt().coerceAtLeast(10)
         val maxH = item.h - pad * 2
-        stickyPaint.color = if (PaperColors.isDark(item.color)) 0xFFFFFFFF.toInt() else 0xFF1D1F24.toInt()
-        stickyPaint.typeface = Fonts.typeface(item.font)
+        // Each cached StaticLayout holds a live reference to its TextPaint, so give it its own instance.
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (PaperColors.isDark(item.color)) 0xFFFFFFFF.toInt() else 0xFF1D1F24.toInt()
+            typeface = Fonts.typeface(item.font)
+        }
         var size = item.fontSize.coerceAtLeast(8f)
         var layout: StaticLayout
         while (true) {
-            stickyPaint.textSize = size
-            layout = StaticLayout.Builder.obtain(item.text, 0, item.text.length, stickyPaint, width)
+            paint.textSize = size
+            layout = StaticLayout.Builder.obtain(item.text, 0, item.text.length, paint, width)
                 .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1.1f).build()
             val widest = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
             if ((layout.height <= maxH && widest <= width + 0.5f) || size <= 8f) break
@@ -218,11 +219,14 @@ class ItemRenderer {
                 return c.layout
             }
         }
-        textPaint.textSize = item.fontSize
-        // Black text on dark paper would vanish: flip pure black to white there.
-        textPaint.color = if (darkPaper && item.color == 0xFF000000.toInt()) 0xFFFFFFFF.toInt() else item.color
-        textPaint.typeface = Fonts.typeface(item.font, item.bold)
-        val l = StaticLayout.Builder.obtain(item.text, 0, item.text.length, textPaint, w)
+        // StaticLayout draws using the TextPaint reference passed at build time; never share it across items.
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = item.fontSize
+            // Black text on dark paper would vanish: flip pure black to white there.
+            color = if (darkPaper && item.color == 0xFF000000.toInt()) 0xFFFFFFFF.toInt() else item.color
+            typeface = Fonts.typeface(item.font, item.bold)
+        }
+        val l = StaticLayout.Builder.obtain(item.text, 0, item.text.length, paint, w)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setLineSpacing(0f, 1.15f)
             .build()

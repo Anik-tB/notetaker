@@ -135,7 +135,8 @@ class TextItem(
     fun copy(
         text: String = this.text, fontSize: Float = this.fontSize, color: Int = this.color,
         bold: Boolean = this.bold, width: Float = this.width, font: Int = this.font,
-    ) = TextItem(newItemId(), x, y, width, text, fontSize, color, bold, font)
+        id: Long = this.id,
+    ) = TextItem(id, x, y, width, text, fontSize, color, bold, font)
 }
 
 class ImageItem(

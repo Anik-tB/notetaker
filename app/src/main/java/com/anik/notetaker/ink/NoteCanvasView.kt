@@ -2497,7 +2497,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             clearSelection()
             return
         }
-        selection?.let { old -> if (old.pageId != pageId) clearSelection() }
+        selection?.let { old ->
+            if (old.pageId != pageId) clearSelection()
+            else invalidateBands(pageId, old.bounds())
+        }
         selection = Selection(pageId, items)
         selMatrix.reset()
         selValid = false
@@ -2625,68 +2628,55 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         notifySelection()
     }
 
-    fun stepSelectedTextSize(increase: Boolean) {
+    private inline fun updateSelectedText(transform: (TextItem) -> TextItem) {
         val sel = selection ?: return
         val slot = slotById(sel.pageId) ?: return
         val isDark = PaperColors.isDark(slot.page.paperColor)
-        val steps = floatArrayOf(10f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 32f, 36f, 42f, 48f, 56f, 64f, 72f, 84f, 96f, 120f)
-        val modified = sel.items.map {
-            if (it is TextItem) {
-                val nextSize = if (increase) {
-                    steps.firstOrNull { s -> s > it.fontSize + 0.5f } ?: (it.fontSize + 4f).coerceAtMost(200f)
-                } else {
-                    steps.lastOrNull { s -> s < it.fontSize - 0.5f } ?: (it.fontSize - 4f).coerceAtLeast(8f)
+        val old = sel.items
+        val oldBounds = sel.bounds()
+        var anyChanged = false
+        val modified = old.map { item ->
+            if (item is TextItem) {
+                val next = transform(item)
+                if (next === item) item
+                else {
+                    anyChanged = true
+                    next.also { renderer.layoutFor(it, isDark) }
                 }
-                it.copy(fontSize = nextSize).also { item -> renderer.layoutFor(item, isDark) }
-            } else it
+            } else item
         }
-        if (modified == sel.items) return
-        session?.apply(EditAction(sel.pageId, sel.items, modified))
+        if (!anyChanged) return
         sel.items = modified
         selValid = false
+        session?.apply(EditAction(sel.pageId, old, modified))
+        invalidateBands(sel.pageId, oldBounds)
         invalidateBands(sel.pageId, sel.bounds())
         surface.invalidate()
         overlayView.invalidate()
         notifySelection()
+    }
+
+    fun stepSelectedTextSize(increase: Boolean) {
+        val steps = floatArrayOf(10f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 32f, 36f, 42f, 48f, 56f, 64f, 72f, 84f, 96f, 120f)
+        updateSelectedText { it ->
+            val nextSize = if (increase) {
+                steps.firstOrNull { s -> s > it.fontSize + 0.5f } ?: (it.fontSize + 4f).coerceAtMost(200f)
+            } else {
+                steps.lastOrNull { s -> s < it.fontSize - 0.5f } ?: (it.fontSize - 4f).coerceAtLeast(8f)
+            }
+            if (abs(nextSize - it.fontSize) < 0.01f) it else it.copy(fontSize = nextSize)
+        }
     }
 
     fun toggleSelectedTextBold() {
-        val sel = selection ?: return
-        val slot = slotById(sel.pageId) ?: return
-        val isDark = PaperColors.isDark(slot.page.paperColor)
-        val modified = sel.items.map {
-            if (it is TextItem) {
-                it.copy(bold = !it.bold).also { item -> renderer.layoutFor(item, isDark) }
-            } else it
-        }
-        if (modified == sel.items) return
-        session?.apply(EditAction(sel.pageId, sel.items, modified))
-        sel.items = modified
-        selValid = false
-        invalidateBands(sel.pageId, sel.bounds())
-        surface.invalidate()
-        overlayView.invalidate()
-        notifySelection()
+        updateSelectedText { it.copy(bold = !it.bold) }
     }
 
     fun toggleSelectedTextFont() {
-        val sel = selection ?: return
-        val slot = slotById(sel.pageId) ?: return
-        val isDark = PaperColors.isDark(slot.page.paperColor)
-        val modified = sel.items.map {
-            if (it is TextItem) {
-                val nextFont = if (it.font == Fonts.HAND) Fonts.SANS else Fonts.HAND
-                it.copy(font = nextFont).also { item -> renderer.layoutFor(item, isDark) }
-            } else it
+        updateSelectedText {
+            val nextFont = if (it.font == Fonts.HAND) Fonts.SANS else Fonts.HAND
+            it.copy(font = nextFont)
         }
-        if (modified == sel.items) return
-        session?.apply(EditAction(sel.pageId, sel.items, modified))
-        sel.items = modified
-        selValid = false
-        invalidateBands(sel.pageId, sel.bounds())
-        surface.invalidate()
-        overlayView.invalidate()
-        notifySelection()
     }
 
     fun editSelectedText() {
@@ -2744,10 +2734,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val sel = selection ?: return
         val items = sel.items.toList()
         clipboard = items
+        clipboardCopiedAt = System.currentTimeMillis()
         val text = items.filterIsInstance<TextItem>().joinToString("\n") { it.text }
         if (text.isNotBlank()) {
             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
             cm?.setPrimaryClip(android.content.ClipData.newPlainText("NoteTaker", text))
+            clipboardClipText = text
+            clipboardClipTimestamp = cm?.primaryClipDescription?.timestamp ?: 0L
+        } else {
+            clipboardClipText = null
+            clipboardClipTimestamp = 0L
         }
     }
 
@@ -2764,31 +2760,55 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         return clip.itemCount > 0 && (clip.getItemAt(0).text?.isNotEmpty() == true || clip.getItemAt(0).uri != null)
     }
 
+    private fun shouldUseInternalClipboard(cm: android.content.ClipboardManager?): Boolean {
+        if (clipboard.isNullOrEmpty()) return false
+        val clip = cm?.primaryClip ?: return true
+        if (clip.itemCount == 0) return true
+        val desc = cm.primaryClipDescription
+        val item0 = clip.getItemAt(0)
+        val ts = desc?.timestamp ?: 0L
+        if (item0.uri != null) return false
+        val expectedText = clipboardClipText
+        return if (expectedText != null) {
+            desc?.label?.toString() == "NoteTaker" &&
+                item0.text?.toString() == expectedText &&
+                (clipboardClipTimestamp == 0L || ts <= clipboardClipTimestamp)
+        } else {
+            ts <= clipboardCopiedAt
+        }
+    }
+
     var onPasteUri: ((pageId: Long, uri: android.net.Uri, point: PointF) -> Unit)? = null
 
     private var pasteTarget: Pair<Long, PointF>? = null
 
     fun paste() {
-        val items = clipboard
-        if (items != null && items.isNotEmpty()) {
-            val target = pasteTarget
-            pasteTarget = null
-            val slot = target?.let { slotById(it.first) } ?: currentSlot() ?: return
-            val src = RectF(items.first().bounds).apply { items.forEach { union(it.bounds) } }
-            // At the long-pressed point, else the centre of the visible part of the page.
-            val c = target?.second ?: toPage(slot, width / 2f, height / 2f)
-            val m = Matrix().apply { setTranslate(c.x.coerceIn(0f, slot.page.width) - src.centerX(), c.y.coerceIn(0f, slot.page.height) - src.centerY()) }
-            val copies = items.map { it.transformed(m) }
-            session?.apply(EditAction(slot.page.id, emptyList(), copies))
-            select(slot.page.id, copies)
-            return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        if (shouldUseInternalClipboard(cm)) {
+            val items = clipboard
+            if (items != null && items.isNotEmpty()) {
+                val target = pasteTarget
+                pasteTarget = null
+                val slot = target?.let { slotById(it.first) } ?: currentSlot() ?: return
+                val src = RectF(items.first().bounds).apply { items.forEach { union(it.bounds) } }
+                // At the long-pressed point, else the centre of the visible part of the page.
+                val c = target?.second ?: toPage(slot, width / 2f, height / 2f)
+                val m = Matrix().apply { setTranslate(c.x.coerceIn(0f, slot.page.width) - src.centerX(), c.y.coerceIn(0f, slot.page.height) - src.centerY()) }
+                val copies = items.map { it.transformed(m) }
+                session?.apply(EditAction(slot.page.id, emptyList(), copies))
+                select(slot.page.id, copies)
+                return
+            }
+        } else {
+            clipboard = null
+            clipboardClipText = null
+            clipboardClipTimestamp = 0L
         }
         val target = pasteTarget
         pasteTarget = null
         val slot = target?.let { slotById(it.first) } ?: currentSlot() ?: return
         val c = target?.second ?: toPage(slot, width / 2f, height / 2f)
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
-        val clip = cm.primaryClip ?: return
+        val clip = cm?.primaryClip ?: return
         if (clip.itemCount == 0) return
         val clipItem = clip.getItemAt(0)
         val uri = clipItem.uri
@@ -2798,7 +2818,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
         val text = clipItem.text?.toString()
         if (!text.isNullOrBlank()) {
-            val size = lastTextSize
+            val size = DEFAULT_TEXT_SIZE
             val maxW = (slot.page.width - c.x - 40f).coerceIn(200f, 680f)
             val w = fitTextWidth(text, size, false, maxW, textFont)
             val x = (c.x - w / 2f).coerceIn(40f, (slot.page.width - w - 40f).coerceAtLeast(40f))
@@ -2851,7 +2871,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var textEditor: android.widget.EditText? = null
     private var editorZoom = 0f
     private val editorPad = (6f * density).toInt()
-    private var lastTextSize = 20f
+    private var lastTextSize = DEFAULT_TEXT_SIZE
     private var lastTextColor = 0xFF111111.toInt()
     /** Font for new text boxes and sticky notes (the hand-drawn one unless switched). */
     var textFont = Fonts.HAND
@@ -3001,8 +3021,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             // The box was hidden from the page while it was being typed in.
             ex?.let { invalidateBands(page.id, RectF(it.bounds).apply { bottom += page.height }) }
         }
-        lastTextSize = te.size
-        lastTextColor = te.color
+        if (te.existing == null) {
+            lastTextSize = te.size
+            lastTextColor = te.color
+        }
         listener?.onTextEditing(null)
         requestFocus()
         surface.invalidate()
@@ -3263,7 +3285,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         /** Largest band texture; zoomed in past this, bands are drawn as vectors once the view is at rest. */
         private const val MAX_LAYER_PX = 4096
 
+        private const val DEFAULT_TEXT_SIZE = 20f
+
         /** Shared between notebooks so you can copy from one and paste into another. */
         private var clipboard: List<PageItem>? = null
+        private var clipboardCopiedAt: Long = 0L
+        private var clipboardClipTimestamp: Long = 0L
+        private var clipboardClipText: String? = null
     }
 }
