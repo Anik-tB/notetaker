@@ -3078,17 +3078,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             existing?.font ?: textFont,
         )
         textEdit = te
-        val ed = textEditor ?: android.widget.EditText(context).also { v ->
+        val ed = textEditor ?: (android.view.LayoutInflater.from(context)
+            .inflate(com.anik.notetaker.R.layout.canvas_text_editor, this, false) as android.widget.EditText).also { v ->
             v.setPadding(editorPad, editorPad, editorPad, editorPad)
-            v.gravity = android.view.Gravity.TOP or android.view.Gravity.START
             v.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             v.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
             v.setHorizontallyScrolling(false)
-            v.isVerticalScrollBarEnabled = true
-            v.isScrollbarFadingEnabled = false
-            v.scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
-            v.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             v.setLineSpacing(0f, 1.15f)
             v.hint = "Type here"
             v.addTextChangedListener(object : android.text.TextWatcher {
@@ -3133,7 +3129,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         ed.typeface = Fonts.typeface(te.font, te.bold)
         ed.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, te.size * zoom)
         ed.minWidth = (te.size * zoom * 3f).toInt() + editorPad * 2
-        val maxW = (textMaxWidth(page, te.x) * zoom).toInt() + editorPad * 2
+        val maxW = (max(te.existing?.width ?: 0f, textMaxWidth(page, te.x)) * zoom).toInt() + editorPad * 2
         ed.maxWidth = if (width > 0) minOf(maxW, (width - 24f * density).toInt().coerceAtLeast(120)) else maxW
         if (height > 0) {
             val bottomClearance = max(bottomImeAndBarsPx().toFloat(), 56f * density) + 72f * density
