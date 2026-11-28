@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -57,7 +58,6 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Wallpaper
 import com.anik.notetaker.data.PdfBookmark
 import com.anik.notetaker.data.PdfSource
@@ -143,7 +143,9 @@ fun PagesPanel(
     }
 
     val visible = pages.withIndex().filter { selectedTab != 1 || it.value.bookmarked }
-    LaunchedEffect(Unit) { listState.scrollToItem(currentIndex.coerceAtLeast(0)) }
+    LaunchedEffect(Unit) {
+        if (visible.isNotEmpty()) listState.scrollToItem(currentIndex.coerceIn(0, visible.lastIndex))
+    }
     Surface(
         Modifier.padding(12.dp).width(280.dp).fillMaxHeight(),
         shape = RoundedCornerShape(26.dp),
@@ -188,7 +190,7 @@ fun PagesPanel(
                         items(outlines.size) { idx ->
                             val b = outlines[idx]
                             Surface(
-                                onClick = { onGo(b.pageIndex.coerceIn(0, pages.size - 1)) },
+                                onClick = { if (pages.isNotEmpty()) onGo(b.pageIndex.coerceIn(0, pages.size - 1)) },
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                                 modifier = Modifier.fillMaxWidth().padding(start = (b.level * 12).coerceAtMost(48).dp)
@@ -245,14 +247,19 @@ private fun PageThumb(
     onClick: () -> Unit, onAddAfter: () -> Unit, onDuplicate: () -> Unit, onMove: (Int) -> Unit,
     onStyle: () -> Unit, onClear: () -> Unit, onBookmark: () -> Unit, onDelete: () -> Unit,
 ) {
-    val bmp by produceState<Bitmap?>(null, page, version) {
-        if (version > 0) kotlinx.coroutines.delay(400) // let fast edits settle before re-rendering
+    val cached = remember(page, version) { session.cachedThumbnail(page, 260) }
+    val bmp by produceState<Bitmap?>(cached, page, version) {
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        if (value != null && version > 0) kotlinx.coroutines.delay(400) // let fast edits settle before re-rendering
         value = runCatching { session.thumbnail(page, 260) }.getOrNull()
     }
     var menu by remember { mutableStateOf(false) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(maxOf(page.width / page.height, 1f / EditorSession.THUMB_MAX_RATIO))
+            Modifier.fillMaxWidth().aspectRatio(maxOf(page.width.coerceAtLeast(1f) / page.height.coerceAtLeast(1f), 1f / EditorSession.THUMB_MAX_RATIO))
                 .clip(RoundedCornerShape(12.dp))
                 .background(Color(page.paperColor))
                 .border(if (current) 3.dp else 1.dp, if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
@@ -643,10 +650,10 @@ fun EditorMenuDialog(
 
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 MenuSection("Page Actions & Insert")
-                EditorMenuItem("Add page after this", Icons.Default.Add) { onDismiss(); onAddPage() }
+                EditorMenuItem("Add page after this", Icons.Default.Add, shortcut = "Ctrl+N") { onDismiss(); onAddPage() }
                 EditorMenuItem("Duplicate this page", Icons.Default.ContentCopy) { onDismiss(); onDuplicatePage() }
                 EditorMenuItem("Delete this page", Icons.Default.Delete, danger = true) { onDismiss(); onDeletePage() }
-                EditorMenuItem("Sticky note", Icons.Default.StickyNote2) { onDismiss(); onInsertSticky() }
+                EditorMenuItem("Sticky note", Icons.AutoMirrored.Filled.StickyNote2) { onDismiss(); onInsertSticky() }
                 EditorMenuItem("Scan document…", Icons.Default.DocumentScanner) { onDismiss(); onScan() }
                 EditorMenuItem("PDF pages…", Icons.Default.PictureAsPdf) { onDismiss(); onInsertPdf() }
                 EditorMenuItem("Images as pages…", Icons.Default.Image) { onDismiss(); onInsertImages() }
@@ -738,6 +745,7 @@ fun HelpShortcutsDialog(onDismiss: () -> Unit) {
                 ShortcutRow("Ctrl + D", "Duplicate selection")
                 ShortcutRow("Delete", "Delete selection")
                 ShortcutRow("Ctrl + F", "Find on canvas")
+                ShortcutRow("Ctrl + N", "Add new page")
                 ShortcutRow("?", "Show shortcuts help")
             }
         },

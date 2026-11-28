@@ -46,7 +46,6 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -188,12 +187,28 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         ).also { it.start() }
     }
 
+    fun addPageAfter(page: Page?, showFeedback: Boolean = false) {
+        view.finishTextEdit()
+        scope.launch {
+            val cur = page ?: pages?.getOrNull(pageIndex) ?: session.pages.getOrNull(pageIndex)
+            val p = repo.addPage(notebookId, (cur?.position ?: pageIndex) + 1, cur)
+            pendingScrollTo = p.id
+            if (showFeedback) Toast.makeText(context, "New page added", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun toggleMinimap() {
+        val next = !showMinimap
+        showMinimap = next
+        viewportInfo = if (next) view.getViewportInfo() else null
+    }
+
     DisposableEffect(Unit) {
         session.recognitionLanguage = prefs.recognitionLang
         session.recognitionEnabled = prefs.recognitionEnabled
         session.onPageChanged = { id, dirty, added ->
             view.onPageContentChanged(id, dirty, added)
-            if (showPages) versions[id] = (versions[id] ?: 0) + 1
+            versions[id] = (versions[id] ?: 0) + 1
         }
         session.onUndoState = { u, r -> canUndo = u; canRedo = r }
         session.onPagesChanged = { view.relayout() }
@@ -228,7 +243,9 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             override fun onRedoGesture() { session.redo() }
             override fun onStickyEdit(pageId: Long, item: com.anik.notetaker.ink.StickyItem) { stickyEdit = pageId to item }
             override fun onUserNavigate() { collab?.let { if (it.following.value != null) it.follow(null) } }
-            override fun onViewport(info: NoteCanvasView.ViewportInfo) { viewportInfo = info }
+            override fun onViewport(info: NoteCanvasView.ViewportInfo) {
+                if (showMinimap) viewportInfo = info
+            }
             override fun onShapeFinished() {
                 // Keep the active shape tool selected so user can draw multiple shapes seamlessly
             }
@@ -253,7 +270,8 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 onSearch = { showSearch = true },
                 onHelp = { showHelp = true },
                 onHome = onClose,
-                onPages = { showPages = true }
+                onPages = { showPages = !showPages; if (showPages) showAi = false },
+                onAddPage = { addPageAfter(null, showFeedback = true) }
             )
         }
         onDispose {
@@ -266,7 +284,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             view.release()
             // Finish saving after the screen is gone, then refresh the library thumbnail.
             app.appScope.launch {
-                session.saveNow()
+                session.saveNow(syncToDisk = true)
                 repo.dao.setLastPage(notebookId, idx)
                 val first = session.pages.firstOrNull()
                 if (first != null && (session.everChanged || !repo.thumbFile(notebookId).exists())) {
@@ -287,7 +305,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     DisposableEffect(lifecycle) {
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
-                Lifecycle.Event.ON_PAUSE -> app.appScope.launch { session.saveNow() }
+                Lifecycle.Event.ON_PAUSE -> app.appScope.launch { session.saveNow(syncToDisk = true) }
                 Lifecycle.Event.ON_STOP -> view.onHostStop()
                 // Back from another app: fresh ink layer + repaint (no dark screen), reconnect sharing.
                 Lifecycle.Event.ON_START -> { view.onHostStart(); collab?.onResume() }
@@ -434,13 +452,6 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         }
     }
 
-    fun addPageAfter(page: Page?) {
-        scope.launch {
-            val p = repo.addPage(notebookId, (page?.position ?: pageIndex) + 1, page ?: session.pages.getOrNull(pageIndex))
-            pendingScrollTo = p.id
-        }
-    }
-
     suspend fun pageText(page: Page, fresh: Boolean): String {
         val content = session.content(page.id) ?: repo.loadContent(notebookId, page.id)
         val stored = repo.dao.text(page.id)
@@ -508,6 +519,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 onImage = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 onScan = { startScan() },
                 onToggleRuler = { tools = tools.copy(rulerEnabled = !tools.rulerEnabled) },
+                onAddPage = { addPageAfter(curPage, showFeedback = true) },
                 onPages = { showPages = !showPages; if (showPages) showAi = false },
                 onSearch = { showSearch = true },
                 onAi = { showAi = !showAi; if (showAi) showPages = false },
@@ -545,7 +557,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                     }
                 },
                 onToggleCollapse = { toolbarCollapsed = !toolbarCollapsed },
-                onToggleMinimap = { showMinimap = !showMinimap }
+                onToggleMinimap = { toggleMinimap() }
             )
         }
 
@@ -626,7 +638,12 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             }
 
             textEdit?.let { st ->
-                Box(Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 56.dp)) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                ) {
                     TextFormatBar(
                         st,
                         onSize = { view.setTextEditStyle(size = it) },
@@ -693,6 +710,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                             pageCount = pageCount,
                             zoomPercent = zoom,
                             bgBitmap = bgBmp,
+                            contentVersion = curPageId?.let { versions[it] } ?: 0,
                             onNavigate = { px, py ->
                                 curPageId?.let { view.panToPagePoint(it, px, py) }
                             },
@@ -707,6 +725,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                             },
                             onClose = {
                                 showMinimap = false
+                                viewportInfo = null
                             },
                             onPrevPage = {
                                 if (pageIndex > 0) view.scrollToPage(pageIndex - 1, smooth = true)
@@ -724,7 +743,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                         zoomPercent = zoom,
                         minimapOpen = showMinimap,
                         onZoomClick = { zoomMenu = true },
-                        onToggleMinimap = { showMinimap = !showMinimap }
+                        onToggleMinimap = { toggleMinimap() }
                     )
                 }
                 DropdownMenu(zoomMenu, { zoomMenu = false }) {
@@ -753,7 +772,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             val collabEndPadding by animateDpAsState(
                 targetValue = targetCollabEndPadding,
                 animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    dampingRatio = Spring.DampingRatioNoBouncy,
                     stiffness = Spring.StiffnessMediumLow
                 ),
                 label = "collabEndPadding"
@@ -762,7 +781,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 Modifier
                     .align(Alignment.BottomEnd)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(end = collabEndPadding, bottom = 14.dp)
+                    .padding(end = collabEndPadding.coerceAtLeast(0.dp), bottom = 14.dp)
             ) {
                 CollabPresence(collab, onOpen = { showCollab = true })
             }
@@ -781,7 +800,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                         Modifier
                             .align(Alignment.CenterEnd)
                             .windowInsetsPadding(WindowInsets.safeDrawing)
-                            .padding(top = 96.dp, bottom = 16.dp, end = 12.dp)
+                            .padding(top = if (toolbarCollapsed) 52.dp else 96.dp, bottom = 16.dp, end = 12.dp)
                             .clickable(
                                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                                 indication = null,
@@ -797,7 +816,9 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                             onStyle = { styleFor = it },
                             onClear = { session.clearPage(it.id) },
                             onBookmark = { p -> scope.launch { repo.setBookmarked(p, !p.bookmarked) } },
-                            onDelete = { deleteFor = it },
+                            onDelete = {
+                                if (pageCount <= 1) toast("A notebook needs at least one page") else deleteFor = it
+                            },
                             onClose = { showPages = false },
                         )
                     }
@@ -939,7 +960,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     if (goToPage) {
         TextPromptDialog("Go to page", "${pageIndex + 1}", label = "Page (1–${pages?.size ?: 1})", onDismiss = { goToPage = false }) {
             goToPage = false
-            it.toIntOrNull()?.let { n -> view.scrollToPage((n - 1).coerceIn(0, (pages?.size ?: 1) - 1), smooth = true) }
+            it.toIntOrNull()?.let { n -> view.scrollToPage((n - 1).coerceIn(0, (pages?.size ?: 1).coerceAtLeast(1) - 1), smooth = true) }
         }
     }
     if (pickColor) {
@@ -1049,6 +1070,7 @@ private fun handleKey(
     onHelp: () -> Unit,
     onHome: () -> Unit,
     onPages: () -> Unit,
+    onAddPage: () -> Unit,
 ): Boolean {
     val down = e.action == android.view.KeyEvent.ACTION_DOWN
     val fromPen = e.device?.name?.contains("Focus Pen", ignoreCase = true) == true
@@ -1126,6 +1148,7 @@ private fun handleKey(
         ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_D && view.hasSelection -> { view.duplicateSelection(); true }
         ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_F -> { onSearch(); true }
         ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_H -> { onHome(); true }
+        ctrl && e.keyCode == android.view.KeyEvent.KEYCODE_N -> { onAddPage(); true }
         (e.keyCode == android.view.KeyEvent.KEYCODE_DEL || e.keyCode == android.view.KeyEvent.KEYCODE_FORWARD_DEL) && view.hasSelection -> { view.deleteSelection(); true }
         e.keyCode == android.view.KeyEvent.KEYCODE_ESCAPE && view.hasSelection -> { view.clearSelection(); true }
         e.keyCode == android.view.KeyEvent.KEYCODE_PAGE_UP -> { view.scrollToPage((view.currentPageIndex - 1).coerceAtLeast(0), smooth = true); true }

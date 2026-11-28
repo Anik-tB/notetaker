@@ -910,9 +910,10 @@ body.presenting #toolbar, body.presenting #pager { opacity: .2; transition: opac
 body.presenting #toolbar:hover, body.presenting #pager:hover { opacity: 1; }
 
 #text-input {
-  position: fixed; z-index: 5; min-width: 160px; min-height: 40px; resize: both;
-  border: 1.5px dashed var(--accent); border-radius: 10px; background: rgba(255, 255, 255, 0.7);
-  outline: none; padding: 0; font-family: var(--font); line-height: 1.35; color: #111; -webkit-user-select: text; user-select: text;
+  position: fixed; z-index: 5; min-width: 160px; min-height: 40px; max-width: calc(100vw - 16px);
+  box-sizing: border-box; resize: both; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  border: 1.5px dashed var(--accent); border-radius: 10px; background: rgba(255, 255, 255, 0.92);
+  outline: none; padding: 6px 8px; font-family: var(--font); line-height: 1.35; color: #111; -webkit-user-select: text; user-select: text;
 }
 #text-input.sticky { border: 0; border-radius: 12px; background: var(--sticky-bg); text-align: center; resize: none; overflow: hidden;
   box-shadow: 0 0 0 2px var(--accent), 0 8px 22px rgba(0, 0, 0, .2); }

@@ -55,6 +55,21 @@ class EditorSession(
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
     private val imageBgLoading = HashSet<String>()
+    private val thumbCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+    private val thumbVersions = HashMap<Long, Int>()
+    private val thumbRenderer = ThreadLocal.withInitial { ItemRenderer() }
+
+    private fun bumpThumb(pageId: Long) {
+        thumbVersions[pageId] = (thumbVersions[pageId] ?: 0) + 1
+    }
+
+    fun thumbKey(page: Page, widthPx: Int): String =
+        "${page.id}|${page.template}|${page.paperColor}|${page.width}|${page.height}|${page.pdfFile}|${page.pdfPage}|${page.imageFile}|${thumbVersions[page.id] ?: 0}|$widthPx"
+
+    fun cachedThumbnail(page: Page, widthPx: Int): Bitmap? =
+        thumbCache.get(thumbKey(page, widthPx))?.takeIf { !it.isRecycled }
 
     fun setPages(list: List<Page>) {
         pages = list
@@ -66,6 +81,7 @@ class EditorSession(
     /** In-place paper color update without triggering full relayout */
     fun updatePagePaperColor(pageId: Long, color: Int) {
         pages = pages.map { if (it.id == pageId) it.copy(paperColor = color) else it }
+        bumpThumb(pageId)
     }
 
     fun page(id: Long) = pages.firstOrNull { it.id == id }
@@ -89,7 +105,7 @@ class EditorSession(
 
     /** Frees memory for pages far from the viewport (never unsaved ones). */
     fun trim(keep: Set<Long>) {
-        if (contents.size < 24) return
+        if (contents.size <= 12) return
         contents.keys.filter { it !in keep && it !in dirty }.forEach { contents.remove(it) }
     }
 
@@ -159,6 +175,7 @@ class EditorSession(
         c.removeAll(gone)
         c.addAll(put)
         val action = EditAction(pageId, gone, put)
+        bumpThumb(pageId)
         changed(pageId, dirtyOf(action), pureAdd(action))
     }
 
@@ -174,6 +191,7 @@ class EditorSession(
         redoStack.removeAll { it.pageId == pageId }
         contents.remove(pageId)
         dirty.remove(pageId)
+        thumbVersions.remove(pageId)
         notifyUndo()
     }
 
@@ -195,6 +213,7 @@ class EditorSession(
         val area = if (hasConn && addedIn == null) null else areaIn
         val added = addedIn
         everChanged = true
+        bumpThumb(pageId)
         maybeGrow(pageId, added)
         dirty += pageId
         notifyUndo()
@@ -236,13 +255,13 @@ class EditorSession(
     }
 
     /** Saves every dirty page. Safe to call often; used on pause and when leaving the editor. */
-    suspend fun saveNow() = withContext(NonCancellable) {
+    suspend fun saveNow(syncToDisk: Boolean = false) = withContext(NonCancellable) {
         // Never cancelled half-way, and a page leaves the dirty set only once it's actually written.
         for (id in dirty.toList()) {
             val items = contents[id]?.snapshot() ?: run { dirty.remove(id); null } ?: continue
             dirty.remove(id)
             try {
-                repo.saveContent(notebookId, id, items)
+                repo.saveContent(notebookId, id, items, syncToDisk = syncToDisk)
             } catch (e: Exception) {
                 dirty += id // retry on the next save
                 android.util.Log.e("NoteTaker", "save failed for page $id", e)
@@ -287,17 +306,24 @@ class EditorSession(
         return null
     }
 
-    /** Renders a small preview of a page (for the pages panel). */
-    suspend fun thumbnail(page: Page, widthPx: Int): Bitmap = withContext(Dispatchers.Default) {
-        val items = withContext(Dispatchers.Main) { contents[page.id]?.snapshot() }
-            ?: repo.loadContent(notebookId, page.id).snapshot()
-        val bg = backgroundForExport(page, widthPx)
-        val scale = widthPx / page.width
-        // Tall (infinite) pages: preview just the top part.
-        val h = minOf(page.height, page.width * THUMB_MAX_RATIO)
-        val bmp = Bitmap.createBitmap(widthPx, (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-        ItemRenderer.renderPage(Canvas(bmp), page, items, bg, scale)
-        bmp
+    /** Renders a small preview of a page (for the pages panel), cached in memory by content version. */
+    suspend fun thumbnail(page: Page, widthPx: Int): Bitmap {
+        val (key, memItems) = withContext(Dispatchers.Main) {
+            thumbKey(page, widthPx) to contents[page.id]?.snapshot()
+        }
+        thumbCache.get(key)?.takeIf { !it.isRecycled }?.let { return it }
+        return withContext(Dispatchers.Default) {
+            val items = memItems
+                ?: repo.loadContent(notebookId, page.id, imageMaxDim = (widthPx * 2).coerceAtLeast(520)).snapshot()
+            val bg = backgroundForExport(page, widthPx)
+            val scale = widthPx / page.width
+            // Tall (infinite) pages: preview just the top part.
+            val h = minOf(page.height, page.width * THUMB_MAX_RATIO)
+            val bmp = Bitmap.createBitmap(widthPx, (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            ItemRenderer.renderPage(Canvas(bmp), page, items, bg, scale, thumbRenderer.get()!!)
+            thumbCache.put(key, bmp)
+            bmp
+        }
     }
 
     companion object {

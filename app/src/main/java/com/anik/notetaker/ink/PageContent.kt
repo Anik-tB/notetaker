@@ -124,7 +124,7 @@ class PageContent(items: List<PageItem> = emptyList()) {
         }
 
         /** Atomic write: a crash mid-save never corrupts the previous version. */
-        fun write(file: File, items: List<PageItem>) {
+        fun write(file: File, items: List<PageItem>, syncToDisk: Boolean = false) {
             file.parentFile?.mkdirs()
             val tmp = File(file.parentFile, file.name + ".tmp")
             val strokes = items.filterIsInstance<InkItem>()
@@ -180,7 +180,7 @@ class PageContent(items: List<PageItem> = emptyList()) {
                     for ((id, f) in fonted) { out.writeLong(id); out.writeInt(f) }
                     out.flush()
                 }
-                fos.fd.sync()
+                if (syncToDisk) fos.fd.sync()
             }
             if (!tmp.renameTo(file)) {
                 file.delete()

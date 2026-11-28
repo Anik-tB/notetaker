@@ -341,6 +341,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         inProgress.eagerInit()
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
+            if (textEdit != null) {
+                post {
+                    styleTextEditor()
+                    keepTextEditorVisible()
+                }
+            }
+            insets
+        }
+        androidx.core.view.ViewCompat.requestApplyInsets(this)
     }
 
     private var stopped = false
@@ -348,6 +358,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     /** The app went to the background. */
     fun onHostStop() {
         stopped = true
+        stopAutoScroll()
         strokeId?.let { inProgress.cancelStroke(it, null); strokeMeta.remove(it) }
         strokeId = null
         if (mode != Mode.NONE) { liveSink?.strokeEnd(); mode = Mode.NONE; activePointer = -1 }
@@ -507,29 +518,38 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         return out
     }
 
-    private fun slotAt(x: Float, y: Float): Slot? {
-        val dy = (y + camY) / zoom
-        val dx = (x + camX) / zoom
-        return slots.firstOrNull { dy >= it.top - gap / 2 && dy <= it.bottom + gap / 2 && dx >= it.left - 40f && dx <= it.right + 40f }
-    }
+    private fun slotAtDoc(dx: Float, dy: Float): Slot? =
+        slots.firstOrNull { dy >= it.top - gap / 2 && dy <= it.bottom + gap / 2 && dx >= it.left - 40f && dx <= it.right + 40f }
+
+    private fun slotAt(x: Float, y: Float): Slot? =
+        slotAtDoc((x + camX) / zoom, (y + camY) / zoom)
 
     private fun slotById(id: Long) = slots.firstOrNull { it.page.id == id }
 
-    private fun visibleSlots(): List<Slot> {
-        val top = camY / zoom
-        val bottom = (camY + height) / zoom
-        return slots.filter { it.bottom >= top && it.top <= bottom }
-    }
-
     private fun currentSlot(): Slot? {
+        if (slots.isEmpty()) return null
         val mid = (camY + (height + topInset) / 2f) / zoom
-        return slots.minByOrNull {
-            when {
-                mid < it.top -> it.top - mid
-                mid > it.bottom -> mid - it.bottom
+        var best = slots[0]
+        var bestDist = when {
+            mid < best.top -> best.top - mid
+            mid > best.bottom -> mid - best.bottom
+            else -> 0f
+        }
+        if (bestDist == 0f) return best
+        for (i in 1 until slots.size) {
+            val s = slots[i]
+            val d = when {
+                mid < s.top -> s.top - mid
+                mid > s.bottom -> mid - s.bottom
                 else -> 0f
             }
+            if (d < bestDist) {
+                best = s
+                bestDist = d
+                if (d == 0f) return best
+            }
         }
+        return best
     }
 
     val currentPageIndex: Int get() = currentSlot()?.let { s -> slots.indexOf(s) } ?: 0
@@ -666,8 +686,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         gesturing = false
         surface.invalidate()
         reportPage(includeZoom = true)
-        val visible = visibleSlots().map { slots.indexOf(it) }
-        session?.trim(slots.filterIndexed { i, _ -> visible.any { abs(it - i) <= 4 } }.mapTo(HashSet()) { it.page.id })
+        val top = camY / zoom
+        val bottom = (camY + height) / zoom
+        val keep = HashSet<Long>()
+        for (i in slots.indices) {
+            val sl = slots[i]
+            if (sl.bottom >= top && sl.top <= bottom) {
+                val lo = (i - 4).coerceAtLeast(0)
+                val hi = (i + 4).coerceAtMost(slots.lastIndex)
+                for (k in lo..hi) keep.add(slots[k].page.id)
+            }
+        }
+        session?.trim(keep)
     }
 
     /** Called by the host when a page's items changed or finished loading. */
@@ -978,7 +1008,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             var newBudget = 2
             var resBudget = 1
             var deferred = false
-            for (slot in visibleSlots()) {
+            for (slot in slots) {
+                if (slot.bottom < viewTop || slot.top > viewBottom) continue
                 val page = slot.page
                 val key = "${page.template}|${page.paperColor}|${page.width}|${page.pdfFile}|${page.imageFile}"
                 val n = nodes.getOrPut(page.id) {
@@ -1108,7 +1139,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     }
                 }
 
-                if (sel != null && sel.pageId == page.id) {
+                if (sel != null && sel.pageId == page.id && !(selDragging && (mode == Mode.SEL_MOVE || mode == Mode.SEL_SCALE))) {
                     if (!selValid || !selNode.hasDisplayList()) recordSelection(page)
                     canvas.save()
                     canvas.concat(m1)
@@ -1118,6 +1149,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 }
 
                 canvas.restore()
+            }
+            if (sel != null && selDragging && (mode == Mode.SEL_MOVE || mode == Mode.SEL_SCALE)) {
+                val dragSlot = slotById(sel.pageId)
+                if (dragSlot != null) {
+                    if (!selValid || !selNode.hasDisplayList()) recordSelection(dragSlot.page)
+                    pageToScreen(dragSlot, m1)
+                    canvas.save()
+                    canvas.concat(m1)
+                    canvas.concat(selMatrix)
+                    canvas.drawRenderNode(selNode)
+                    canvas.restore()
+                }
             }
             positionTextEditor()
             if (deferred) postInvalidateOnAnimation()
@@ -1729,6 +1772,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             if (inside.contains(downX, downY)) {
                 selDragging = false
                 selTapSelects = !readOnly && (force ?: effectiveTool(e, idx)) == Tool.LASSO
+                selMoveStartDocX = (downX + camX) / zoom
+                selMoveStartDocY = (downY + camY) / zoom
+                selMoveScreenX = downX
+                selMoveScreenY = downY
                 mode = Mode.SEL_MOVE
                 return
             }
@@ -1819,15 +1866,18 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 overlayView.invalidate()
             }
             Mode.SEL_MOVE -> {
-                if (!selDragging && hypot(e.getX(idx) - downX, e.getY(idx) - downY) > touchSlop) {
+                selMoveScreenX = e.getX(idx)
+                selMoveScreenY = e.getY(idx)
+                if (!selDragging && hypot(selMoveScreenX - downX, selMoveScreenY - downY) > touchSlop) {
                     selDragging = true
                     // The floating bar hides while dragging and comes back at the new position.
                     listener?.onSelection(null)
                 }
                 if (selDragging) {
-                    selMatrix.setTranslate((e.getX(idx) - downX) / zoom, (e.getY(idx) - downY) / zoom)
+                    updateSelMoveTransform()
                     surface.invalidate()
                     overlayView.invalidate()
+                    maybeStartAutoScroll()
                 }
             }
             Mode.SEL_SCALE -> selScaleMove(e.getX(idx), e.getY(idx))
@@ -1843,6 +1893,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun penUp(e: MotionEvent, cancelled: Boolean) {
         cancelHoldPress()
+        stopAutoScroll()
         rulerActiveEdge = null
         val idx = e.findPointerIndex(activePointer).coerceAtLeast(0)
         when (mode) {
@@ -2245,6 +2296,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val dirtyRect = RectF()
             var hasDirty = false
             val minStep2 = max(4f, (r * 0.35f) * (r * 0.35f))
+            val erasedIds = HashSet<Long>()
 
             var segStart = pts[0]
             for (pIdx in 1 until pts.size) {
@@ -2266,13 +2318,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
                 // Only check remaining candidate strokes
                 val hitList = candidates.filter {
-                    content.items.contains(it) &&
+                    it.id !in erasedIds &&
                         RectF.intersects(it.bounds, segBox) &&
                         area.intersects((it as InkItem).stroke.shape, AffineTransform.IDENTITY)
                 }
 
                 if (hitList.isNotEmpty()) {
                     for (hit in hitList) {
+                        erasedIds.add(hit.id)
                         content.remove(hit)
                         if (!erasedAdded.remove(hit)) erasedRemoved += hit
                         if (tools.eraserMode == EraserMode.PARTIAL) {
@@ -2420,6 +2473,100 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var scaleStartDist = 1f
     private var panLastX = 0f
     private var panLastY = 0f
+    private var selMoveStartDocX = 0f
+    private var selMoveStartDocY = 0f
+    private var selMoveScreenX = 0f
+    private var selMoveScreenY = 0f
+    private var lassoStartDocX = 0f
+    private var lassoStartDocY = 0f
+    private var autoScrollLastTime = 0L
+    private var autoScrollScheduled = false
+
+    private fun updateSelMoveTransform() {
+        val dx = (selMoveScreenX + camX) / zoom - selMoveStartDocX
+        val dy = (selMoveScreenY + camY) / zoom - selMoveStartDocY
+        selMatrix.setTranslate(dx, dy)
+    }
+
+    private fun autoScrollVelocity(sx: Float, sy: Float): Pair<Float, Float> {
+        if (width <= 0 || height <= 0) return 0f to 0f
+        val topZone = 56f * density
+        val topTrigger = (topInset + topZone).coerceAtMost(height * 0.4f)
+        val botZone = 76f * density
+        val botTrigger = (height - botZone).coerceAtLeast(topTrigger + 20f)
+        val sideZone = 48f * density
+        val vy = when {
+            sy < topTrigger -> -((topTrigger - sy) / topZone).coerceIn(0f, 1f)
+            sy > botTrigger -> ((sy - botTrigger) / botZone).coerceIn(0f, 1f)
+            else -> 0f
+        }
+        val vx = if (docWidth * zoom > width + 2f) {
+            when {
+                sx < sideZone -> -((sideZone - sx) / sideZone).coerceIn(0f, 1f)
+                sx > width - sideZone -> ((sx - (width - sideZone)) / sideZone).coerceIn(0f, 1f)
+                else -> 0f
+            }
+        } else 0f
+        return vx to vy
+    }
+
+    private val autoScrollTick: Runnable = object : Runnable {
+        override fun run() {
+            autoScrollScheduled = false
+            val isMove = mode == Mode.SEL_MOVE && selDragging
+            val isMarquee = mode == Mode.LASSO && marqueeActive
+            if (!isMove && !isMarquee) return
+            val sx = if (isMove) selMoveScreenX else marqueeX
+            val sy = if (isMove) selMoveScreenY else marqueeY
+            val (vx, vy) = autoScrollVelocity(sx, sy)
+            if (vx == 0f && vy == 0f) return
+            val now = android.os.SystemClock.uptimeMillis()
+            val dt = ((now - autoScrollLastTime).coerceIn(1L, 50L)) / 1000f
+            autoScrollLastTime = now
+            val maxSpeed = 880f * density
+            fun ramp(v: Float): Float {
+                val a = abs(v)
+                return kotlin.math.sign(v) * a * (0.25f + 0.75f * a) * maxSpeed * dt
+            }
+            val oldX = camX
+            val oldY = camY
+            camX += ramp(vx)
+            camY += ramp(vy)
+            clamp()
+            if (camX != oldX || camY != oldY) {
+                if (isMove) {
+                    updateSelMoveTransform()
+                } else {
+                    downX = lassoStartDocX * zoom - camX
+                    downY = lassoStartDocY * zoom - camY
+                }
+                surface.invalidate()
+                overlayView.invalidate()
+                reportPage()
+                autoScrollScheduled = true
+                postOnAnimation(this)
+            }
+        }
+    }
+
+    private fun maybeStartAutoScroll() {
+        val isMove = mode == Mode.SEL_MOVE && selDragging
+        val isMarquee = mode == Mode.LASSO && marqueeActive
+        if (!isMove && !isMarquee) return
+        val sx = if (isMove) selMoveScreenX else marqueeX
+        val sy = if (isMove) selMoveScreenY else marqueeY
+        val (vx, vy) = autoScrollVelocity(sx, sy)
+        if ((vx != 0f || vy != 0f) && !autoScrollScheduled) {
+            autoScrollLastTime = android.os.SystemClock.uptimeMillis()
+            autoScrollScheduled = true
+            postOnAnimation(autoScrollTick)
+        }
+    }
+
+    private fun stopAutoScroll() {
+        autoScrollScheduled = false
+        removeCallbacks(autoScrollTick)
+    }
 
     /**
      * Select tool, as on a whiteboard: press an object to select it (and keep dragging to move it
@@ -2433,10 +2580,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             select(slot.page.id, listOf(hit))
             selDragging = false
             selTapSelects = false
+            selMoveStartDocX = (downX + camX) / zoom
+            selMoveStartDocY = (downY + camY) / zoom
+            selMoveScreenX = downX
+            selMoveScreenY = downY
             mode = Mode.SEL_MOVE
             return
         }
         lassoSlot = slot
+        lassoStartDocX = (downX + camX) / zoom
+        lassoStartDocY = (downY + camY) / zoom
         marqueeX = downX; marqueeY = downY
         marqueeActive = false
         mode = Mode.LASSO
@@ -2445,8 +2598,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private fun lassoMove(e: MotionEvent, idx: Int) {
         if (lassoSlot == null) return
         marqueeX = e.getX(idx); marqueeY = e.getY(idx)
+        downX = lassoStartDocX * zoom - camX
+        downY = lassoStartDocY * zoom - camY
         if (!marqueeActive && hypot(marqueeX - downX, marqueeY - downY) > touchSlop) marqueeActive = true
-        if (marqueeActive) overlayView.invalidate()
+        if (marqueeActive) {
+            overlayView.invalidate()
+            maybeStartAutoScroll()
+        }
     }
 
     private fun marqueeUp() {
@@ -2457,8 +2615,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         overlayView.invalidate()
         if (!wasActive) return // a tap on empty paper: the old selection is already cleared
         val content = session?.content(slot.page.id) ?: return
-        val a = toPage(slot, downX, downY)
-        val ax = a.x; val ay = a.y
+        val ax = lassoStartDocX - slot.left
+        val ay = lassoStartDocY - slot.top
         val b = toPage(slot, marqueeX, marqueeY)
         val box = RectF(min(ax, b.x), min(ay, b.y), max(ax, b.x), max(ay, b.y))
         if (box.width() < 1f || box.height() < 1f) return
@@ -2600,6 +2758,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     }
 
     private fun commitSelectionTransform() {
+        selDragging = false
         val sel = selection ?: return
         val orig = selTextOrig
         if (orig != null) {
@@ -2614,14 +2773,35 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             return
         }
         if (selMatrix.isIdentity) return
-        val moved = sel.items.map { it.transformed(selMatrix, keepId = true) }
-        selMatrix.reset()
+        val origSlot = slotById(sel.pageId)
         val old = sel.items
+        if (origSlot != null && mode == Mode.SEL_MOVE) {
+            val mappedBounds = sel.bounds().also { selMatrix.mapRect(it) }
+            val docCx = origSlot.left + mappedBounds.centerX()
+            val docCy = origSlot.top + mappedBounds.centerY()
+            val targetSlot = slotAtDoc(docCx, docCy)
+                ?: slots.firstOrNull { docCy >= it.top - gap / 2 && docCy <= it.bottom + gap / 2 }
+            if (targetSlot != null && targetSlot !== origSlot) {
+                val targetMatrix = Matrix(selMatrix).apply {
+                    postTranslate(origSlot.left - targetSlot.left, origSlot.top - targetSlot.top)
+                }
+                val moved = old.map { it.transformed(targetMatrix, keepId = true) }
+                selMatrix.reset()
+                val isDark = PaperColors.isDark(targetSlot.page.paperColor)
+                moved.filterIsInstance<TextItem>().forEach { renderer.layoutFor(it, isDark) }
+                clearSelection()
+                session?.apply(EditAction(origSlot.page.id, old, emptyList()))
+                session?.apply(EditAction(targetSlot.page.id, emptyList(), moved))
+                select(targetSlot.page.id, moved)
+                return
+            }
+        }
+        val moved = old.map { it.transformed(selMatrix, keepId = true) }
+        selMatrix.reset()
         sel.items = moved
         selValid = false
-        val slot = slotById(sel.pageId)
-        if (slot != null) {
-            val isDark = PaperColors.isDark(slot.page.paperColor)
+        if (origSlot != null) {
+            val isDark = PaperColors.isDark(origSlot.page.paperColor)
             moved.filterIsInstance<TextItem>().forEach { renderer.layoutFor(it, isDark) }
         }
         session?.apply(EditAction(sel.pageId, old, moved))
@@ -2881,6 +3061,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun imm() = context.getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
 
+    private fun bottomImeAndBarsPx(): Int {
+        val insets = androidx.core.view.ViewCompat.getRootWindowInsets(this) ?: return 0
+        return insets.getInsets(
+            androidx.core.view.WindowInsetsCompat.Type.ime() or
+                androidx.core.view.WindowInsetsCompat.Type.systemBars()
+        ).bottom
+    }
+
     private fun beginTextEdit(pageId: Long, x: Float, y: Float, existing: TextItem?) {
         finishTextEdit()
         clearSelection()
@@ -2891,17 +3079,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         )
         textEdit = te
         val ed = textEditor ?: android.widget.EditText(context).also { v ->
-            v.background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(0x0F2F6BFF)
-                setStroke((1.5f * density).toInt().coerceAtLeast(1), 0xFF2F6BFF.toInt())
-                cornerRadius = 4f * density
-            }
             v.setPadding(editorPad, editorPad, editorPad, editorPad)
             v.gravity = android.view.Gravity.TOP or android.view.Gravity.START
             v.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             v.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI or android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
             v.setHorizontallyScrolling(false)
+            v.isVerticalScrollBarEnabled = true
+            v.isScrollbarFadingEnabled = false
+            v.scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
+            v.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             v.setLineSpacing(0f, 1.15f)
             v.hint = "Type here"
             v.addTextChangedListener(object : android.text.TextWatcher {
@@ -2912,6 +3099,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             textEditor = v
             addView(v, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         }
+        ed.scrollTo(0, 0)
         ed.setText(existing?.text ?: "")
         ed.setSelection(ed.text.length)
         ed.visibility = View.VISIBLE
@@ -2920,8 +3108,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         styleTextEditor()
         positionTextEditor()
         ed.requestFocus()
-        ed.post { imm().showSoftInput(ed, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }
-        postDelayed({ keepTextEditorVisible() }, 350)
+        ed.post {
+            imm().showSoftInput(ed, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            keepTextEditorVisible()
+        }
+        postDelayed({ styleTextEditor(); keepTextEditorVisible() }, 350)
         listener?.onTextEditing(TextEditState(te.size, te.bold, te.color, existing != null, te.font))
         surface.invalidate()
     }
@@ -2932,12 +3123,23 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val ed = textEditor ?: return
         val page = slotById(te.pageId)?.page ?: return
         val dark = PaperColors.isDark(page.paperColor)
+        ed.background = android.graphics.drawable.GradientDrawable().apply {
+            setColor(if (dark) 0xE623252B.toInt() else 0xEBFFFFFF.toInt())
+            setStroke((1.5f * density).toInt().coerceAtLeast(1), 0xFF2F6BFF.toInt())
+            cornerRadius = 6f * density
+        }
         ed.setTextColor(if (dark && te.color == 0xFF000000.toInt()) 0xFFFFFFFF.toInt() else te.color)
         ed.setHintTextColor(if (dark) 0x80FFFFFF.toInt() else 0x66000000)
         ed.typeface = Fonts.typeface(te.font, te.bold)
         ed.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, te.size * zoom)
         ed.minWidth = (te.size * zoom * 3f).toInt() + editorPad * 2
-        ed.maxWidth = (textMaxWidth(page, te.x) * zoom).toInt() + editorPad * 2
+        val maxW = (textMaxWidth(page, te.x) * zoom).toInt() + editorPad * 2
+        ed.maxWidth = if (width > 0) minOf(maxW, (width - 24f * density).toInt().coerceAtLeast(120)) else maxW
+        if (height > 0) {
+            val bottomClearance = max(bottomImeAndBarsPx().toFloat(), 56f * density) + 72f * density
+            val availH = (height - topInset - bottomClearance - 16f * density).toInt().coerceAtLeast((96f * density).toInt())
+            ed.maxHeight = availH
+        }
         editorZoom = zoom
     }
 
@@ -2951,20 +3153,39 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         ed.translationY = (slot.top + te.y) * zoom - camY - editorPad
     }
 
-    /** Scrolls so the text being typed isn't under the keyboard or the format bar. */
+    /** Scrolls so the text being typed stays between the top toolbar and the keyboard / format bar. */
     private fun keepTextEditorVisible() {
         val te = textEdit ?: return
         val ed = textEditor ?: return
         val slot = slotById(te.pageId) ?: return
         if (height <= 0) return
+        val topLimit = topInset + 8f * density
+        val bottomClearance = max(bottomImeAndBarsPx().toFloat(), 56f * density) + 72f * density
+        val bottomLimit = (height - bottomClearance).coerceAtLeast(topLimit + 96f * density)
+        val availH = (bottomLimit - topLimit - 8f * density).toInt().coerceAtLeast((96f * density).toInt())
+        if (ed.maxHeight != availH) ed.maxHeight = availH
+
         val top = (slot.top + te.y) * zoom - camY
-        val bottom = top + max(ed.height.toFloat(), te.size * zoom * 1.4f)
-        val limit = height - 120f * density // room for the format bar
-        val before = camY
-        if (bottom > limit) camY += min(bottom - limit, max(0f, top - 24f * density))
-        else if (top < topInset + 16f * density) camY -= (topInset + 16f * density - top)
+        val boxH = minOf(max(ed.height.toFloat(), te.size * zoom * 1.4f), availH.toFloat())
+        val bottom = top + boxH
+        val beforeY = camY
+        val beforeX = camX
+        if (bottom > bottomLimit) camY += (bottom - bottomLimit)
+        else if (top < topLimit) camY -= (topLimit - top)
+
+        val left = (slot.left + te.x) * zoom - camX
+        val boxW = max(ed.width.toFloat(), 120f * density)
+        val rightLimit = (width - 12f * density).coerceAtLeast(140f * density)
+        if (left + boxW > rightLimit && left > 12f * density) camX += min(left + boxW - rightLimit, left - 12f * density)
+        else if (left < 12f * density) camX -= (12f * density - left)
+
         clamp()
-        if (camY != before) { surface.invalidate(); reportPage() }
+        if (camY != beforeY || camX != beforeX) {
+            surface.invalidate()
+            reportPage()
+        } else {
+            positionTextEditor()
+        }
     }
 
     private fun textMaxWidth(page: Page, x: Float) = (page.width - x - 40f).coerceIn(200f, 680f)

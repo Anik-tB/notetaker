@@ -1,9 +1,11 @@
 package com.anik.notetaker.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.LruCache
 import androidx.exifinterface.media.ExifInterface
 import com.anik.notetaker.ink.ImageItem
 import com.anik.notetaker.ink.PageContent
@@ -22,11 +24,16 @@ class Repository(private val context: Context, val db: NoteDatabase) {
     val root: File = File(context.filesDir, "notebooks").apply { mkdirs() }
 
     /**
-     * One lock per notebook: a load waits for any save still in flight (e.g. leaving a notebook
-     * and reopening it immediately), so it can never read an older version of a page.
+     * One lock per page: a load waits for any save of the same page still in flight without
+     * blocking unrelated pages or thumbnail renders in the same notebook.
      */
     private val locks = HashMap<Long, kotlinx.coroutines.sync.Mutex>()
-    private fun lock(notebookId: Long) = synchronized(locks) { locks.getOrPut(notebookId) { kotlinx.coroutines.sync.Mutex() } }
+    private fun lock(pageId: Long) = synchronized(locks) { locks.getOrPut(pageId) { kotlinx.coroutines.sync.Mutex() } }
+
+    /** Shared cache for decoded ImageItem bitmaps across pages and reloads (keyed by notebook, file, maxDim). */
+    private val imageCache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
 
     fun notebookDir(id: Long) = File(root, id.toString())
     fun pageFile(notebookId: Long, pageId: Long) = File(notebookDir(notebookId), "pages/$pageId.ink")
@@ -99,6 +106,8 @@ class Repository(private val context: Context, val db: NoteDatabase) {
 
     suspend fun deleteForever(nb: Notebook) = withContext(Dispatchers.IO) {
         dao.pages(nb.id).mapNotNull { it.pdfFile }.distinct().forEach { PdfSource.close(pdfFile(nb.id, it)) }
+        val prefix = "${nb.id}/"
+        imageCache.snapshot().keys.filter { it.startsWith(prefix) }.forEach { imageCache.remove(it) }
         dao.deleteTextsOf(nb.id)
         dao.deletePagesOf(nb.id)
         dao.deleteNotebookRow(nb.id)
@@ -197,33 +206,42 @@ class Repository(private val context: Context, val db: NoteDatabase) {
 
     // ------------------------------------------------------------------ content
 
-    suspend fun loadContent(notebookId: Long, pageId: Long): PageContent = lock(notebookId).withLock { withContext(Dispatchers.IO) {
-        val content = runCatching { PageContent.read(pageFile(notebookId, pageId)) }.getOrElse {
-            android.util.Log.e("NoteTaker", "could not read page $pageId", it)
-            PageContent()
-        }
-        content.items.filterIsInstance<ImageItem>().forEach { loadImageBitmap(notebookId, it) }
-        content
-    } }
+    suspend fun loadContent(notebookId: Long, pageId: Long, imageMaxDim: Int = 2600): PageContent =
+        lock(pageId).withLock { withContext(Dispatchers.IO) {
+            val content = runCatching { PageContent.read(pageFile(notebookId, pageId)) }.getOrElse {
+                android.util.Log.e("NoteTaker", "could not read page $pageId", it)
+                PageContent()
+            }
+            content.items.filterIsInstance<ImageItem>().forEach { loadImageBitmap(notebookId, it, imageMaxDim) }
+            content
+        } }
 
-    fun loadImageBitmap(notebookId: Long, item: ImageItem) {
-        if (item.bitmap != null) return
+    fun loadImageBitmap(notebookId: Long, item: ImageItem, maxDim: Int = 2600) {
+        item.bitmap?.let { if (!it.isRecycled) return }
+        val key = "$notebookId/${item.file}@$maxDim"
+        imageCache.get(key)?.takeIf { !it.isRecycled }?.let {
+            item.bitmap = it
+            return
+        }
         val f = imageFile(notebookId, item.file)
         if (!f.exists()) return
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(f.path, opts)
         var sample = 1
-        while (opts.outWidth / sample > 2600 || opts.outHeight / sample > 2600) sample *= 2
-        item.bitmap = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        while (opts.outWidth / sample > maxDim || opts.outHeight / sample > maxDim) sample *= 2
+        val decoded = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return
+        imageCache.put(key, decoded)
+        item.bitmap = decoded
     }
 
-    suspend fun saveContent(notebookId: Long, pageId: Long, items: List<PageItem>) = lock(notebookId).withLock { withContext(Dispatchers.IO) {
-        PageContent.write(pageFile(notebookId, pageId), items)
-        val typed = (items.filterIsInstance<TextItem>().map { it.text } + items.filterIsInstance<com.anik.notetaker.ink.StickyItem>().map { it.text }).joinToString(" ")
-        val old = dao.text(pageId)
-        dao.putText(PageText(pageId, notebookId, old?.ink ?: "", old?.pdf ?: "", typed))
-        dao.touchNotebook(notebookId)
-    } }
+    suspend fun saveContent(notebookId: Long, pageId: Long, items: List<PageItem>, syncToDisk: Boolean = false) =
+        lock(pageId).withLock { withContext(Dispatchers.IO) {
+            PageContent.write(pageFile(notebookId, pageId), items, syncToDisk = syncToDisk)
+            val typed = (items.filterIsInstance<TextItem>().map { it.text } + items.filterIsInstance<com.anik.notetaker.ink.StickyItem>().map { it.text }).joinToString(" ")
+            val old = dao.text(pageId)
+            dao.putText(PageText(pageId, notebookId, old?.ink ?: "", old?.pdf ?: "", typed))
+            dao.touchNotebook(notebookId)
+        } }
 
     suspend fun saveInkText(notebookId: Long, pageId: Long, ink: String) {
         val old = dao.text(pageId)

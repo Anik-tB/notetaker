@@ -272,46 +272,50 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
             }
             return
         }
+        if (isSyncingCloud) return
         isSyncingCloud = true
-        withContext(Dispatchers.IO) {
-            CollabSession.deduplicateNotebooks(repo)
-            runCatching {
-                val raw = Supabase.rpc("nt_my_boards", JSONObject())
-                val a = JSONArray(raw)
-                var newCount = 0
-                for (i in 0 until a.length()) {
-                    val o = a.getJSONObject(i)
-                    val code = o.getString("code")
-                    val title = o.optString("title", "Shared notebook")
-                    val localId = CollabSession.localNotebook(repo, code)
-                    if (localId == null) {
-                        CollabSession.join(repo, code)
-                        newCount++
-                    } else {
-                        val nb = repo.dao.notebook(localId)
-                        if (nb != null && title.isNotBlank() && title != "Untitled" && nb.title != title) {
-                            repo.renameNotebook(nb, title)
+        try {
+            withContext(Dispatchers.IO) {
+                if (manual) CollabSession.deduplicateNotebooks(repo)
+                runCatching {
+                    val raw = Supabase.rpc("nt_my_boards", JSONObject())
+                    val a = JSONArray(raw)
+                    var newCount = 0
+                    for (i in 0 until a.length()) {
+                        val o = a.getJSONObject(i)
+                        val code = o.getString("code")
+                        val title = o.optString("title", "Shared notebook")
+                        val localId = CollabSession.localNotebook(repo, code)
+                        if (localId == null) {
+                            CollabSession.join(repo, code)
+                            newCount++
+                        } else {
+                            val nb = repo.dao.notebook(localId)
+                            if (nb != null && title.isNotBlank() && title != "Untitled" && nb.title != title) {
+                                repo.renameNotebook(nb, title)
+                            }
+                            runCatching { CollabSession.syncBackground(repo, localId, code) }
                         }
-                        runCatching { CollabSession.syncBackground(repo, localId, code) }
                     }
-                }
-                newCount
-            }.onSuccess { count ->
-                if (count > 0 || manual) {
-                    withContext(Dispatchers.Main) {
-                        val msg = if (count > 0) "Synced $count live notebook${if (count > 1) "s" else ""} from web" else "Live notebooks up to date"
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    newCount
+                }.onSuccess { count ->
+                    if (count > 0 || manual) {
+                        withContext(Dispatchers.Main) {
+                            val msg = if (count > 0) "Synced $count live notebook${if (count > 1) "s" else ""} from web" else "Live notebooks up to date"
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
                     }
-                }
-            }.onFailure { e ->
-                if (manual) {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "Cloud sync failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }.onFailure { e ->
+                    if (manual) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, "Cloud sync failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
+        } finally {
+            isSyncingCloud = false
         }
-        isSyncingCloud = false
     }
 
     // Auto-sync cloud boards periodically when signed in
@@ -320,7 +324,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
         withContext(Dispatchers.IO) { CollabSession.deduplicateNotebooks(repo) }
         while (isActive) {
             syncCloudBoards()
-            delay(4_000L)
+            delay(20_000L)
         }
     }
 
@@ -1426,13 +1430,25 @@ private fun NotebookMenu(
     }
 }
 
+private val libraryThumbCache = object : android.util.LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+}
+
 @Composable
 private fun rememberThumb(nb: Notebook): Bitmap? {
     val repo = NoteApp.instance.repo
-    val thumb by produceState<Bitmap?>(null, nb.id, nb.updatedAt) {
-        value = withContext(Dispatchers.IO) {
+    val key = "${nb.id}:${nb.updatedAt}"
+    val cached = remember(key) { libraryThumbCache.get(key)?.takeIf { !it.isRecycled } }
+    val thumb by produceState<Bitmap?>(cached, key) {
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        val decoded = withContext(Dispatchers.IO) {
             repo.thumbFile(nb.id).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) }
         }
+        if (decoded != null) libraryThumbCache.put(key, decoded)
+        value = decoded
     }
     return thumb
 }

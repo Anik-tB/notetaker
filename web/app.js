@@ -1225,7 +1225,7 @@
     updateFit();
     camY = anchor * zoom - (H + topInset()) / 2;
     bgGen++;
-    clampCam(); render(); placeSelbar();
+    clampCam(); if (editing) placeTextInput(false); render(); placeSelbar();
   }
   /** "Fit" is the width of a normal page; an infinite canvas wider than that scrolls sideways. */
   let fitW = 1240, centered = false;
@@ -1293,7 +1293,7 @@
     zoom = nz; zoomFactor = zoom / fitZoom;
   }
   function moved() {
-    gesturing = true; clampCam(); render(); updatePageLabel(); placeSelbar();
+    gesturing = true; clampCam(); if (editing) placeTextInput(false); render(); updatePageLabel(); placeSelbar();
     clearTimeout(settleTimer); settleTimer = setTimeout(() => { gesturing = false; render(); }, 160);
   }
   function updatePageLabel() {
@@ -3086,6 +3086,7 @@
       }
     }
     sel.dragging = true; sel.start = pt; sel.dragKey = randomKey(6);
+    sel.curScreen = null;
     if (mode === "text-width" && sel.items.length === 1 && sel.items[0].data.t === "text") {
       sel.mode = "text-width";
       sel.textOrig = Object.assign({}, sel.items[0].data);
@@ -3117,6 +3118,7 @@
     render();
   }
   function endSelDrag() {
+    stopAutoScroll();
     if (sel.mode === "text-width") {
       const orig = sel.textOrig;
       const it = sel.items[0];
@@ -3131,13 +3133,33 @@
       return;
     }
     const m = sel.m; sel.dragging = false;
-    invalidate(sel.key, sel.box.y0, sel.box.y1);
+    const oldKey = sel.key;
+    const origSlot = slotOf(oldKey);
+    invalidate(oldKey, sel.box.y0, sel.box.y1);
     if (Math.abs(m.dx) < 0.5 && Math.abs(m.dy) < 0.5 && Math.abs(m.s - 1) < 0.005) { sel.m = null; placeSelbar(); render(); return; }
-    const moved = sel.items.map(it => makeItem(it.id, it.page, transformData(it.data, m.s, m.ox, m.oy, m.dx, m.dy)));
     const old = sel.items;
+    if (sel.mode === "move" && origSlot) {
+      const cx = (sel.box.x0 + sel.box.x1) / 2 + m.dx;
+      const cy = (sel.box.y0 + sel.box.y1) / 2 + m.dy;
+      const docCy = origSlot.top + cy;
+      const sp = toScreen(origSlot, cx, cy);
+      const targetSlot = slotAt(sp.x, sp.y) || slots.find(s => docCy >= s.top - GAP / 2 && docCy <= s.top + s.page.h + GAP / 2);
+      if (targetSlot && targetSlot.page.key !== oldKey) {
+        const dx = m.dx + origSlot.left - targetSlot.left;
+        const dy = m.dy + origSlot.top - targetSlot.top;
+        const moved = old.map(it => makeItem(it.id, targetSlot.page.key, transformData(it.data, 1, m.ox, m.oy, dx, dy)));
+        sel.m = null;
+        clearSelection();
+        commit(oldKey, old, []);
+        commit(targetSlot.page.key, [], moved);
+        setSelection(targetSlot.page.key, moved);
+        return;
+      }
+    }
+    const moved = old.map(it => makeItem(it.id, oldKey, transformData(it.data, m.s, m.ox, m.oy, m.dx, m.dy)));
     sel.m = null;
-    commit(sel.key, old, moved);
-    setSelection(sel.key, moved);
+    commit(oldKey, old, moved);
+    setSelection(oldKey, moved);
   }
   function deleteSelection() { if (!sel) return; const s = sel; clearSelection(); commit(s.key, s.items, []); }
   function duplicateSelection() {
@@ -3380,6 +3402,47 @@
   }
   const stickyAt = (s, pt) => [...pageItems(s.page.key).values()].reverse().find(it => it.data.t === "sticky" && pt.x >= it.b.x0 && pt.x <= it.b.x1 && pt.y >= it.b.y0 && pt.y <= it.b.y1);
 
+  function placeTextInput(scrollIntoView = false) {
+    if (!editing) return;
+    const s = slotOf(editing.key); if (!s) return;
+    let sp = toScreen(s, editing.x, editing.y);
+    if (editing.sticky) {
+      ta.style.left = sp.x + "px";
+      ta.style.top = sp.y + "px";
+      ta.style.width = editing.w * zoom + "px";
+      ta.style.height = editing.h * zoom + "px";
+      return;
+    }
+    const vh = window.visualViewport ? Math.min(H, window.visualViewport.height) : H;
+    const inset = topInset() + 8;
+    const prefRoom = Math.min(260, Math.round(vh * 0.4));
+    if (scrollIntoView) {
+      let scrolled = false;
+      if (sp.y < inset) { camY -= (inset + 8 - sp.y); scrolled = true; }
+      else if (sp.y > vh - 180) { camY += (sp.y - Math.max(inset + 8, vh - prefRoom)); scrolled = true; }
+      if (sp.x < 8) { camX -= (8 - sp.x); scrolled = true; }
+      if (scrolled) { clampCam(); render(); updatePageLabel(); sp = toScreen(s, editing.x, editing.y); }
+    }
+    const leftPx = clamp(sp.x, 8, Math.max(8, W - 180));
+    const topPx = scrollIntoView ? clamp(sp.y, inset, Math.max(inset, vh - 180)) : sp.y;
+    const availH = Math.max(88, vh - Math.max(topPx, inset) - 18);
+    ta.style.left = leftPx + "px";
+    ta.style.top = topPx + "px";
+    ta.style.fontSize = editing.size * zoom + "px";
+    ta.style.maxWidth = Math.max(160, W - leftPx - 8) + "px";
+    const userResized = editing.initW && ta.offsetWidth && Math.abs(ta.offsetWidth - editing.initW) > 4;
+    if (!userResized || editing.zoom !== zoom) {
+      ta.style.width = Math.min(Math.max(160, editing.w * zoom), Math.max(160, W - leftPx - 8)) + "px";
+      editing.initW = ta.offsetWidth;
+      editing.zoom = zoom;
+    }
+    const prevTop = ta.scrollTop;
+    ta.style.maxHeight = availH + "px";
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight, availH) + "px";
+    if (!scrollIntoView && prevTop > 0) ta.scrollTop = prevTop;
+  }
+
   function openText(x, y, hitItem) {
     const s = slotAt(x, y); if (!s) return;
     const pt = toPage(s, x, y);
@@ -3388,11 +3451,20 @@
     editing = { key: s.page.key, x: d ? d.x : clamp(pt.x, 0, s.page.w - 40), y: d ? d.y : clamp(pt.y - textSize * 0.7, 0, s.page.h - 20), existing: hit };
     editing.size = d ? d.s : textSize; editing.w = d ? d.w : Math.min(Math.max(200, s.page.w - editing.x - 40), 680);
     editing.color = d ? d.c : hexToArgb(penColor); editing.bold = d ? d.b : false; editing.font = d ? (d.f === 1 ? 1 : 0) : textFont;
-    const sp = toScreen(s, editing.x, editing.y);
-    Object.assign(ta.style, { left: sp.x + "px", top: sp.y + "px", width: Math.min(editing.w * zoom, W - sp.x - 8) + "px", fontSize: editing.size * zoom + "px",
-      color: css(editing.color), fontWeight: editing.bold && !editing.font ? "700" : "400", height: "auto", fontFamily: editing.font ? HAND : "" });
+    const darkPaper = isDark(s.page.paper);
+    const textCol = (darkPaper && editing.color === -16777216) ? "#ffffff" : css(editing.color);
+    Object.assign(ta.style, {
+      fontSize: editing.size * zoom + "px",
+      color: textCol,
+      background: darkPaper ? "rgba(28, 30, 36, 0.92)" : "rgba(255, 255, 255, 0.92)",
+      fontWeight: editing.bold && !editing.font ? "700" : "400",
+      padding: "6px 8px",
+      fontFamily: editing.font ? HAND : ""
+    });
     ta.value = d ? d.v : "";
     ta.classList.remove("hidden");
+    placeTextInput(true);
+    ta.scrollTop = 0;
     editing.initW = ta.offsetWidth;
     if (hit) { invalidate(s.page.key, hit.b.y0, hit.b.y1); hit.hidden = true; }
     ta.focus({ preventScroll: true });
@@ -3404,7 +3476,8 @@
     const resizedW = (e.initW && ta.offsetWidth && Math.abs(ta.offsetWidth - e.initW) > 4) ? Math.max(60, r1(ta.offsetWidth / zoom)) : null;
     editing = null;
     ta.blur(); // give the keyboard back to the board (shortcuts)
-    ta.classList.add("hidden"); ta.classList.remove("sticky"); ta.style.padding = "0"; ta.style.fontFamily = "";
+    ta.classList.add("hidden"); ta.classList.remove("sticky");
+    ta.style.padding = ""; ta.style.fontFamily = ""; ta.style.maxHeight = ""; ta.style.maxWidth = ""; ta.style.background = "";
     if (e.existing) { e.existing.hidden = false; invalidate(e.key, e.existing.b.y0, e.existing.b.y1); render(); }
     if (!save) { render(); return; }
     const text = ta.value.replace(/\s+$/, "");
@@ -3426,13 +3499,15 @@
       commit(e.key, [], [makeItem(newId(), e.key, Object.assign({ t: "text", x: r1(e.x), y: r1(e.y), w: r1(w), s: e.size, c: e.color, b: e.bold, v: text }, e.font ? { f: 1 } : {}))]);
     }
   }
+  ta.addEventListener("wheel", e => e.stopPropagation(), { passive: true });
+  ta.addEventListener("pointerdown", e => e.stopPropagation());
   ta.addEventListener("keydown", e => {
     if (e.key === "Escape" || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) { e.preventDefault(); closeText(true); }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b" && editing) { e.preventDefault(); editing.bold = !editing.bold; ta.style.fontWeight = editing.bold ? "700" : "400"; }
     if (editing) e.stopPropagation(); else ta.blur();
   });
   ta.addEventListener("input", () => {
-    if (editing && !editing.sticky) { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
+    if (editing && !editing.sticky) placeTextInput(false);
     if (channel && channel.joined && Date.now() - lastSent >= 40) tick(false);
   });
   ta.addEventListener("blur", () => closeText(true));
@@ -3499,6 +3574,61 @@
 
   // ---------------------------------------------------------------- pointer input
 
+  let autoScrollRaf = 0, autoScrollPrev = 0;
+  function autoScrollVelocity(sx, sy) {
+    const topZone = 56, topTrigger = Math.min(topInset() + topZone, H * 0.4);
+    const botZone = 76, botTrigger = Math.max(topTrigger + 20, H - botZone);
+    const sideZone = 48;
+    const vy = sy < topTrigger ? -clamp((topTrigger - sy) / topZone, 0, 1)
+      : sy > botTrigger ? clamp((sy - botTrigger) / botZone, 0, 1) : 0;
+    const vx = docW * zoom > W + 2
+      ? (sx < sideZone ? -clamp((sideZone - sx) / sideZone, 0, 1)
+        : sx > W - sideZone ? clamp((sx - (W - sideZone)) / sideZone, 0, 1) : 0)
+      : 0;
+    return { vx, vy };
+  }
+  function stopAutoScroll() {
+    if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = 0; }
+    autoScrollPrev = 0;
+  }
+  function stepAutoScroll(now) {
+    autoScrollRaf = 0;
+    const isMove = !!(sel && sel.dragging && sel.mode === "move" && sel.curScreen);
+    const isLasso = !!(lasso && lasso.curScreen);
+    if (!isMove && !isLasso) return;
+    const ptScr = isMove ? sel.curScreen : lasso.curScreen;
+    const { vx, vy } = autoScrollVelocity(ptScr.x, ptScr.y);
+    if (!vx && !vy) return;
+    const dt = autoScrollPrev ? Math.min(0.05, Math.max(0.001, (now - autoScrollPrev) / 1000)) : 0.016;
+    autoScrollPrev = now;
+    const maxSpeed = 880;
+    const ramp = v => Math.sign(v) * Math.abs(v) * (0.25 + 0.75 * Math.abs(v)) * maxSpeed * dt;
+    const oldX = camX, oldY = camY;
+    camX += ramp(vx); camY += ramp(vy);
+    clampCam();
+    if (camX !== oldX || camY !== oldY) {
+      if (isMove) moveSelDrag(toPage(slotOf(sel.key), ptScr.x, ptScr.y));
+      else {
+        const p = toPage(lasso.slot, ptScr.x, ptScr.y);
+        lasso.pts.push(p.x, p.y);
+        render();
+      }
+      updatePageLabel();
+      autoScrollRaf = requestAnimationFrame(stepAutoScroll);
+    }
+  }
+  function maybeAutoScroll() {
+    const isMove = !!(sel && sel.dragging && sel.mode === "move" && sel.curScreen);
+    const isLasso = !!(lasso && lasso.curScreen);
+    if (!isMove && !isLasso) return;
+    const ptScr = isMove ? sel.curScreen : lasso.curScreen;
+    const { vx, vy } = autoScrollVelocity(ptScr.x, ptScr.y);
+    if ((vx || vy) && !autoScrollRaf) {
+      autoScrollPrev = performance.now();
+      autoScrollRaf = requestAnimationFrame(stepAutoScroll);
+    }
+  }
+
   function panBy(dx, dy) { camX -= dx; camY -= dy; stopFollow(); anim = null; moved(); }
 
   canvas.addEventListener("pointerdown", e => {
@@ -3509,6 +3639,7 @@
     if (e.pointerType === "touch") {
       touches.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
       if (touches.size === 2) {
+        stopAutoScroll();
         if (local) endStroke(local.p.length < 12);
         shapeDraft = null; lasso = null; finishErase(); panning = null;
         if (sel && sel.dragging) { sel.m = { s: 1, ox: 0, oy: 0, dx: 0, dy: 0 }; endSelDrag(); }
@@ -3576,7 +3707,7 @@
         if (e.offsetX >= r.x && e.offsetX <= r.x + r.w && e.offsetY >= r.y && e.offsetY <= r.y + r.h) { beginSelDrag("move", pt); return; }
         clearSelection();
       }
-      if (s) { const pt = toPage(s, e.offsetX, e.offsetY); lasso = { key: s.page.key, slot: s, pts: [pt.x, pt.y] }; }
+      if (s) { const pt = toPage(s, e.offsetX, e.offsetY); lasso = { key: s.page.key, slot: s, pts: [pt.x, pt.y], curScreen: { x: e.offsetX, y: e.offsetY } }; }
     }
   });
 
@@ -3618,8 +3749,8 @@
     if (shapeDraft) { updateShape(e); return; }
     if (connDraft) { moveConn(e); return; }
     if (frameDraft) { const p = toPage(frameDraft.slot, e.offsetX, e.offsetY); frameDraft.b = { x: r1(p.x), y: r1(p.y) }; cur = { pg: frameDraft.key, x: r1(p.x), y: r1(p.y) }; curDirty = true; render(); return; }
-    if (lasso) { const p = toPage(lasso.slot, e.offsetX, e.offsetY); lasso.pts.push(p.x, p.y); render(); return; }
-    if (sel && sel.dragging) { moveSelDrag(toPage(slotOf(sel.key), e.offsetX, e.offsetY)); return; }
+    if (lasso) { const p = toPage(lasso.slot, e.offsetX, e.offsetY); lasso.pts.push(p.x, p.y); lasso.curScreen = { x: e.offsetX, y: e.offsetY }; render(); maybeAutoScroll(); return; }
+    if (sel && sel.dragging) { sel.curScreen = { x: e.offsetX, y: e.offsetY }; moveSelDrag(toPage(slotOf(sel.key), e.offsetX, e.offsetY)); if (sel.mode === "move") maybeAutoScroll(); return; }
     if (tool === "eraser" && (e.buttons & 1)) eraseAt(e.offsetX, e.offsetY);
     if (tool === "lasso" && sel) {
       const r = selScreenRect();
@@ -3636,6 +3767,7 @@
   });
 
   const up = e => {
+    stopAutoScroll();
     touches.delete(e.pointerId);
     if (touches.size < 2) pinch = null;
     if (panning) { panning = null; canvas.style.cursor = tool === "hand" || spaceDown ? "grab" : canvas.style.cursor; setTool(tool); return; }
@@ -5414,6 +5546,7 @@
     })[act]?.();
   });
   window.addEventListener("resize", () => { if (isEditing()) resize(); });
+  window.visualViewport?.addEventListener("resize", () => { if (isEditing() && editing) placeTextInput(false); });
   window.addEventListener("blur", () => { if (spaceDown) { spaceDown = false; setTool(tool); } });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { desk = deskColor(); bgGen++; render(); });
 

@@ -579,8 +579,8 @@ class CollabSession(
             val pageId = store.pageOf(key)
             val items: Map<Long, PageItem> = if (pageId == null) emptyMap() else
                 (session.content(pageId)?.items ?: repo.loadContent(notebookId, pageId).items).associateBy { it.id }
-            val put = JSONArray()
-            val del = JSONArray()
+            var put = JSONArray()
+            var del = JSONArray()
             for ((id, v) in entries) {
                 val item = items[id]
                 if (!v.second && item is ImageItem) ensureImageUrl(item)
@@ -589,7 +589,11 @@ class CollabSession(
                     put.put(JSONObject().put("id", id.toString()).put("page", key).put("data", data))
                     pushedIds[id] = true
                 } else del.put(id.toString())
-                if (put.length() + del.length() >= 150) { send(put, del); put.clear(); del.clear() }
+                if (put.length() + del.length() >= 150) {
+                    send(put, del)
+                    put = JSONArray()
+                    del = JSONArray()
+                }
             }
             send(put, del)
         }
@@ -604,11 +608,9 @@ class CollabSession(
         }
     }
 
-    private fun JSONArray.clear() { while (length() > 0) remove(length() - 1) }
-
     private suspend fun send(put: JSONArray, del: JSONArray) {
         if (put.length() == 0 && del.length() == 0) return
-        Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", JSONArray(put.toString())).put("p_del", JSONArray(del.toString())))
+        Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", put).put("p_del", del))
     }
 
     // ================================================================ realtime
@@ -786,7 +788,9 @@ class CollabSession(
     private var curX = 0f
     private var curY = 0f
     private var curDirty = false
-    private var lastVp = ""
+    private var lastVpPid = -1L
+    private var lastVpX = Long.MIN_VALUE
+    private var lastVpY = Long.MIN_VALUE
     private var lastSent = 0L
     private var lastActivity = System.currentTimeMillis()
 
@@ -833,19 +837,25 @@ class CollabSession(
     private fun sendLive(force: Boolean = false) {
         if (!channel.isConnected) return
         val now = System.currentTimeMillis()
-        val vp = view.viewport()?.let { (pid, y, x) -> store.keyOf(pid)?.let { JSONObject().put("pg", it).put("y", Math.round(y).toDouble()).put("x", Math.round(x).toDouble()) } }
-        val vpStr = vp?.toString() ?: ""
-        if (vpStr != lastVp) lastActivity = now
+        val vpData = view.viewport()
+        val vpKey = vpData?.let { (pid, _, _) -> store.keyOf(pid) }
+        val vpPid = if (vpKey != null) vpData.first else -1L
+        val vpX = if (vpKey != null) Math.round(vpData.third).toLong() else Long.MIN_VALUE
+        val vpY = if (vpKey != null) Math.round(vpData.second).toLong() else Long.MIN_VALUE
+        val vpChanged = vpPid != lastVpPid || vpX != lastVpX || vpY != lastVpY
+        if (vpChanged) lastActivity = now
         val s = out
         val strokeNews = s != null && (s.pts.size > s.sent || s.ended)
         val isIdle = now - lastActivity > 120_000L
         val keepAlive = now - lastSent > (if (isIdle) 15_000L else 3000L)
-        if (!force && !strokeNews && !curDirty && vpStr == lastVp && !keepAlive) return
+        if (!force && !strokeNews && !curDirty && !vpChanged && !keepAlive) return
         // ≤ ~33 messages/s while drawing, ≤ ~14/s for cursor moves: responsive and fluid.
         if (!force && s?.ended != true && now - lastSent < (if (strokeNews) 30L else 75L)) return
         val msg = JSONObject().put("u", me.id).put("n", displayName).put("c", me.color)
         if (me.avatar.isNotBlank()) msg.put("a", me.avatar)
-        if (vp != null) msg.put("vp", vp)
+        if (vpKey != null) {
+            msg.put("vp", JSONObject().put("pg", vpKey).put("y", vpY).put("x", vpX))
+        }
         if (curDirty && curKey != null) msg.put("cur", JSONObject().put("pg", curKey).put("x", curX.toDouble()).put("y", curY.toDouble()))
         if (s != null && strokeNews) {
             val arr = JSONArray()
@@ -856,7 +866,9 @@ class CollabSession(
             if (s.ended) out = null
         }
         curDirty = false
-        lastVp = vpStr
+        lastVpPid = vpPid
+        lastVpX = vpX
+        lastVpY = vpY
         lastSent = now
         channel.send("live", msg)
     }
@@ -1344,7 +1356,7 @@ class CollabSession(
 
         /**
          * Background synchronization for an already joined notebook.
-         * Fetches all remote pages and items, updates disk, and touches the notebook in Room.
+         * Fetches only changes since the last sync when possible, and skips disk/thumbnail work if nothing changed.
          */
         suspend fun syncBackground(repo: Repository, notebookId: Long, code: String) = withContext(Dispatchers.IO) {
             val normCode = CollabStore.parseCode(code) ?: return@withContext
@@ -1357,18 +1369,36 @@ class CollabSession(
                 return@withContext
             }
 
-            val rawState = Supabase.rpc("nt_state", JSONObject().put("p_code", normCode))
+            val existingPages = repo.dao.pages(notebookId).toMutableList()
+            val hasAnyLocal = existingPages.any { p ->
+                val f = repo.pageFile(notebookId, p.id)
+                f.exists() && f.length() > 28L
+            }
+            val since = if (hasAnyLocal && store.since != null) {
+                runCatching { OffsetDateTime.parse(store.since).minusSeconds(10).toString() }.getOrNull()
+            } else null
+
+            val rawState = Supabase.rpc("nt_state", JSONObject().put("p_code", normCode).put("p_since", since ?: JSONObject.NULL))
             if (rawState == "null") return@withContext
-            val state = JSONObject(rawState)
+            val state = withContext(Dispatchers.Default) { JSONObject(rawState) }
             val pagesArr = state.optJSONArray("pages")
             val pageKeyToId = mutableMapOf<String, Long>()
-            val existingPages = repo.dao.pages(notebookId).toMutableList()
+            var anyChanged = false
 
             if (pagesArr != null && pagesArr.length() > 0) {
                 for (i in 0 until pagesArr.length()) {
                     val r = pagesArr.getJSONObject(i)
-                    if (r.optBoolean("del")) continue
                     val key = r.getString("key")
+                    val existingPageId = store.pageOf(key)
+                    if (r.optBoolean("del")) {
+                        if (existingPageId != null) {
+                            store.pageKeys.remove(existingPageId)
+                            store.pageRows.remove(key)
+                            repo.dao.page(existingPageId)?.let { repo.deletePage(it) }
+                            anyChanged = true
+                        }
+                        continue
+                    }
                     val tpl = r.optString("tpl", "BLANK")
                     val paper = r.optInt("paper", 0)
                     val w = r.optDouble("w", 1240.0).toFloat()
@@ -1377,13 +1407,17 @@ class CollabSession(
                     val bg = r.optString("bg").takeIf { it.startsWith("http") }
                     val bgFile = bg?.let { downloadSharedFile(repo, notebookId, store, it, "bg") }
 
-                    val existingPageId = store.pageOf(key)
                     val pageId = if (existingPageId != null) {
                         val p = repo.dao.page(existingPageId)
                         if (p != null) {
                             val rw = if (inf && p.infinite) max(p.width, w) else w
                             val nh = if (inf && p.infinite) max(p.height, h) else h
-                            repo.dao.updatePage(p.copy(template = tpl, paperColor = paper, width = rw, height = nh, infinite = inf && bgFile == null, imageFile = bgFile ?: p.imageFile))
+                            val newInf = inf && bgFile == null
+                            val newImg = bgFile ?: p.imageFile
+                            if (p.template != tpl || p.paperColor != paper || p.width != rw || p.height != nh || p.infinite != newInf || p.imageFile != newImg) {
+                                repo.dao.updatePage(p.copy(template = tpl, paperColor = paper, width = rw, height = nh, infinite = newInf, imageFile = newImg))
+                                anyChanged = true
+                            }
                         }
                         existingPageId
                     } else if (existingPages.any { store.keyOf(it.id) == null }) {
@@ -1393,6 +1427,7 @@ class CollabSession(
                         val nh = if (inf && unmapped.infinite) max(unmapped.height, h) else h
                         repo.dao.updatePage(unmapped.copy(position = i, template = tpl, paperColor = paper, width = rw, height = nh, infinite = inf && bgFile == null, imageFile = bgFile ?: unmapped.imageFile))
                         store.pageKeys[unmapped.id] = key
+                        anyChanged = true
                         unmapped.id
                     } else {
                         val newPageId = repo.dao.insertPage(
@@ -1402,9 +1437,13 @@ class CollabSession(
                             )
                         )
                         store.pageKeys[newPageId] = key
+                        anyChanged = true
                         newPageId
                     }
-                    store.pageRows[key] = r.toString()
+                    val rowStr = r.toString()
+                    if (store.pageRows[key] != rowStr) {
+                        store.pageRows[key] = rowStr
+                    }
                     pageKeyToId[key] = pageId
                 }
             }
@@ -1423,36 +1462,61 @@ class CollabSession(
                         }
                     }
                 }
-                val itemsByPage = mutableMapOf<Long, MutableList<PageItem>>()
+                val putByPage = mutableMapOf<Long, MutableList<PageItem>>()
+                val delByPage = mutableMapOf<Long, MutableSet<Long>>()
                 for (j in 0 until itemsArr.length()) {
                     val itemObj = itemsArr.getJSONObject(j)
-                    if (itemObj.optBoolean("del")) continue
                     val pageKey = itemObj.optString("page")
                     val pageId = pageKeyToId[pageKey] ?: store.pageOf(pageKey) ?: continue
                     val itemId = itemObj.optString("id").toLongOrNull() ?: continue
+                    if (itemObj.optBoolean("del")) {
+                        delByPage.getOrPut(pageId) { HashSet() }.add(itemId)
+                        continue
+                    }
                     val data = itemObj.optJSONObject("data") ?: continue
                     val decoded = Wire.decode(itemId, data) { files[it] } ?: continue
-                    itemsByPage.getOrPut(pageId) { mutableListOf() }.add(decoded)
+                    putByPage.getOrPut(pageId) { mutableListOf() }.add(decoded)
                 }
-                for ((pageId, items) in itemsByPage) {
-                    items.filterIsInstance<ImageItem>().forEach { repo.loadImageBitmap(notebookId, it) }
-                    repo.saveContent(notebookId, pageId, items)
+                val affectedPageIds = (putByPage.keys + delByPage.keys).toSet()
+                for (pageId in affectedPageIds) {
+                    val puts = putByPage[pageId].orEmpty()
+                    val dels = delByPage[pageId].orEmpty()
+                    if (since != null) {
+                        val content = repo.loadContent(notebookId, pageId)
+                        val putIds = puts.mapTo(HashSet()) { it.id }
+                        val gone = content.items.filter { it.id in dels || it.id in putIds }
+                        if (gone.isNotEmpty() || puts.isNotEmpty()) {
+                            content.removeAll(gone)
+                            content.addAll(puts)
+                            repo.saveContent(notebookId, pageId, content.items)
+                            anyChanged = true
+                        }
+                    } else {
+                        repo.saveContent(notebookId, pageId, puts)
+                        anyChanged = true
+                    }
                 }
             }
-            store.since = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
-            store.uploaded = true
-            store.save()
-            repo.dao.touchNotebook(notebookId)
-            runCatching {
-                val firstPage = repo.pages(notebookId).firstOrNull()
-                if (firstPage != null) {
-                    val firstContent = repo.loadContent(notebookId, firstPage.id)
-                    val widthPx = 360
-                    val scale = widthPx / firstPage.width
-                    val h = minOf(firstPage.height, firstPage.width * 1.5f)
-                    val bmp = Bitmap.createBitmap(widthPx, (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                    com.anik.notetaker.ink.ItemRenderer.renderPage(android.graphics.Canvas(bmp), firstPage, firstContent.items, null, scale)
-                    repo.thumbFile(notebookId).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+
+            val nextSince = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
+            if (nextSince != store.since || !store.uploaded || anyChanged) {
+                store.since = nextSince
+                store.uploaded = true
+                store.save()
+            }
+            if (anyChanged || !repo.thumbFile(notebookId).exists()) {
+                if (anyChanged) repo.dao.touchNotebook(notebookId)
+                runCatching {
+                    val firstPage = repo.pages(notebookId).firstOrNull()
+                    if (firstPage != null) {
+                        val firstContent = repo.loadContent(notebookId, firstPage.id, imageMaxDim = 720)
+                        val widthPx = 360
+                        val scale = widthPx / firstPage.width
+                        val h = minOf(firstPage.height, firstPage.width * 1.5f)
+                        val bmp = Bitmap.createBitmap(widthPx, (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                        com.anik.notetaker.ink.ItemRenderer.renderPage(android.graphics.Canvas(bmp), firstPage, firstContent.items, null, scale)
+                        repo.thumbFile(notebookId).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 90, it) }
+                    }
                 }
             }
         }

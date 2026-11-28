@@ -36,18 +36,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.ink.strokes.StrokeInput
 import com.anik.notetaker.data.PaperColors
 import kotlin.math.max
 import kotlin.math.min
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
@@ -120,7 +118,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -367,6 +364,7 @@ fun EditorTopBar(
     onImage: () -> Unit,
     onScan: () -> Unit = onImage,
     onToggleRuler: () -> Unit,
+    onAddPage: () -> Unit = {},
     onPages: () -> Unit,
     onSearch: () -> Unit = {},
     onAi: () -> Unit = {},
@@ -419,8 +417,11 @@ fun EditorTopBar(
                         color = textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable(onClick = onRename)
+                        modifier = Modifier.weight(1f, fill = false).clickable(onClick = onRename)
                     )
+                    IconButton(onClick = onAddPage, modifier = Modifier.size(32.dp)) {
+                        Icon(AddPageIcon, "Add page", modifier = Modifier.size(17.dp), tint = iconNormal)
+                    }
                     IconButton(onClick = onToggleCollapse, modifier = Modifier.size(32.dp)) {
                         Icon(ChevronDownIcon, "Expand toolbar", modifier = Modifier.size(18.dp), tint = accentBlue)
                     }
@@ -465,6 +466,7 @@ fun EditorTopBar(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
+                            .weight(1f, fill = false)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onRename)
                             .padding(horizontal = 8.dp, vertical = 2.dp)
@@ -506,6 +508,9 @@ fun EditorTopBar(
                                 modifier = Modifier.size(18.dp),
                                 tint = if (stylusOnly) accentBlue else iconNormal
                             )
+                        }
+                        IconButton(onClick = onAddPage, modifier = Modifier.size(34.dp)) {
+                            Icon(AddPageIcon, "Add page", modifier = Modifier.size(18.dp), tint = iconNormal)
                         }
                         IconButton(onClick = onPages, modifier = Modifier.size(34.dp)) {
                             Icon(LayersGridIcon, "Pages overview", modifier = Modifier.size(18.dp), tint = iconNormal)
@@ -1096,72 +1101,6 @@ fun EditorTopBar(
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-/** Floating pill docked at top-right of canvas for quick page flipping and fitting view. */
-@Composable
-fun FloatingPageNavDock(
-    pageIndex: Int,
-    pageCount: Int,
-    onPrevPage: () -> Unit,
-    onNextPage: () -> Unit,
-    onFitPage: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isDark = isAppDark
-    val navBg = if (isDark) Color(0xF0222326) else Color(0xF8FFFFFF)
-    val navBorder = if (isDark) Color(0x33FFFFFF) else Color(0x18000000)
-    val iconTint = if (isDark) Color(0xFFE2E8F0) else Color(0xFF334155)
-    val iconDisabledTint = if (isDark) Color(0xFF475569) else Color(0xFF94A3B8)
-
-    Surface(
-        modifier = modifier.height(34.dp),
-        shape = RoundedCornerShape(999.dp),
-        color = navBg,
-        border = androidx.compose.foundation.BorderStroke(1.dp, navBorder),
-        shadowElevation = 6.dp
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            IconButton(
-                onClick = onPrevPage,
-                enabled = pageIndex > 0,
-                modifier = Modifier.size(30.dp)
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Previous page",
-                    modifier = Modifier.size(15.dp),
-                    tint = if (pageIndex > 0) iconTint else iconDisabledTint
-                )
-            }
-            IconButton(
-                onClick = onFitPage,
-                modifier = Modifier.size(30.dp)
-            ) {
-                Icon(
-                    TargetFitIcon,
-                    contentDescription = "Fit page to screen",
-                    modifier = Modifier.size(15.dp),
-                    tint = iconTint
-                )
-            }
-            IconButton(
-                onClick = onNextPage,
-                modifier = Modifier.size(30.dp)
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = "Next page",
-                    modifier = Modifier.size(15.dp),
-                    tint = if (pageIndex < pageCount - 1) iconTint else iconDisabledTint
-                )
             }
         }
     }
@@ -2243,6 +2182,48 @@ fun BottomHistoryZoomDock(
     }
 }
 
+private class MinimapCache {
+    var wPx = 0
+    var hPx = 0
+    var pageId = -1L
+    var pw = 0f
+    var ph = 0f
+    var contentVersion = -1
+    var itemCount = -1
+    var bgBitmap: Bitmap? = null
+    var isDark = false
+    var bitmap: Bitmap? = null
+    var imageBitmap: androidx.compose.ui.graphics.ImageBitmap? = null
+    val path = android.graphics.Path()
+    val rect = android.graphics.RectF()
+    val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.FILL
+    }
+    val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeCap = android.graphics.Paint.Cap.ROUND
+        strokeJoin = android.graphics.Paint.Join.ROUND
+    }
+    val bmpPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+    fun matches(
+        wPx: Int, hPx: Int, pageId: Long, pw: Float, ph: Float,
+        contentVersion: Int, itemCount: Int, bgBitmap: Bitmap?, isDark: Boolean,
+    ): Boolean = imageBitmap != null &&
+        this.wPx == wPx && this.hPx == hPx && this.pageId == pageId &&
+        this.pw == pw && this.ph == ph && this.contentVersion == contentVersion &&
+        this.itemCount == itemCount && this.bgBitmap === bgBitmap && this.isDark == isDark
+
+    fun updateKey(
+        wPx: Int, hPx: Int, pageId: Long, pw: Float, ph: Float,
+        contentVersion: Int, itemCount: Int, bgBitmap: Bitmap?, isDark: Boolean,
+    ) {
+        this.wPx = wPx; this.hPx = hPx; this.pageId = pageId
+        this.pw = pw; this.ph = ph; this.contentVersion = contentVersion
+        this.itemCount = itemCount; this.bgBitmap = bgBitmap; this.isDark = isDark
+    }
+}
+
 /** Floating Excalidraw / Miro style Canvas Minimap preview card */
 @Composable
 fun CanvasMinimap(
@@ -2252,6 +2233,7 @@ fun CanvasMinimap(
     pageCount: Int,
     zoomPercent: Int,
     bgBitmap: Bitmap? = null,
+    contentVersion: Int = 0,
     onNavigate: (Float, Float) -> Unit,
     onNavigateEnd: () -> Unit = {},
     onFit: () -> Unit = {},
@@ -2346,6 +2328,7 @@ fun CanvasMinimap(
 
             // Canvas Map Preview
             val mapH = 126.dp
+            val cache = remember { MinimapCache() }
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -2416,79 +2399,70 @@ fun CanvasMinimap(
                     val pageW = pw * scale
                     val pageH = ph * scale
 
-                    // Paper shadow & base
-                    drawRoundRect(
-                        color = if (isDark) Color(0x33000000) else Color(0x140F172A),
-                        topLeft = Offset(ox - 1f, oy + 2f),
-                        size = Size(pageW + 2f, pageH + 2f),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                    )
-                    drawRoundRect(
-                        color = if (isDark) Color(0xFF1E2026) else Color.White,
-                        topLeft = Offset(ox, oy),
-                        size = Size(pageW, pageH),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                    )
+                    val wPx = size.width.toInt().coerceAtLeast(1)
+                    val hPx = size.height.toInt().coerceAtLeast(1)
+                    if (!cache.matches(wPx, hPx, vp.pageId, pw, ph, contentVersion, items.size, bgBitmap, isDark)) {
+                        val bmp = cache.bitmap?.takeIf { it.width == wPx && it.height == hPx && !it.isRecycled }
+                            ?: Bitmap.createBitmap(wPx, hPx, Bitmap.Config.ARGB_8888).also { cache.bitmap = it }
+                        bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+                        val c = android.graphics.Canvas(bmp)
+                        val pad2 = 2.dp.toPx()
+                        val corner4 = 4.dp.toPx()
+                        val corner2 = 2.dp.toPx()
+                        val corner1 = 1.dp.toPx()
 
-                    // Optional PDF background thumbnail
-                    if (bgBitmap != null && !bgBitmap.isRecycled) {
-                        drawImage(
-                            image = bgBitmap.asImageBitmap(),
-                            dstOffset = androidx.compose.ui.unit.IntOffset(ox.toInt(), oy.toInt()),
-                            dstSize = androidx.compose.ui.unit.IntSize(pageW.toInt(), pageH.toInt())
-                        )
-                    }
+                        // Paper shadow & base
+                        cache.fillPaint.color = if (isDark) 0x33000000 else 0x140F172A
+                        cache.rect.set(ox - 1f, oy + 2f, ox + pageW + 1f, oy + pageH + 4f)
+                        c.drawRoundRect(cache.rect, corner4, corner4, cache.fillPaint)
 
-                    drawRoundRect(
-                        color = if (isDark) Color(0x22FFFFFF) else Color(0x18000000),
-                        topLeft = Offset(ox, oy),
-                        size = Size(pageW, pageH),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(0.8.dp.toPx())
-                    )
+                        cache.fillPaint.color = if (isDark) 0xFF1E2026.toInt() else android.graphics.Color.WHITE
+                        cache.rect.set(ox, oy, ox + pageW, oy + pageH)
+                        c.drawRoundRect(cache.rect, corner4, corner4, cache.fillPaint)
 
-                    // Render page items within page bounds
-                    clipRect(ox, oy, ox + pageW, oy + pageH) {
+                        if (bgBitmap != null && !bgBitmap.isRecycled) {
+                            cache.rect.set(ox, oy, ox + pageW, oy + pageH)
+                            c.drawBitmap(bgBitmap, null, cache.rect, cache.bmpPaint)
+                        }
+
+                        cache.strokePaint.color = if (isDark) 0x22FFFFFF else 0x18000000
+                        cache.strokePaint.strokeWidth = 0.8.dp.toPx()
+                        cache.rect.set(ox, oy, ox + pageW, oy + pageH)
+                        c.drawRoundRect(cache.rect, corner4, corner4, cache.strokePaint)
+
+                        c.save()
+                        c.clipRect(ox, oy, ox + pageW, oy + pageH)
                         val input = StrokeInput()
                         for (item in items) {
                             when (item) {
                                 is InkItem -> {
                                     val batch = item.stroke.inputs
                                     val n = batch.size
+                                    val isHighlighter = item.kind == PenKind.HIGHLIGHTER
+                                    val rgb = item.color and 0x00FFFFFF
+                                    val alpha = if (isHighlighter) 0x59 else 0xD9
                                     if (n > 1) {
-                                        val path = androidx.compose.ui.graphics.Path()
+                                        cache.path.rewind()
                                         batch.populate(0, input)
-                                        path.moveTo(ox + input.x * scale, oy + input.y * scale)
+                                        cache.path.moveTo(ox + input.x * scale, oy + input.y * scale)
                                         val step = if (n > 50) 2 else 1
                                         var i = step
                                         while (i < n) {
                                             batch.populate(i, input)
-                                            path.lineTo(ox + input.x * scale, oy + input.y * scale)
+                                            cache.path.lineTo(ox + input.x * scale, oy + input.y * scale)
                                             i += step
                                         }
                                         if ((n - 1) % step != 0) {
                                             batch.populate(n - 1, input)
-                                            path.lineTo(ox + input.x * scale, oy + input.y * scale)
+                                            cache.path.lineTo(ox + input.x * scale, oy + input.y * scale)
                                         }
-                                        val isHighlighter = item.kind == PenKind.HIGHLIGHTER
-                                        val strokeColor = Color(item.color).copy(alpha = if (isHighlighter) 0.35f else 0.85f)
-                                        val strokeW = max(1f, item.size * scale * (if (isHighlighter) 2.2f else 0.9f))
-                                        drawPath(
-                                            path = path,
-                                            color = strokeColor,
-                                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                                width = strokeW,
-                                                cap = StrokeCap.Round,
-                                                join = StrokeJoin.Round
-                                            )
-                                        )
+                                        cache.strokePaint.color = rgb or (alpha shl 24)
+                                        cache.strokePaint.strokeWidth = max(1f, item.size * scale * (if (isHighlighter) 2.2f else 0.9f))
+                                        c.drawPath(cache.path, cache.strokePaint)
                                     } else if (n == 1) {
                                         batch.populate(0, input)
-                                        drawCircle(
-                                            color = Color(item.color),
-                                            radius = max(1f, item.size * scale * 0.5f),
-                                            center = Offset(ox + input.x * scale, oy + input.y * scale)
-                                        )
+                                        cache.fillPaint.color = rgb or (0xFF shl 24)
+                                        c.drawCircle(ox + input.x * scale, oy + input.y * scale, max(1f, item.size * scale * 0.5f), cache.fillPaint)
                                     }
                                 }
                                 is StickyItem -> {
@@ -2496,48 +2470,40 @@ fun CanvasMinimap(
                                     val sy = oy + item.y * scale
                                     val sw = max(4f, item.w * scale)
                                     val sh = max(4f, item.h * scale)
-                                    drawRoundRect(
-                                        color = Color(item.color),
-                                        topLeft = Offset(sx, sy),
-                                        size = Size(sw, sh),
-                                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                                    )
+                                    cache.fillPaint.color = item.color
+                                    cache.rect.set(sx, sy, sx + sw, sy + sh)
+                                    c.drawRoundRect(cache.rect, corner2, corner2, cache.fillPaint)
                                 }
                                 is TextItem -> {
                                     val sx = ox + item.x * scale
                                     val sy = oy + item.y * scale
                                     val sw = max(6f, item.width * scale)
                                     val sh = max(2f, item.fontSize * scale * 0.9f)
-                                    drawRoundRect(
-                                        color = Color(item.color).copy(alpha = 0.6f),
-                                        topLeft = Offset(sx, sy),
-                                        size = Size(sw, sh),
-                                        cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
-                                    )
+                                    cache.fillPaint.color = (item.color and 0x00FFFFFF) or (0x99 shl 24)
+                                    cache.rect.set(sx, sy, sx + sw, sy + sh)
+                                    c.drawRoundRect(cache.rect, corner1, corner1, cache.fillPaint)
                                 }
                                 is ImageItem -> {
                                     val sx = ox + item.rect.left * scale
                                     val sy = oy + item.rect.top * scale
                                     val sw = max(6f, item.rect.width() * scale)
                                     val sh = max(6f, item.rect.height() * scale)
-                                    drawRoundRect(
-                                        color = Color(0x33818CF8),
-                                        topLeft = Offset(sx, sy),
-                                        size = Size(sw, sh),
-                                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                                    )
-                                    drawRoundRect(
-                                        color = Color(0x66818CF8),
-                                        topLeft = Offset(sx, sy),
-                                        size = Size(sw, sh),
-                                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
-                                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx())
-                                    )
+                                    cache.rect.set(sx, sy, sx + sw, sy + sh)
+                                    cache.fillPaint.color = 0x33818CF8
+                                    c.drawRoundRect(cache.rect, corner2, corner2, cache.fillPaint)
+                                    cache.strokePaint.color = 0x66818CF8
+                                    cache.strokePaint.strokeWidth = pad2 * 0.5f
+                                    c.drawRoundRect(cache.rect, corner2, corner2, cache.strokePaint)
                                 }
                                 else -> {}
                             }
                         }
+                        c.restore()
+                        cache.updateKey(wPx, hPx, vp.pageId, pw, ph, contentVersion, items.size, bgBitmap, isDark)
+                        cache.imageBitmap = bmp.asImageBitmap()
                     }
+
+                    cache.imageBitmap?.let { drawImage(it) }
 
                     // Render active viewport box
                     val vpLeft = ox + (vp.viewLeft * scale).coerceIn(0f, pw * scale)
@@ -2766,13 +2732,6 @@ val HelpIcon: ImageVector by lazy {
     ).build()
 }
 
-val TargetFitIcon: ImageVector by lazy {
-    ImageVector.Builder("TargetFit", 24.dp, 24.dp, 24f, 24f).addPath(
-        pathData = PathParser().parsePathString("M12,8c-2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4 -1.79,-4 -4,-4zm0,6c-1.1,0 -2,-0.9 -2,-2s0.9,-2 2,-2 2,0.9 2,2 -0.9,2 -2,2z M5,15H3v4c0,1.1 0.9,2 2,2h4v-2H5v-4zM5,5h4V3H5c-1.1,0 -2,0.9 -2,2v4h2V5zm14,-2h-4v2h4v4h2V5c0,-1.1 -0.9,-2 -2,-2zm0,16h-4v2h4c1.1,0 2,-0.9 2,-2v-4h-2v4z").toNodes(),
-        fill = SolidColor(Color.Black),
-    ).build()
-}
-
 val ReadingBookIcon: ImageVector by lazy {
     ImageVector.Builder("ReadingBook", 24.dp, 24.dp, 24f, 24f).addPath(
         pathData = PathParser().parsePathString("M18,2H6c-1.1,0 -2,0.9 -2,2v16c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM6,4h5v8l-2.5,-1.5L6,12V4z").toNodes(),
@@ -2790,6 +2749,16 @@ val StylusPenIcon: ImageVector by lazy {
 val LayersGridIcon: ImageVector by lazy {
     ImageVector.Builder("LayersGrid", 24.dp, 24.dp, 24f, 24f).addPath(
         pathData = PathParser().parsePathString("M11.99,18.54l-7.37,-5.73L3,14.07l9,7 9,-7 -1.63,-1.27 -7.38,5.74zM12,16l7.36,-5.73L21,9.07l-9,-7 -9,7 1.63,1.27L12,16z").toNodes(),
+        fill = SolidColor(Color.Black),
+    ).build()
+}
+
+val AddPageIcon: ImageVector by lazy {
+    ImageVector.Builder("AddPage", 24.dp, 24.dp, 24f, 24f).addPath(
+        pathData = PathParser().parsePathString(
+            "M17,19H5V7h7V5H5C3.9,5 3,5.9 3,7v12c0,1.1 0.9,2 2,2h12c1.1,0 2,-0.9 2,-2v-7h-2V19z " +
+                "M19,2h-2v3h-3v2h3v3h2V7h3V5h-3V2z"
+        ).toNodes(),
         fill = SolidColor(Color.Black),
     ).build()
 }
