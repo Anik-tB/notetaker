@@ -32,13 +32,29 @@
   const $ = id => document.getElementById(id);
   const canvas = $("board");
   const ctx = canvas.getContext("2d");
+  const overlay = $("overlay");
+  const octx = overlay ? overlay.getContext("2d") : ctx;
 
   // ------------------------------------------------------------------ helpers
 
+  const memStore = new Map();
   const store = {
-    get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } },
-    del(k) { try { localStorage.removeItem(k); } catch { } },
+    get(k, d) {
+      try { const v = localStorage.getItem(k); if (v != null) return JSON.parse(v); } catch { }
+      try { const v = sessionStorage.getItem(k); if (v != null) return JSON.parse(v); } catch { }
+      return memStore.has(k) ? memStore.get(k) : d;
+    },
+    set(k, v) {
+      memStore.set(k, v);
+      const s = JSON.stringify(v);
+      try { localStorage.setItem(k, s); } catch { /* private mode */ }
+      try { sessionStorage.setItem(k, s); } catch { }
+    },
+    del(k) {
+      memStore.delete(k);
+      try { localStorage.removeItem(k); } catch { }
+      try { sessionStorage.removeItem(k); } catch { }
+    },
   };
   const ALPHA = "abcdefghjkmnpqrstuvwxyz23456789";
   const randomKey = n => { const a = new Uint32Array(n); crypto.getRandomValues(a); return [...a].map(v => ALPHA[v % ALPHA.length]).join(""); };
@@ -116,20 +132,30 @@
 
   const auth = {
     session: store.get("nt.session", null),
+    _refreshing: null,
     get user() {
-      const s = this.session; if (!s) return null;
+      const s = this.session; if (!s || !s.access_token) return null;
       try {
-        const p = JSON.parse(atob(s.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+        let b64 = s.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4) b64 += "=";
+        const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        const p = JSON.parse(new TextDecoder().decode(bytes));
         const md = p.user_metadata || {};
         return { id: p.sub, email: p.email, name: md.full_name || md.name || (p.email || "").split("@")[0], avatar: md.avatar_url || md.picture || "" };
       } catch { return null; }
     },
     token() { return this.session ? this.session.access_token : null; },
     save(s) { this.session = s; if (s) store.set("nt.session", s); else store.del("nt.session"); },
+    _baseUrl() {
+      const path = location.pathname === "/index.html" ? "/" : location.pathname;
+      return location.origin + path;
+    },
     signIn() {
-      store.set("nt.afterLogin", location.hash.slice(1));
-      const back = location.origin + location.pathname;
-      location.href = `${API}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(back)}`;
+      if (!API || !KEY) { toast("Backend not connected in web/config.js", 3000); return; }
+      store.del("nt.appAuth");
+      const curHash = location.hash.slice(1);
+      store.set("nt.afterLogin", /^(access_token|error|error_description)=/.test(curHash) ? "" : curHash);
+      location.href = `${API}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(this._baseUrl())}`;
     },
     signOut() {
       const t = this.token();
@@ -137,29 +163,88 @@
       this.save(null); store.del("nt.guest");
       location.hash = ""; location.reload();
     },
+    /** Handles browser-mediated sign-in launched from the Android Pad app. */
+    handleAppAuth() {
+      const q = new URLSearchParams(location.search);
+      const h = new URLSearchParams(location.hash.slice(1));
+      const hasCallback = !!(h.get("access_token") || h.get("error") || h.get("error_description") || q.get("error") || q.get("error_description"));
+      const appAuthAt = Number(store.get("nt.appAuth", 0) || 0);
+      const isAppFlow = q.get("app_auth") === "1" || (hasCallback && appAuthAt > 0 && Date.now() - appAuthAt < 10 * 60 * 1000);
+      if (!isAppFlow) {
+        if (!hasCallback) store.del("nt.appAuth");
+        return false;
+      }
+      if (!hasCallback) {
+        if (!API || !KEY) { toast("Backend not connected in web/config.js", 4000); return false; }
+        store.set("nt.appAuth", Date.now());
+        const back = this._baseUrl() + "?app_auth=1";
+        location.replace(`${API}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(back)}`);
+        return true;
+      }
+      store.del("nt.appAuth");
+      history.replaceState(null, "", location.pathname);
+      const out = new URLSearchParams();
+      out.set("nt_auth", "1");
+      for (const k of ["access_token", "refresh_token", "expires_in", "expires_at", "token_type"]) {
+        const v = h.get(k);
+        if (v) out.set(k, v);
+      }
+      const err = h.get("error_description") || h.get("error") || q.get("error_description") || q.get("error");
+      if (err) out.set("error_description", err);
+      const deepLink = "notetaker://live/auth#" + out.toString();
+      $("home").classList.add("hidden");
+      $("editor").classList.add("hidden");
+      const m = $("modal"), card = $("modal-card");
+      card.className = "card";
+      card.innerHTML = err
+        ? `<h3>Sign-in failed</h3><p>${esc(err)}</p><div class="row end"><a class="btn primary" style="text-decoration:none" href="${esc(deepLink)}">Return to NoteTaker</a></div>`
+        : `<h3>Signed in to NoteTaker</h3><p>Tap below if the NoteTaker app didn't open automatically.</p><div class="row end"><a class="btn primary" style="text-decoration:none" href="${esc(deepLink)}">Open NoteTaker App</a></div>`;
+      m.onclick = null;
+      m.classList.remove("hidden");
+      location.replace(deepLink);
+      return true;
+    },
     /** Called on load: picks up the tokens Supabase puts in the URL after the Google redirect. */
     fromRedirect() {
       const h = new URLSearchParams(location.hash.slice(1));
-      if (h.get("error_description")) { const e = h.get("error_description"); history.replaceState(null, "", location.pathname); return e; }
-      if (!h.get("access_token")) return null;
-      this.save({ access_token: h.get("access_token"), refresh_token: h.get("refresh_token"), expires_at: Date.now() / 1000 + Number(h.get("expires_in") || 3600) });
+      const q = new URLSearchParams(location.search);
+      const err = h.get("error_description") || h.get("error") || q.get("error_description") || q.get("error");
+      if (err) {
+        const code = store.get("nt.afterLogin", ""); store.del("nt.afterLogin");
+        history.replaceState(null, "", location.pathname + (code ? "#" + code : ""));
+        return err;
+      }
+      const at = h.get("access_token");
+      if (!at) return null;
+      const expAt = Number(h.get("expires_at")) || (Date.now() / 1000 + Number(h.get("expires_in") || 3600));
+      this.save({ access_token: at, refresh_token: h.get("refresh_token") || "", expires_at: expAt });
       const code = store.get("nt.afterLogin", ""); store.del("nt.afterLogin");
       history.replaceState(null, "", location.pathname + (code ? "#" + code : ""));
       return null;
     },
     async refresh(force) {
+      if (this._refreshing) return this._refreshing;
       const s = this.session; if (!s) return;
       if (!force && s.expires_at - Date.now() / 1000 > 120) return;
-      try {
-        const r = await fetch(`${API}/auth/v1/token?grant_type=refresh_token`, {
-          method: "POST", headers: { apikey: KEY, "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: s.refresh_token }),
-        });
-        if (r.status === 400 || r.status === 401) { this.save(null); return; }
-        if (!r.ok) return;
-        const j = await r.json();
-        this.save({ access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() / 1000 + (j.expires_in || 3600) });
-        if (channel) channel.updateToken(j.access_token);
-      } catch { /* offline: try later */ }
+      if (!s.refresh_token) {
+        if (s.expires_at <= Date.now() / 1000) this.save(null);
+        return;
+      }
+      this._refreshing = (async () => {
+        try {
+          const r = await fetch(`${API}/auth/v1/token?grant_type=refresh_token`, {
+            method: "POST", headers: { apikey: KEY, "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: s.refresh_token }),
+          });
+          if (r.status === 400 || r.status === 401) { this.save(null); return; }
+          if (!r.ok) return;
+          const j = await r.json();
+          const expAt = Number(j.expires_at) || (Date.now() / 1000 + (j.expires_in || 3600));
+          this.save({ access_token: j.access_token, refresh_token: j.refresh_token || s.refresh_token, expires_at: expAt });
+          if (channel) channel.updateToken(j.access_token);
+          if (userChannel) userChannel.updateToken(j.access_token);
+        } catch { /* offline: try later */ }
+      })().finally(() => { this._refreshing = null; });
+      return this._refreshing;
     },
   };
 
@@ -351,6 +436,11 @@
     const u = auth.user;
     me.name = u ? u.name : store.get("nt.name", "Guest");
     me.avatar = u ? u.avatar : "";
+    const ma = $("menu-account");
+    if (ma) {
+      const lbl = ma.querySelector(".menu-account-label");
+      if (lbl) lbl.textContent = u ? `Sign out (${u.name})` : "Sign in with Google";
+    }
   }
 
   // ================================================================== HOME
@@ -672,8 +762,8 @@
     if (!e) {
       e = { img: new Image(), ok: false, failed: false, waiting: new Set() };
       e.img.crossOrigin = "anonymous";
-      e.img.onload = () => { e.ok = true; e.waiting.forEach(k => invalidate(k, -1e9, 1e9)); e.waiting.clear(); render(); };
-      e.img.onerror = () => { e.failed = true; e.waiting.forEach(k => invalidate(k, -1e9, 1e9)); e.waiting.clear(); render(); };
+      e.img.onload = () => { e.ok = true; clearSelCache(); e.waiting.forEach(k => invalidate(k, -1e9, 1e9)); e.waiting.clear(); render(); };
+      e.img.onerror = () => { e.failed = true; clearSelCache(); e.waiting.forEach(k => invalidate(k, -1e9, 1e9)); e.waiting.clear(); render(); };
       e.img.src = url;
       images.set(url, e);
     }
@@ -1217,11 +1307,16 @@
     return window.innerWidth < 680 ? 104 : 76;
   }
 
+  let canvasRect = null;
+  function getCanvasRect() { return canvasRect || (canvasRect = canvas.getBoundingClientRect()); }
   function resize() {
     const inset = topInset();
     const anchor = H ? (camY + (H + inset) / 2) / zoom : 0;
     W = window.innerWidth; H = window.innerHeight; dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    if (overlay) { overlay.width = canvas.width; overlay.height = canvas.height; }
+    canvasRect = null;
+    snapState.gen = -1;
     updateFit();
     camY = anchor * zoom - (H + topInset()) / 2;
     bgGen++;
@@ -1293,7 +1388,7 @@
     zoom = nz; zoomFactor = zoom / fitZoom;
   }
   function moved() {
-    gesturing = true; clampCam(); if (editing) placeTextInput(false); render(); updatePageLabel(); placeSelbar();
+    gesturing = true; clampCam(); if (editing) placeTextInput(false); render(); updatePageLabel(); placeSelbar(); scheduleMinimap();
     clearTimeout(settleTimer); settleTimer = setTimeout(() => { gesturing = false; render(); }, 160);
   }
   function updatePageLabel() {
@@ -1322,9 +1417,45 @@
 
   const caches = new Map(); // pageKey -> {key, h, tiles: Map(i -> tile)}
   let frame = 0, bgGen = 0;
-  const bgSnap = document.createElement("canvas");
-  const bgSnapCtx = bgSnap.getContext("2d");
   let snapState = { w: 0, h: 0, dpr: 0, camX: NaN, camY: NaN, zoom: NaN, gen: -1 };
+  const SHADOW_PAD = 32, SHADOW_CORNER = 16, SHADOW_SZ = 96;
+  const shadowSprites = { light: null, dark: null };
+  function getShadowSprite(isDarkDesk) {
+    const key = isDarkDesk ? "dark" : "light";
+    if (shadowSprites[key]) return shadowSprites[key];
+    const c = document.createElement("canvas");
+    c.width = c.height = SHADOW_SZ;
+    const g = c.getContext("2d");
+    g.shadowColor = isDarkDesk ? "rgba(0, 0, 0, 1)" : "rgba(15, 23, 42, 1)";
+    g.shadowBlur = 16;
+    g.shadowOffsetX = 0;
+    g.shadowOffsetY = 0;
+    g.fillStyle = "#000";
+    g.beginPath();
+    g.roundRect(SHADOW_PAD, SHADOW_PAD, SHADOW_CORNER * 2, SHADOW_CORNER * 2, SHADOW_CORNER);
+    g.fill();
+    return (shadowSprites[key] = c);
+  }
+  function drawSmoothPageShadow(c, sx, sy, pw, ph, pr, spread, dy, alpha, isDarkDesk) {
+    if (alpha <= 0 || pw <= 2 || ph <= 2) return;
+    const bmp = getShadowSprite(isDarkDesk);
+    const p = SHADOW_PAD, cn = SHADOW_CORNER, sz = SHADOW_SZ, pc = p + cn;
+    const r = Math.min(pr, pw / 2, ph / 2);
+    const oy = Math.min(r * 0.8, dy);
+    c.save();
+    c.globalAlpha = alpha;
+    c.drawImage(bmp, 0, 0, pc, pc, sx - spread, sy - spread + oy, r + spread, r + spread);
+    if (pw > 2 * r) c.drawImage(bmp, pc, 0, sz - 2 * pc, pc, sx + r, sy - spread + oy, pw - 2 * r, r + spread);
+    c.drawImage(bmp, sz - pc, 0, pc, pc, sx + pw - r, sy - spread + oy, r + spread, r + spread);
+    if (ph > 2 * r) {
+      c.drawImage(bmp, 0, pc, pc, sz - 2 * pc, sx - spread, sy + r + oy, r + spread, ph - 2 * r);
+      c.drawImage(bmp, sz - pc, pc, pc, sz - 2 * pc, sx + pw - r, sy + r + oy, r + spread, ph - 2 * r);
+    }
+    c.drawImage(bmp, 0, sz - pc, pc, pc, sx - spread, sy + ph - r + oy, r + spread, r + spread);
+    if (pw > 2 * r) c.drawImage(bmp, pc, sz - pc, sz - 2 * pc, pc, sx + r, sy + ph - r + oy, pw - 2 * r, r + spread);
+    c.drawImage(bmp, sz - pc, sz - pc, pc, pc, sx + pw - r, sy + ph - r + oy, r + spread, r + spread);
+    c.restore();
+  }
   function pageCache(page) {
     const k = `${page.tpl}|${page.paper}|${page.w}|${page.bg || ""}`;
     let pc = caches.get(page.key);
@@ -1380,8 +1511,16 @@
   // ------------------------------------------------------------------ frame
 
   const isEditing = () => { const ed = $("editor"); return !!(ed && !ed.classList.contains("hidden")); };
-  let pending = false;
-  function render() { if (!pending && (code || isEditing())) { pending = true; requestAnimationFrame(draw); } }
+  let boardDirty = true, overlayDirty = true, pending = false;
+  function scheduleFrame() { if (!pending && (code || isEditing())) { pending = true; requestAnimationFrame(draw); } }
+  function render() { boardDirty = true; overlayDirty = true; scheduleFrame(); }
+  function renderOverlay() { overlayDirty = true; scheduleFrame(); }
+  let minimapRaf = 0;
+  function scheduleMinimap() {
+    const mmBox = $("minimap");
+    if (!mmBox || mmBox.classList.contains("hidden") || minimapRaf) return;
+    minimapRaf = requestAnimationFrame(() => { minimapRaf = 0; renderMinimap(); });
+  }
   const deskColor = () => getComputedStyle(document.documentElement).getPropertyValue("--desk").trim() || "#e9eaed";
   let desk = "#e9eaed";
 
@@ -1408,19 +1547,13 @@
       const k = Math.min(1, (now - anim.t0) / 380), e = 1 - Math.pow(1 - k, 3);
       camY = anim.from + (anim.to - anim.from) * e;
       camX = anim.fromX + (anim.toX - anim.fromX) * e; clampCam();
-      if (k >= 1) anim = null; else render();
+      if (k >= 1) anim = null; else { boardDirty = true; overlayDirty = true; scheduleFrame(); }
       updatePageLabel(); placeSelbar();
     }
     const staticOk = !anim && snapState.w === canvas.width && snapState.h === canvas.height && snapState.dpr === dpr
       && snapState.camX === camX && snapState.camY === camY && snapState.zoom === zoom && snapState.gen === bgGen;
-    if (staticOk) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(bgSnap, 0, 0);
-    } else {
-      if (bgSnap.width !== canvas.width || bgSnap.height !== canvas.height) {
-        bgSnap.width = canvas.width; bgSnap.height = canvas.height;
-      }
-      const bc = bgSnapCtx;
+    if (!staticOk) {
+      const bc = ctx;
       bc.setTransform(dpr, 0, 0, dpr, 0, 0);
       bc.fillStyle = canvasBg || desk; bc.fillRect(0, 0, W, H);
       const target = Math.min(zoom * dpr, MAX_SCALE);
@@ -1440,27 +1573,15 @@
         const isDarkDesk = isColorDark(deskCol);
         const isDarkPaper = isDark(p.paper);
 
-        // Smooth physical drop shadow (ambient contact halo + directional elevation)
-        bc.save();
-        // Pass 1: Ambient soft halo around all 4 edges
-        bc.shadowColor = isDarkDesk ? "rgba(0, 0, 0, 0.45)" : "rgba(15, 23, 42, 0.08)";
-        bc.shadowBlur = Math.max(6, Math.min(14 * zoom, 24));
-        bc.shadowOffsetX = 0;
-        bc.shadowOffsetY = Math.max(1, 1.5 * zoom);
+        // Fast 9-slice physical drop shadow (ambient halo + directional elevation)
+        drawSmoothPageShadow(bc, sx, sy, pw, ph, pr, Math.max(6, Math.min(14 * zoom, 24)), Math.max(1, 1.5 * zoom), isDarkDesk ? 0.42 : 0.08, isDarkDesk);
+        drawSmoothPageShadow(bc, sx, sy, pw, ph, pr, Math.max(10, Math.min(28 * zoom, 44)), Math.max(3, 4.5 * zoom), isDarkDesk ? 0.34 : 0.12, isDarkDesk);
+
+        // Paper base fill
         bc.fillStyle = paperCol;
         bc.beginPath();
         bc.roundRect(sx, sy, pw, ph, pr);
         bc.fill();
-
-        // Pass 2: Directional elevation shadow casting downward
-        bc.shadowColor = isDarkDesk ? "rgba(0, 0, 0, 0.35)" : "rgba(15, 23, 42, 0.12)";
-        bc.shadowBlur = Math.max(10, Math.min(28 * zoom, 44));
-        bc.shadowOffsetX = 0;
-        bc.shadowOffsetY = Math.max(3, 4.5 * zoom);
-        bc.beginPath();
-        bc.roundRect(sx, sy, pw, ph, pr);
-        bc.fill();
-        bc.restore();
 
         // Rounded clipping boundary so paper, template grids, and tiles respect the rounded corners
         bc.save();
@@ -1479,7 +1600,7 @@
           if ((!t.canvas || !t.valid || (off && !gesturing)) && budgetLeft) {
             renderTile(t, p, i, j, target);
             if (performance.now() - t0 > 12) budgetLeft = false;
-          } else if (!t.canvas || !t.valid || off) { needsMoreTiles = true; render(); }
+          } else if (!t.canvas || !t.valid || off) { needsMoreTiles = true; }
           t.used = frame;
           if (t.canvas) {
             const bh = Math.min(TILE, p.h - i * TILE), bw = Math.min(TILE_W, p.w - j * TILE_W);
@@ -1502,15 +1623,24 @@
         bc.stroke();
         bc.restore();
       }
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(bgSnap, 0, 0);
       if (!anim && !needsMoreTiles) {
         snapState = { w: canvas.width, h: canvas.height, dpr, camX, camY, zoom, gen: bgGen };
+        boardDirty = false;
       } else {
         snapState.gen = -1;
+        if (needsMoreTiles) { boardDirty = true; scheduleFrame(); }
       }
+    } else {
+      boardDirty = false;
     }
-    drawOverlay(now);
+    if (overlayDirty || !staticOk || !overlay) {
+      overlayDirty = false;
+      if (overlay) {
+        octx.setTransform(1, 0, 0, 1, 0, 0);
+        octx.clearRect(0, 0, overlay.width, overlay.height);
+      }
+      drawOverlay(now);
+    }
     if (frame % 30 === 0) evictTiles();
   }
   /** Drops off-screen tiles, oldest first, once their pixels pass the budget (or after a while unused). */
@@ -1526,38 +1656,38 @@
       e.pc.tiles.delete(e.i); px -= e.n;
     }
   }
-  function withPage(key, fn) {
+  function withPage(key, fn, c = octx) {
     const s = slotOf(key); if (!s) return;
-    ctx.save();
-    ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * (s.left * zoom - camX), dpr * (s.top * zoom - camY));
-    fn(s); ctx.restore();
+    c.save();
+    c.setTransform(dpr * zoom, 0, 0, dpr * zoom, dpr * (s.left * zoom - camX), dpr * (s.top * zoom - camY));
+    fn(s); c.restore();
   }
-  function drawPolyline(key, k, color, size, pts) {
+  function drawPolyline(key, k, color, size, pts, c = octx) {
     if (pts.length < 2) return;
     withPage(key, () => {
-      ctx.strokeStyle = css(color, paintAlpha(k));
-      ctx.lineWidth = (k === K.FOUNTAIN || k === K.PENCIL) ? size * 0.8 : size;
-      ctx.lineCap = "round"; ctx.lineJoin = "round";
-      if (k === K.DASHED) ctx.setLineDash([size * 3, size * 2.5]);
-      ctx.beginPath();
+      c.strokeStyle = css(color, paintAlpha(k));
+      c.lineWidth = (k === K.FOUNTAIN || k === K.PENCIL) ? size * 0.8 : size;
+      c.lineCap = "round"; c.lineJoin = "round";
+      if (k === K.DASHED) c.setLineDash([size * 3, size * 2.5]);
+      c.beginPath();
       if (pts.length === 2) {
-        ctx.moveTo(pts[0], pts[1]);
-        ctx.lineTo(pts[0] + 0.1, pts[1]);
+        c.moveTo(pts[0], pts[1]);
+        c.lineTo(pts[0] + 0.1, pts[1]);
       } else if (pts.length === 4) {
-        ctx.moveTo(pts[0], pts[1]);
-        ctx.lineTo(pts[2], pts[3]);
+        c.moveTo(pts[0], pts[1]);
+        c.lineTo(pts[2], pts[3]);
       } else {
-        ctx.moveTo(pts[0], pts[1]);
+        c.moveTo(pts[0], pts[1]);
         let i = 2;
         for (; i < pts.length - 2; i += 2) {
           const xc = (pts[i] + pts[i + 2]) / 2;
           const yc = (pts[i + 1] + pts[i + 3]) / 2;
-          ctx.quadraticCurveTo(pts[i], pts[i + 1], xc, yc);
+          c.quadraticCurveTo(pts[i], pts[i + 1], xc, yc);
         }
-        ctx.lineTo(pts[i], pts[i + 1]);
+        c.lineTo(pts[i], pts[i + 1]);
       }
-      ctx.stroke();
-    });
+      c.stroke();
+    }, c);
   }
 
   function drawLiveStroke(c, local) {
@@ -1657,90 +1787,101 @@
       }
       c.stroke();
       c.restore();
-    });
+    }, c);
   }
 
   function drawOverlay(now) {
     // my stroke / shape in progress
     if (local) {
       withPage(local.page, () => {
-        drawLiveStroke(ctx, local);
-      });
+        drawLiveStroke(octx, local);
+      }, octx);
     }
-    if (shapeDraft) drawShapeDraft(ctx, shapeDraft);
+    if (shapeDraft) drawShapeDraft(octx, shapeDraft);
     if (connDraft) withPage(connDraft.key, () => {
-      if (connDraft.target) { const b = connDraft.target.b; ctx.strokeStyle = "#2f6bff"; ctx.lineWidth = 2 / zoom; ctx.setLineDash([5 / zoom, 4 / zoom]); ctx.strokeRect(b.x0 - 8, b.y0 - 8, b.x1 - b.x0 + 16, b.y1 - b.y0 + 16); ctx.setLineDash([]); }
-      drawConnector(ctx, draftConnEnds(connDraft), hexToArgb(penColor), Math.max(2, Math.min(penSize, 8)), 1);
-    });
+      if (connDraft.target) { const b = connDraft.target.b; octx.strokeStyle = "#2f6bff"; octx.lineWidth = 2 / zoom; octx.setLineDash([5 / zoom, 4 / zoom]); octx.strokeRect(b.x0 - 8, b.y0 - 8, b.x1 - b.x0 + 16, b.y1 - b.y0 + 16); octx.setLineDash([]); }
+      drawConnector(octx, draftConnEnds(connDraft), hexToArgb(penColor), Math.max(2, Math.min(penSize, 8)), 1);
+    }, octx);
     if (frameDraft) withPage(frameDraft.key, () => {
       const a = frameDraft.a, b = frameDraft.b;
-      ctx.fillStyle = "rgba(255,255,255,0.6)"; ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
-      ctx.strokeStyle = "#2f6bff"; ctx.lineWidth = 2 / zoom; ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
-    });
-    drawVoteBadges();
-    drawUploads();
+      octx.fillStyle = "rgba(255,255,255,0.6)"; octx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+      octx.strokeStyle = "#2f6bff"; octx.lineWidth = 2 / zoom; octx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    }, octx);
+    drawVoteBadges(octx);
+    drawUploads(octx);
     // floating reactions (everyone's), rising and fading out
     for (let i = floats.length - 1; i >= 0; i--) {
       const f = floats[i], k = (now - f.t0) / 1800, s = slotOf(f.pg);
       if (k >= 1 || !s) { floats.splice(i, 1); continue; }
       const p = toScreen(s, f.x, f.y);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.globalAlpha = Math.min(1, (1 - k) * 2);
-      ctx.font = EMOJI_FONT(46); ctx.textAlign = "center"; ctx.fillText(f.e, p.x + Math.sin(k * 9) * 12, p.y - k * 170);
-      ctx.font = "bold 12px system-ui"; ctx.fillStyle = "#666"; if (f.n && f.u !== me.id) ctx.fillText(f.n.split(" ")[0], p.x, p.y - k * 170 + 28);
-      ctx.globalAlpha = 1; ctx.textAlign = "start";
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.globalAlpha = Math.min(1, (1 - k) * 2);
+      octx.font = EMOJI_FONT(46); octx.textAlign = "center"; octx.fillText(f.e, p.x + Math.sin(k * 9) * 12, p.y - k * 170);
+      octx.font = "bold 12px system-ui"; octx.fillStyle = "#666"; if (f.n && f.u !== me.id) octx.fillText(f.n.split(" ")[0], p.x, p.y - k * 170 + 28);
+      octx.globalAlpha = 1; octx.textAlign = "start";
     }
-    if (floats.length) render();
-    // lasso path
-    if (lasso && lasso.pts.length > 2) withPage(lasso.key, () => {
-      ctx.beginPath(); ctx.moveTo(lasso.pts[0], lasso.pts[1]);
-      for (let i = 2; i < lasso.pts.length; i += 2) ctx.lineTo(lasso.pts[i], lasso.pts[i + 1]);
-      ctx.lineWidth = 1.6 / zoom; ctx.setLineDash([6 / zoom, 6 / zoom]); ctx.strokeStyle = "#2f6bff"; ctx.stroke();
-      ctx.fillStyle = "rgba(47,107,255,0.06)"; ctx.fill();
-    });
+    if (floats.length) renderOverlay();
+    // marquee selection box over empty paper
+    if (marquee && marquee.active) {
+      const sx0 = marquee.startDocX * zoom - camX, sy0 = marquee.startDocY * zoom - camY;
+      const x0 = Math.min(sx0, marquee.curScreen.x), y0 = Math.min(sy0, marquee.curScreen.y);
+      const w = Math.abs(marquee.curScreen.x - sx0), h = Math.abs(marquee.curScreen.y - sy0);
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      octx.fillStyle = "rgba(47,107,255,0.08)";
+      octx.fillRect(x0, y0, w, h);
+      octx.strokeStyle = "#2f6bff";
+      octx.lineWidth = 1.25;
+      octx.strokeRect(x0, y0, w, h);
+    }
     // selection
     if (sel) {
       const page = pageByKey(sel.key);
       if (sel.dragging && page) withPage(sel.key, () => {
         const m = sel.m, dark = isDark(page.paper);
-        ctx.translate(m.ox + m.dx, m.oy + m.dy); ctx.scale(m.s, m.s); ctx.translate(-m.ox, -m.oy);
-        for (const it of sorted(sel.items.slice())) drawItem(ctx, it, dark);
-      });
-      if (sel.dragging && sel.m) drawMovingConns(sel.key, sel.ids, sel.m);
+        octx.translate(m.ox + m.dx, m.oy + m.dy); octx.scale(m.s, m.s); octx.translate(-m.ox, -m.oy);
+        if (sel.mode === "text-width") {
+          drawItem(octx, sel.items[0], dark);
+        } else {
+          const sc = getSelCache(page, sel.mode);
+          if (sc) octx.drawImage(sc.canvas, sc.x0, sc.y0, sc.w, sc.h);
+          else for (const it of getSelSorted()) drawItem(octx, it, dark);
+        }
+      }, octx);
+      if (sel.dragging && sel.m) drawMovingConns(sel.key, sel.ids, sel.m, octx);
       const r = selScreenRect();
       if (r) {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = "rgba(47,107,255,0.07)"; ctx.fillRect(r.x, r.y, r.w, r.h);
-        ctx.setLineDash([8, 5]); ctx.strokeStyle = "#2f6bff"; ctx.lineWidth = 1.5; ctx.strokeRect(r.x, r.y, r.w, r.h); ctx.setLineDash([]);
+        octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        octx.fillStyle = "rgba(47,107,255,0.07)"; octx.fillRect(r.x, r.y, r.w, r.h);
+        octx.setLineDash([8, 5]); octx.strokeStyle = "#2f6bff"; octx.lineWidth = 1.5; octx.strokeRect(r.x, r.y, r.w, r.h); octx.setLineDash([]);
         const isSingleText = sel.items.length === 1 && sel.items[0].data.t === "text";
         if (isSingleText) {
           // Pill handle on the middle-right for horizontal width / reflow
           const cy = r.y + r.h / 2;
           const pw = 6, ph = 22;
-          ctx.beginPath();
-          if (ctx.roundRect) ctx.roundRect(r.x + r.w - pw / 2, cy - ph / 2, pw, ph, 3);
-          else ctx.rect(r.x + r.w - pw / 2, cy - ph / 2, pw, ph);
-          ctx.fillStyle = "#2f6bff"; ctx.fill();
-          ctx.beginPath();
-          if (ctx.roundRect) ctx.roundRect(r.x + r.w - pw / 2 + 1, cy - ph / 2 + 1, pw - 2, ph - 2, 2);
-          else ctx.rect(r.x + r.w - pw / 2 + 1, cy - ph / 2 + 1, pw - 2, ph - 2);
-          ctx.fillStyle = "#fff"; ctx.fill();
+          octx.beginPath();
+          if (octx.roundRect) octx.roundRect(r.x + r.w - pw / 2, cy - ph / 2, pw, ph, 3);
+          else octx.rect(r.x + r.w - pw / 2, cy - ph / 2, pw, ph);
+          octx.fillStyle = "#2f6bff"; octx.fill();
+          octx.beginPath();
+          if (octx.roundRect) octx.roundRect(r.x + r.w - pw / 2 + 1, cy - ph / 2 + 1, pw - 2, ph - 2, 2);
+          else octx.rect(r.x + r.w - pw / 2 + 1, cy - ph / 2 + 1, pw - 2, ph - 2);
+          octx.fillStyle = "#fff"; octx.fill();
         }
-        // Corner circular handle for uniform scaling (font size + width)
-        ctx.beginPath(); ctx.arc(r.x + r.w, r.y + r.h, 9, 0, 7); ctx.fillStyle = "#2f6bff"; ctx.fill();
-        ctx.beginPath(); ctx.arc(r.x + r.w, r.y + r.h, 5, 0, 7); ctx.fillStyle = "#fff"; ctx.fill();
+        // Corner circular handle for uniform scaling
+        octx.beginPath(); octx.arc(r.x + r.w, r.y + r.h, 9, 0, 7); octx.fillStyle = "#2f6bff"; octx.fill();
+        octx.beginPath(); octx.arc(r.x + r.w, r.y + r.h, 5, 0, 7); octx.fillStyle = "#fff"; octx.fill();
       }
     }
     // eraser ring
     if (tool === "eraser" && pointer.x != null && !panning) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.beginPath(); ctx.arc(pointer.x, pointer.y, eraserSize, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(105, 101, 219, 0.12)"; ctx.fill();
-      ctx.strokeStyle = "rgba(105, 101, 219, 0.75)"; ctx.lineWidth = 1.5; ctx.stroke();
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      octx.beginPath(); octx.arc(pointer.x, pointer.y, eraserSize, 0, Math.PI * 2);
+      octx.fillStyle = "rgba(105, 101, 219, 0.12)"; octx.fill();
+      octx.strokeStyle = "rgba(105, 101, 219, 0.75)"; octx.lineWidth = 1.5; octx.stroke();
     }
     // search highlight
     if (flash && now - flash.t < 1600) {
-      withPage(flash.key, () => { const b = flash.b; ctx.fillStyle = `rgba(255,214,0,${0.35 * (1 - (now - flash.t) / 1600)})`; ctx.fillRect(b.x0 - 8, b.y0 - 8, b.x1 - b.x0 + 16, b.y1 - b.y0 + 16); });
-      render();
+      withPage(flash.key, () => { const b = flash.b; octx.fillStyle = `rgba(255,214,0,${0.35 * (1 - (now - flash.t) / 1600)})`; octx.fillRect(b.x0 - 8, b.y0 - 8, b.x1 - b.x0 + 16, b.y1 - b.y0 + 16); }, octx);
+      renderOverlay();
     }
     // collaborators
     let animating = false;
@@ -1754,40 +1895,40 @@
         // ease toward the latest transform so 25 updates/s look like 60 fps
         for (const k of ["s", "ox", "oy", "dx", "dy"]) { sh[k] += (m[k] - sh[k]) * 0.4; if (Math.abs(m[k] - sh[k]) > 0.05) animating = true; }
         if (page && isSlotVisible(slotOf(peer.mv.pg))) withPage(peer.mv.pg, () => {
-          ctx.translate(sh.ox + sh.dx, sh.oy + sh.dy); ctx.scale(sh.s, sh.s); ctx.translate(-sh.ox, -sh.oy);
+          octx.translate(sh.ox + sh.dx, sh.oy + sh.dy); octx.scale(sh.s, sh.s); octx.translate(-sh.ox, -sh.oy);
           const list = [...peer.mv.ids].map(id => pageItems(peer.mv.pg).get(id)).filter(Boolean);
-          for (const it of sorted(list)) drawItem(ctx, it, isDark(page.paper));
+          for (const it of sorted(list)) drawItem(octx, it, isDark(page.paper));
           if (list.length) {
             let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
             for (const it of list) { x0 = Math.min(x0, it.b.x0); y0 = Math.min(y0, it.b.y0); x1 = Math.max(x1, it.b.x1); y1 = Math.max(y1, it.b.y1); }
-            ctx.setLineDash([6 / zoom / sh.s, 4 / zoom / sh.s]); ctx.lineWidth = 1.5 / zoom / sh.s; ctx.strokeStyle = css(peer.c);
-            ctx.strokeRect(x0 - 6, y0 - 6, x1 - x0 + 12, y1 - y0 + 12);
+            octx.setLineDash([6 / zoom / sh.s, 4 / zoom / sh.s]); octx.lineWidth = 1.5 / zoom / sh.s; octx.strokeStyle = css(peer.c);
+            octx.strokeRect(x0 - 6, y0 - 6, x1 - x0 + 12, y1 - y0 + 12);
           }
-        });
+        }, octx);
       }
-      if (peer.sh && isSlotVisible(slotOf(peer.sh.pg))) for (const st of peer.sh.st || []) drawPolyline(peer.sh.pg, peer.sh.kd, peer.sh.c, peer.sh.sz, st);
-      if (peer.mv && isSlotVisible(slotOf(peer.mv.pg))) drawMovingConns(peer.mv.pg, peer.mv.ids, peer.mv.shown);
-      if (peer.cn && isSlotVisible(slotOf(peer.cn.pg))) withPage(peer.cn.pg, () => drawConnector(ctx, { ax: peer.cn.ax, ay: peer.cn.ay, bx: peer.cn.bx, by: peer.cn.by }, peer.cn.c, peer.cn.s, 1));
-      if (peer.fr && isSlotVisible(slotOf(peer.fr.pg))) withPage(peer.fr.pg, () => { ctx.strokeStyle = css(peer.c); ctx.lineWidth = 2 / zoom; ctx.setLineDash([6 / zoom, 4 / zoom]); ctx.strokeRect(peer.fr.x, peer.fr.y, peer.fr.w, peer.fr.h); });
+      if (peer.sh && isSlotVisible(slotOf(peer.sh.pg))) for (const st of peer.sh.st || []) drawPolyline(peer.sh.pg, peer.sh.kd, peer.sh.c, peer.sh.sz, st, octx);
+      if (peer.mv && isSlotVisible(slotOf(peer.mv.pg))) drawMovingConns(peer.mv.pg, peer.mv.ids, peer.mv.shown, octx);
+      if (peer.cn && isSlotVisible(slotOf(peer.cn.pg))) withPage(peer.cn.pg, () => drawConnector(octx, { ax: peer.cn.ax, ay: peer.cn.ay, bx: peer.cn.bx, by: peer.cn.by }, peer.cn.c, peer.cn.s, 1), octx);
+      if (peer.fr && isSlotVisible(slotOf(peer.fr.pg))) withPage(peer.fr.pg, () => { octx.strokeStyle = css(peer.c); octx.lineWidth = 2 / zoom; octx.setLineDash([6 / zoom, 4 / zoom]); octx.strokeRect(peer.fr.x, peer.fr.y, peer.fr.w, peer.fr.h); }, octx);
       if (peer.tx && isSlotVisible(slotOf(peer.tx.pg))) {
         const t = peer.tx, page = pageByKey(t.pg);
         if (page && t.st) withPage(t.pg, () => { // a sticky being typed on
           const ghost = { id: "", page: t.pg, data: { t: "sticky", x: t.x, y: t.y, w: t.w, h: t.h, c: t.c, s: t.ss || 20, f: t.f, v: t.v || "" } };
-          measure(ghost); drawItem(ctx, ghost, false);
-          ctx.setLineDash([6 / zoom, 4 / zoom]); ctx.lineWidth = 2 / zoom; ctx.strokeStyle = css(peer.c); ctx.strokeRect(t.x - 3, t.y - 3, t.w + 6, t.h + 6);
-        });
+          measure(ghost); drawItem(octx, ghost, false);
+          octx.setLineDash([6 / zoom, 4 / zoom]); octx.lineWidth = 2 / zoom; octx.strokeStyle = css(peer.c); octx.strokeRect(t.x - 3, t.y - 3, t.w + 6, t.h + 6);
+        }, octx);
         else if (page) withPage(t.pg, () => {
           const d = { t: "text", x: t.x, y: t.y, w: t.w, s: t.s, c: t.c, b: t.b, f: t.f, v: t.v || "" };
           const lines = wrapText(d), h = Math.max(1, lines.length) * d.s * 1.35;
-          ctx.fillStyle = "rgba(255,255,255,0.75)"; ctx.fillRect(d.x - 4, d.y - 2, d.w + 8, h + 4);
-          ctx.setLineDash([6 / zoom, 4 / zoom]); ctx.lineWidth = 1.5 / zoom; ctx.strokeStyle = css(peer.c); ctx.strokeRect(d.x - 4, d.y - 2, d.w + 8, h + 4);
-          ctx.fillStyle = css(d.c); ctx.font = FONT(d); ctx.textBaseline = "alphabetic";
-          lines.forEach((ln, i) => ctx.fillText(ln, d.x, d.y + d.s * (1.0 + i * 1.35)));
+          octx.fillStyle = "rgba(255,255,255,0.75)"; octx.fillRect(d.x - 4, d.y - 2, d.w + 8, h + 4);
+          octx.setLineDash([6 / zoom, 4 / zoom]); octx.lineWidth = 1.5 / zoom; octx.strokeStyle = css(peer.c); octx.strokeRect(d.x - 4, d.y - 2, d.w + 8, h + 4);
+          octx.fillStyle = css(d.c); octx.font = FONT(d); octx.textBaseline = "alphabetic";
+          lines.forEach((ln, i) => octx.fillText(ln, d.x, d.y + d.s * (1.0 + i * 1.35)));
           if (Math.floor(now / 500) % 2) { // blinking caret after the last character
-            const last = lines[lines.length - 1] || "", cx = d.x + ctx.measureText(last).width + 2, cy = d.y + d.s * (0.15 + (lines.length - 1) * 1.35);
-            ctx.fillStyle = css(peer.c); ctx.fillRect(cx, cy, 2 / zoom, d.s * 1.05);
+            const last = lines[lines.length - 1] || "", cx = d.x + octx.measureText(last).width + 2, cy = d.y + d.s * (0.15 + (lines.length - 1) * 1.35);
+            octx.fillStyle = css(peer.c); octx.fillRect(cx, cy, 2 / zoom, d.s * 1.05);
           }
-        });
+        }, octx);
         animating = true;
       }
       for (const st of peer.strokes.values()) {
@@ -1795,7 +1936,7 @@
         st.shown = st.ended ? total : Math.min(total, st.shown + Math.max(1.5, (total - st.shown) * 0.45));
         if (st.shown < total) animating = true;
         if (isSlotVisible(slotOf(st.pg))) {
-          drawPolyline(st.pg, st.k, st.c, st.sz, st.pts.slice(0, Math.max(1, Math.floor(st.shown)) * 2));
+          drawPolyline(st.pg, st.k, st.c, st.sz, st.pts.slice(0, Math.max(1, Math.floor(st.shown)) * 2), octx);
         }
       }
       if (!peer.cur || now - peer.curAt > 6000) continue;
@@ -1805,24 +1946,19 @@
       peer.sx += (pt.x - peer.sx) * 0.45; peer.sy += (pt.y - peer.sy) * 0.45;
       if (Math.hypot(pt.x - peer.sx, pt.y - peer.sy) > 0.5) animating = true;
       if (peer.sx >= -60 && peer.sx <= W + 60 && peer.sy >= -60 && peer.sy <= H + 60) {
-        drawCursor(peer.sx, peer.sy, peer.c, peer.n);
+        drawCursor(peer.sx, peer.sy, peer.c, peer.n, octx);
       }
     }
-    if (animating) render();
-    const activelyDrawing = !!(local || shapeDraft || lasso || (sel && sel.dragging));
-    if (!activelyDrawing) {
-      renderMinimap._t = now;
-      renderMinimap();
-    }
+    if (animating) renderOverlay();
   }
-  function drawCursor(x, y, color, name) {
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 4, y + 15); ctx.lineTo(x + 7.5, y + 9.5); ctx.lineTo(x + 14, y + 8); ctx.closePath();
-    ctx.fillStyle = css(color); ctx.fill(); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
-    ctx.font = "bold 12px system-ui, sans-serif";
-    const label = name.split(" ")[0], tw = ctx.measureText(label).width;
-    ctx.beginPath(); ctx.roundRect(x + 12, y + 14, tw + 14, 20, 10); ctx.fill();
-    ctx.fillStyle = "#fff"; ctx.fillText(label, x + 19, y + 28);
+  function drawCursor(x, y, color, name, c = octx) {
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + 4, y + 15); c.lineTo(x + 7.5, y + 9.5); c.lineTo(x + 14, y + 8); c.closePath();
+    c.fillStyle = css(color); c.fill(); c.strokeStyle = "#fff"; c.lineWidth = 1.5; c.stroke();
+    c.font = "bold 12px system-ui, sans-serif";
+    const label = name.split(" ")[0], tw = c.measureText(label).width;
+    c.beginPath(); c.roundRect(x + 12, y + 14, tw + 14, 20, 10); c.fill();
+    c.fillStyle = "#fff"; c.fillText(label, x + 19, y + 28);
   }
 
   function renderMinimap() {
@@ -2079,6 +2215,7 @@
     }
     maybeGrow(key, put);
     schedulePagesPanel();
+    scheduleMinimap();
     render();
   }
   /** Infinite canvas: keep GROW_MARGIN of empty paper below and to the right of everything. */
@@ -2143,7 +2280,18 @@
 
   // ------------------------------------------------------------------ local edits, outbox, undo
 
+  let saveLocalTimer = 0, saveLocalDirty = false;
+  function scheduleSaveLocal() {
+    saveLocalDirty = true;
+    clearTimeout(saveLocalTimer);
+    saveLocalTimer = setTimeout(() => { saveLocalTimer = 0; if (saveLocalDirty) saveLocal(); }, 180);
+  }
+  function flushSaveLocal() {
+    if (saveLocalTimer) { clearTimeout(saveLocalTimer); saveLocalTimer = 0; }
+    if (saveLocalDirty) saveLocal();
+  }
   function saveLocal() {
+    saveLocalDirty = false;
     if (code) {
       const allItems = [];
       for (const [pk, pm] of items) {
@@ -2169,7 +2317,7 @@
   function commit(key, removed, added, record = true) {
     const addedIds = new Set(added.map(i => i.id));
     applyChange(key, removed.map(i => i.id), added);
-    saveLocal();
+    scheduleSaveLocal();
     if (record) { undoStack.push({ key, removed, added }); if (undoStack.length > 200) undoStack.shift(); redoStack.length = 0; }
     const del = removed.filter(i => !addedIds.has(i.id) && !isLocalImg(i));
     const sendable = added.filter(i => !isLocalImg(i));
@@ -2493,7 +2641,7 @@
   let customColors = store.get("nt.customColors", []);
   let textFont = store.get("nt.textFont", 1); // new text & sticky notes: 1 = hand-drawn (Excalifont), 0 = clean
   let eraserSize = store.get("nt.eraserSize", 20);
-  let local = null, shapeDraft = null, lasso = null, sel = null, flash = null;
+  let local = null, shapeDraft = null, marquee = null, sel = null, selPending = null, selCache = null, flash = null;
   let panning = null, spaceDown = false, sawPen = false;
   const pointer = { x: null, y: null };
   const touches = new Map();
@@ -2534,6 +2682,23 @@
     }[tool] || penCursor();
   }
 
+  function updatePropsPanel() {
+    const isEraser = tool === "eraser";
+    const hasFillable = ["shape", "sticky"].includes(tool) || (sel && sel.items.some(it => it.data.t === "sticky" || (it.data.t === "ink" && (it.data.sh || it.data.fill))));
+    const showProps = ["pen", "shape", "text", "sticky", "lasso", "eraser"].includes(tool) || !!sel;
+    const propsCard = $("props");
+    if (propsCard) {
+      propsCard.classList.toggle("hidden", !showProps);
+      const sEraser = $("sec-eraser"); if (sEraser) sEraser.classList.toggle("hidden", !isEraser);
+      const sStroke = $("sec-stroke"); if (sStroke) sStroke.classList.toggle("hidden", isEraser || (tool === "lasso" && !sel));
+      const sFill = $("sec-fill"); if (sFill) sFill.classList.toggle("hidden", isEraser || !hasFillable);
+      const sWidth = $("sec-width"); if (sWidth) sWidth.classList.toggle("hidden", isEraser);
+      const sPressure = $("sec-pressure"); if (sPressure) sPressure.classList.toggle("hidden", isEraser || tool !== "pen");
+      const sFont = $("sec-font"); if (sFont) sFont.classList.toggle("hidden", isEraser || (tool !== "text" && (!sel || !sel.items.some(it => it.data.t === "text" || it.data.t === "sticky"))));
+      const sOpacity = $("sec-opacity"); if (sOpacity) sOpacity.classList.toggle("hidden", isEraser);
+    }
+  }
+
   function setTool(t) {
     if (t !== "lasso" && sel) clearSelection();
     if (["rect", "diamond", "ellipse", "arrow", "line"].includes(t)) {
@@ -2554,20 +2719,7 @@
       b.classList.toggle("active", act);
     });
 
-    const isEraser = tool === "eraser";
-    const hasFillable = ["shape", "sticky"].includes(tool) || (sel && sel.items.some(it => it.data.t === "sticky" || (it.data.t === "ink" && (it.data.sh || it.data.fill))));
-    const showProps = ["pen", "shape", "text", "sticky", "lasso", "eraser"].includes(tool) || !!sel;
-    const propsCard = $("props");
-    if (propsCard) {
-      propsCard.classList.toggle("hidden", !showProps);
-      const sEraser = $("sec-eraser"); if (sEraser) sEraser.classList.toggle("hidden", !isEraser);
-      const sStroke = $("sec-stroke"); if (sStroke) sStroke.classList.toggle("hidden", isEraser || (tool === "lasso" && !sel));
-      const sFill = $("sec-fill"); if (sFill) sFill.classList.toggle("hidden", isEraser || !hasFillable);
-      const sWidth = $("sec-width"); if (sWidth) sWidth.classList.toggle("hidden", isEraser);
-      const sPressure = $("sec-pressure"); if (sPressure) sPressure.classList.toggle("hidden", isEraser || tool !== "pen");
-      const sFont = $("sec-font"); if (sFont) sFont.classList.toggle("hidden", isEraser || (tool !== "text" && (!sel || !sel.items.some(it => it.data.t === "text" || it.data.t === "sticky"))));
-      const sOpacity = $("sec-opacity"); if (sOpacity) sOpacity.classList.toggle("hidden", isEraser);
-    }
+    updatePropsPanel();
     updateCursor();
     $("more").classList.add("hidden");
     buildPalette(); render();
@@ -2696,7 +2848,7 @@
 
   function canvasXY(e, rect) {
     if (e.clientX !== undefined && e.clientY !== undefined) {
-      const r = rect || canvas.getBoundingClientRect();
+      const r = rect || getCanvasRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     }
     return { x: e.offsetX, y: e.offsetY };
@@ -2764,7 +2916,7 @@
     out.p.push(r1(x), r1(y), Math.round(pr * 100) / 100);
     cur = { pg: local.page, x: r1(x), y: r1(y) };
     curDirty = true;
-    render();
+    renderOverlay();
     if (channel && channel.joined && Date.now() - lastSent >= 16) tick(false);
   }
   function endStroke(cancel) {
@@ -2777,7 +2929,7 @@
         if (channel && channel.joined) tick(true);
       }
     }
-    if (!st || cancel || !st.p.length) { render(); return; }
+    if (!st || cancel || !st.p.length) { renderOverlay(); return; }
     for (let i = 7; i < st.p.length; i += 4) st.p[i] = Math.max(st.p[i - 4] + 1, st.p[i]);
     const itemData = { t: "ink", k: st.k, c: st.c, s: st.s, p: st.p };
     if (st.op !== undefined && st.op < 0.999) itemData.op = Math.round(st.op * 100) / 100;
@@ -2849,7 +3001,8 @@
   function updateShape(e) {
     if (!shapeDraft) return;
     const s = shapeDraft.slot;
-    const b = toPage(s, e.offsetX, e.offsetY);
+    const xy = canvasXY(e);
+    const b = toPage(s, xy.x, xy.y);
     shapeDraft.b = b;
     if (s.page && s.page.inf && (b.y + GROW_MARGIN > s.page.h || b.x + GROW_MARGIN > s.page.w)) {
       if (b.y + GROW_MARGIN > s.page.h) s.page.h = Math.ceil((b.y + GROW_MARGIN) / GROW_STEP) * GROW_STEP;
@@ -2860,14 +3013,14 @@
     shapeDraft.strokes = shapeDraft.polys.map(poly => poly.flat());
     cur = { pg: shapeDraft.key, x: r1(b.x), y: r1(b.y) };
     curDirty = true;
-    render();
+    renderOverlay();
   }
   function endShape() {
     const d = shapeDraft;
     shapeDraft = null;
-    if (!d || !d.polys || !d.polys.length || !d.b) { render(); return; }
+    if (!d || !d.polys || !d.polys.length || !d.b) { renderOverlay(); return; }
     const dist = Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y);
-    if (dist < 4) { render(); return; }
+    if (dist < 4) { renderOverlay(); return; }
 
     const a = d.a, b = d.b;
     let inkPoints;
@@ -2956,52 +3109,185 @@
     erasing = null;
   }
 
-  // ---------------------------------------------------------------- lasso & selection
+  // ---------------------------------------------------------------- marquee & selection
 
-  function pointInPoly(x, y, pts) {
-    let inside = false;
-    for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
-      const xi = pts[i], yi = pts[i + 1], xj = pts[j], yj = pts[j + 1];
-      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
-    }
-    return inside;
+  function segDistSq(px, py, ax, ay, bx, by) {
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    if (l2 < 1e-6) return (px - ax) * (px - ax) + (py - ay) * (py - ay);
+    const t = clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1);
+    const nx = ax + t * dx - px, ny = ay + t * dy - py;
+    return nx * nx + ny * ny;
   }
-  function finishLasso() {
-    const l = lasso; lasso = null;
-    if (!l) { render(); return; }
-    if (l.pts.length < 6 || Math.hypot(l.pts[l.pts.length - 2] - l.pts[0], l.pts[l.pts.length - 1] - l.pts[1]) < 6 && l.pts.length < 16) {
-      // a click with the lasso selects the thing under it
-      const hit = pickAt(l.slot, { x: l.pts[0], y: l.pts[1] });
-      if (hit) setSelection(l.key, [hit]); else render();
+  function clipEdge(p, q, t) {
+    if (Math.abs(p) < 1e-8) return q >= 0;
+    const r = q / p;
+    if (p < 0) { if (r > t[1]) return false; if (r > t[0]) t[0] = r; }
+    else { if (r < t[0]) return false; if (r < t[1]) t[1] = r; }
+    return true;
+  }
+  function segIntersectsBox(ax, ay, bx, by, x0, y0, x1, y1) {
+    if ((ax >= x0 && ax <= x1 && ay >= y0 && ay <= y1) || (bx >= x0 && bx <= x1 && by >= y0 && by <= y1)) return true;
+    if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) || (ay < y0 && by < y0) || (ay > y1 && by > y1)) return false;
+    const dx = bx - ax, dy = by - ay, t = [0, 1];
+    return clipEdge(-dx, ax - x0, t) && clipEdge(dx, x1 - ax, t) && clipEdge(-dy, ay - y0, t) && clipEdge(dy, y1 - ay, t);
+  }
+  function shapeEdges(d) {
+    const a = d.a, b = d.b;
+    const x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y), x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    if (d.sh === "rect") return [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]];
+    if (d.sh === "diamond") return [[cx, y0, x1, cy], [x1, cy, cx, y1], [cx, y1, x0, cy], [x0, cy, cx, y0]];
+    if (d.sh === "line") return [[a.x, a.y, b.x, b.y]];
+    if (d.sh === "arrow") {
+      const ang = Math.atan2(b.y - a.y, b.x - a.x), len = Math.hypot(b.x - a.x, b.y - a.y);
+      const L = clamp(len * 0.25, 14, 50);
+      return [
+        [a.x, a.y, b.x, b.y],
+        [b.x, b.y, b.x - L * Math.cos(ang - 0.45), b.y - L * Math.sin(ang - 0.45)],
+        [b.x, b.y, b.x - L * Math.cos(ang + 0.45), b.y - L * Math.sin(ang + 0.45)]
+      ];
+    }
+    return null;
+  }
+  function boxIntersectsItem(box, it) {
+    const b = it.b;
+    if (b.x1 < box.x0 || b.x0 > box.x1 || b.y1 < box.y0 || b.y0 > box.y1) return false;
+    if (b.x0 >= box.x0 && b.x1 <= box.x1 && b.y0 >= box.y0 && b.y1 <= box.y1) return true;
+    const d = it.data;
+    if (d.t === "frame") {
+      return box.x1 >= d.x && box.x0 <= d.x + d.w && box.y1 >= d.y - 44 && box.y0 <= d.y;
+    }
+    if (d.t === "conn") {
+      const e = it.ends || connEnds(it), r = (d.s || 3) / 2 + 4;
+      return segIntersectsBox(e.ax, e.ay, e.bx, e.by, box.x0 - r, box.y0 - r, box.x1 + r, box.y1 + r);
+    }
+    if (d.t === "ink") {
+      const r = (d.s || 4) / 2;
+      const ex0 = box.x0 - r, ey0 = box.y0 - r, ex1 = box.x1 + r, ey1 = box.y1 + r;
+      if (d.sh && d.a && d.b) {
+        const x0 = Math.min(d.a.x, d.b.x), y0 = Math.min(d.a.y, d.b.y), x1 = Math.max(d.a.x, d.b.x), y1 = Math.max(d.a.y, d.b.y);
+        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+        const filled = d.fill && d.fill !== "transparent" && d.sh !== "line" && d.sh !== "arrow";
+        if (filled) {
+          if (d.sh === "rect") return true;
+          if (d.sh === "ellipse") {
+            const rx = Math.max(0.5, (x1 - x0) / 2 + r), ry = Math.max(0.5, (y1 - y0) / 2 + r);
+            const nx = clamp(cx, box.x0, box.x1) - cx, ny = clamp(cy, box.y0, box.y1) - cy;
+            return (nx * nx) / (rx * rx) + (ny * ny) / (ry * ry) <= 1;
+          }
+          if (d.sh === "diamond") {
+            const hw = Math.max(0.5, (x1 - x0) / 2 + r), hh = Math.max(0.5, (y1 - y0) / 2 + r);
+            const px = clamp(cx, box.x0, box.x1), py = clamp(cy, box.y0, box.y1);
+            if (Math.abs(px - cx) / hw + Math.abs(py - cy) / hh <= 1) return true;
+            for (const s of shapeEdges(d)) if (segIntersectsBox(s[0], s[1], s[2], s[3], ex0, ey0, ex1, ey1)) return true;
+            return false;
+          }
+        }
+        const edges = shapeEdges(d);
+        if (edges) {
+          for (const s of edges) if (segIntersectsBox(s[0], s[1], s[2], s[3], ex0, ey0, ex1, ey1)) return true;
+          return false;
+        }
+      }
+      const p = d.p;
+      if (!p || p.length < 4) return false;
+      if (p.length < 8) return p[0] >= ex0 && p[0] <= ex1 && p[1] >= ey0 && p[1] <= ey1;
+      for (let i = 0; i + 5 < p.length; i += 4) {
+        if (segIntersectsBox(p[i], p[i + 1], p[i + 4], p[i + 5], ex0, ey0, ex1, ey1)) return true;
+      }
+      return false;
+    }
+    return true;
+  }
+  function finishMarquee(cancelled) {
+    const mq = marquee; marquee = null;
+    if (!mq || cancelled) { renderOverlay(); return; }
+    if (!mq.active) {
+      if (!mq.clearedSel) {
+        const pt = toPage(mq.slot, mq.curScreen.x, mq.curScreen.y);
+        const hit = pickAt(mq.slot, pt);
+        if (hit) { setSelection(mq.key, [hit]); return; }
+      }
+      renderOverlay();
       return;
     }
+    const ax = mq.startDocX - mq.slot.left, ay = mq.startDocY - mq.slot.top;
+    const b = toPage(mq.slot, mq.curScreen.x, mq.curScreen.y);
+    const box = { x0: Math.min(ax, b.x), y0: Math.min(ay, b.y), x1: Math.max(ax, b.x), y1: Math.max(ay, b.y) };
+    if (box.x1 - box.x0 < 1 && box.y1 - box.y0 < 1) { renderOverlay(); return; }
     const hits = [];
-    for (const it of pageItems(l.key).values()) {
+    for (const it of pageItems(mq.key).values()) {
       if (it.meta) continue;
-      const b = it.b;
-      if (pointInPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, l.pts)) { hits.push(it); continue; }
-      if (it.data.t === "ink") {
-        const p = it.data.p; let n = 0, tot = 0;
-        for (let i = 0; i < p.length; i += 8) { tot++; if (pointInPoly(p[i], p[i + 1], l.pts)) n++; }
-        if (tot && n / tot >= 0.5) hits.push(it);
-      }
+      if (boxIntersectsItem(box, it)) hits.push(it);
     }
-    if (hits.length) setSelection(l.key, hits); else render();
+    if (hits.length) setSelection(mq.key, hits); else renderOverlay();
+  }
+  function tapInsideSelection(sx, sy) {
+    if (!sel) return;
+    const ss = slotOf(sel.key); if (!ss) return;
+    const pt = toPage(ss, sx, sy);
+    const hit = pickAt(ss, pt);
+    if (!hit) return;
+    if (sel.items.length === 1 && sel.items[0].id === hit.id) return;
+    setSelection(sel.key, [hit]);
+  }
+  function clearSelCache() {
+    if (selCache && selCache.canvas) { selCache.canvas.width = 0; selCache.canvas.height = 0; }
+    selCache = null;
+  }
+  function getSelSorted() {
+    if (!sel) return [];
+    if (!sel.sorted) sel.sorted = sorted(sel.items.slice());
+    return sel.sorted;
+  }
+  function getSelCache(page, mode) {
+    if (!sel || !page || !sel.items.length) return null;
+    const dark = isDark(page.paper);
+    if (selCache && selCache.key === sel.dragKey && selCache.dark === dark) return selCache;
+    clearSelCache();
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const it of sel.items) { x0 = Math.min(x0, it.b.x0); y0 = Math.min(y0, it.b.y0); x1 = Math.max(x1, it.b.x1); y1 = Math.max(y1, it.b.y1); }
+    if (!Number.isFinite(x0)) return null;
+    const pad = 56;
+    x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+    const bw = Math.max(1, x1 - x0), bh = Math.max(1, y1 - y0);
+    const oversample = mode === "scale" ? 2.5 : 1.0;
+    const MAX_DIM = 2048;
+    const scale = Math.max(0.25, Math.min(zoom * dpr * oversample, MAX_DIM / bw, MAX_DIM / bh));
+    const cw = Math.max(1, Math.ceil(bw * scale)), ch = Math.max(1, Math.ceil(bh * scale));
+    const c = document.createElement("canvas");
+    c.width = cw; c.height = ch;
+    const g = c.getContext("2d");
+    g.setTransform(scale, 0, 0, scale, -x0 * scale, -y0 * scale);
+    for (const it of getSelSorted()) {
+      try { drawItem(g, it, dark); } catch (_) {}
+    }
+    selCache = { key: sel.dragKey, canvas: c, x0, y0, w: bw, h: bh, scale, dark };
+    return selCache;
   }
   function setSelection(key, list) {
+    clearSelCache();
+    selPending = null;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const it of list) { x0 = Math.min(x0, it.b.x0); y0 = Math.min(y0, it.b.y0); x1 = Math.max(x1, it.b.x1); y1 = Math.max(y1, it.b.y1); }
-    sel = { key, items: list, ids: new Set(list.map(i => i.id)), box: { x0, y0, x1, y1 }, dragging: false, m: null };
-    buildSelColors(); placeSelbar(); render();
+    sel = { key, items: list, ids: new Set(list.map(i => i.id)), box: { x0, y0, x1, y1 }, dragging: false, m: null, sorted: null };
+    updatePropsPanel(); buildSelColors(); placeSelbar(); renderOverlay();
   }
-  function clearSelection() { sel = null; $("selbar").classList.add("hidden"); render(); }
+  function clearSelection() {
+    clearSelCache();
+    selPending = null;
+    sel = null;
+    $("selbar").classList.add("hidden");
+    updatePropsPanel();
+    renderOverlay();
+  }
   function selScreenRect() {
     if (!sel) return null;
     const s = slotOf(sel.key); if (!s) return null;
     const m = sel.m || { s: 1, ox: 0, oy: 0, dx: 0, dy: 0 }, b = sel.box;
     const X = x => m.ox + (x - m.ox) * m.s + m.dx, Y = y => m.oy + (y - m.oy) * m.s + m.dy;
-    const a = toScreen(s, X(b.x0) - 6, Y(b.y0) - 6), c = toScreen(s, X(b.x1) + 6, Y(b.y1) + 6);
-    return { x: a.x, y: a.y, w: c.x - a.x, h: c.y - a.y };
+    const a = toScreen(s, X(b.x0), Y(b.y0)), c = toScreen(s, X(b.x1), Y(b.y1));
+    return { x: a.x - 6, y: a.y - 6, w: (c.x - a.x) + 12, h: (c.y - a.y) + 12 };
   }
   function placeSelbar() {
     const bar = $("selbar");
@@ -3043,38 +3329,58 @@
       b.onclick = () => recolorSelection(hexToArgb(c)); box.appendChild(b);
     }
   }
-  /** Topmost item under page point pt (frames only by their title or when nothing else is there). */
-  function pickAt(s, pt) {
+  /** Topmost item under page point pt (frames by header/border unless body fallback allowed). */
+  function pickAt(s, pt, opts) {
     let best = null, frame = null;
+    const headerOnly = !!(opts && opts.headerOnly);
+    const m = 8 / zoom;
     for (const it of pageItems(s.page.key).values()) {
       if (it.meta) continue;
-      const b = it.b, m = 8 / zoom;
+      const b = it.b;
       if (pt.x < b.x0 - m || pt.x > b.x1 + m || pt.y < b.y0 - m || pt.y > b.y1 + m) continue;
-      if (it.data.t === "frame") { if (pt.y < it.data.y || !frame) frame = it; if (pt.y >= it.data.y) continue; return it; }
+      if (it.data.t === "frame") {
+        const d = it.data;
+        if (pt.y < d.y) return it;
+        const nearEdge = Math.abs(pt.x - d.x) <= m || Math.abs(pt.x - (d.x + d.w)) <= m || Math.abs(pt.y - (d.y + d.h)) <= m;
+        if (nearEdge || !headerOnly) { if (!frame) frame = it; }
+        continue;
+      }
       if (it.data.t === "ink") {
-        if (it.data.sh && it.data.fill && it.data.fill !== "transparent" && it.b) {
-          if (pt.x >= it.b.x0 && pt.x <= it.b.x1 && pt.y >= it.b.y0 && pt.y <= it.b.y1) {
-            // inside filled shape bounds
+        const d = it.data, rr = (d.s || 4) / 2 + 10 / zoom, rr2 = rr * rr;
+        if (d.sh && d.a && d.b) {
+          const x0 = Math.min(d.a.x, d.b.x), y0 = Math.min(d.a.y, d.b.y), x1 = Math.max(d.a.x, d.b.x), y1 = Math.max(d.a.y, d.b.y);
+          const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+          const filled = d.fill && d.fill !== "transparent" && d.sh !== "line" && d.sh !== "arrow";
+          let hit = false;
+          if (filled) {
+            if (d.sh === "rect") hit = pt.x >= x0 - rr && pt.x <= x1 + rr && pt.y >= y0 - rr && pt.y <= y1 + rr;
+            else if (d.sh === "diamond") hit = Math.abs(pt.x - cx) / (Math.max(0.5, (x1 - x0) / 2) + rr) + Math.abs(pt.y - cy) / (Math.max(0.5, (y1 - y0) / 2) + rr) <= 1;
+            else if (d.sh === "ellipse") { const nx = (pt.x - cx) / (Math.max(0.5, (x1 - x0) / 2) + rr), ny = (pt.y - cy) / (Math.max(0.5, (y1 - y0) / 2) + rr); hit = nx * nx + ny * ny <= 1; }
           } else {
-            const p = it.data.p, rr = it.data.s / 2 + 10 / zoom; let near = false;
-            for (let i = 0; i < p.length && !near; i += 4) near = Math.hypot(p[i] - pt.x, p[i + 1] - pt.y) <= rr;
-            if (!near) continue;
+            const edges = shapeEdges(d);
+            if (edges) { for (const s0 of edges) if (segDistSq(pt.x, pt.y, s0[0], s0[1], s0[2], s0[3]) <= rr2) { hit = true; break; } }
+            else if (d.p) { for (let i = 0; i + 5 < d.p.length; i += 4) if (segDistSq(pt.x, pt.y, d.p[i], d.p[i + 1], d.p[i + 4], d.p[i + 5]) <= rr2) { hit = true; break; } }
           }
+          if (!hit) continue;
         } else {
-          const p = it.data.p, rr = it.data.s / 2 + 10 / zoom; let near = false;
-          for (let i = 0; i < p.length && !near; i += 4) near = Math.hypot(p[i] - pt.x, p[i + 1] - pt.y) <= rr;
+          const p = d.p;
+          if (!p || p.length < 4) continue;
+          let near = false;
+          if (p.length < 8) near = Math.hypot(p[0] - pt.x, p[1] - pt.y) <= rr;
+          else for (let i = 0; i + 5 < p.length; i += 4) if (segDistSq(pt.x, pt.y, p[i], p[i + 1], p[i + 4], p[i + 5]) <= rr2) { near = true; break; }
           if (!near) continue;
         }
       }
       if (it.data.t === "conn") {
-        const e = it.ends, dx = e.bx - e.ax, dy = e.by - e.ay, L2 = dx * dx + dy * dy || 1, t = clamp(((pt.x - e.ax) * dx + (pt.y - e.ay) * dy) / L2, 0, 1);
-        if (Math.hypot(pt.x - (e.ax + t * dx), pt.y - (e.ay + t * dy)) > 12 / zoom + (it.data.s || 3)) continue;
+        const e = it.ends || connEnds(it), rr = 12 / zoom + (it.data.s || 3);
+        if (segDistSq(pt.x, pt.y, e.ax, e.ay, e.bx, e.by) > rr * rr) continue;
       }
       if (!best || zOrder(it) > zOrder(best) || (zOrder(it) === zOrder(best) && it.n > best.n)) best = it;
     }
     return best || frame;
   }
-  function beginSelDrag(mode, pt) {
+  function beginSelDrag(mode, pt, opts) {
+    selPending = null;
     // Moving a frame takes everything inside it along.
     if (mode === "move" && sel.items.some(it => it.data.t === "frame")) {
       for (const f of sel.items.filter(it => it.data.t === "frame")) {
@@ -3084,71 +3390,89 @@
           if (it.b.x0 >= d.x - 2 && it.b.x1 <= d.x + d.w + 2 && it.b.y0 >= d.y - 2 && it.b.y1 <= d.y + d.h + 8) { sel.items.push(it); sel.ids.add(it.id); }
         }
       }
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const it of sel.items) { x0 = Math.min(x0, it.b.x0); y0 = Math.min(y0, it.b.y0); x1 = Math.max(x1, it.b.x1); y1 = Math.max(y1, it.b.y1); }
+      sel.box = { x0, y0, x1, y1 };
+      sel.sorted = null;
     }
+    clearSelCache();
     sel.dragging = true; sel.start = pt; sel.dragKey = randomKey(6);
     sel.curScreen = null;
     if (mode === "text-width" && sel.items.length === 1 && sel.items[0].data.t === "text") {
+      const it = sel.items[0];
       sel.mode = "text-width";
-      sel.textOrig = Object.assign({}, sel.items[0].data);
+      sel.textOrig = Object.assign({}, it.data);
+      sel.widthGrabDx = (it.data.x + it.data.w) - pt.x;
     } else {
       sel.mode = mode;
       sel.textOrig = null;
     }
-    sel.m = { s: 1, ox: sel.box.x0, oy: sel.box.y0, dx: 0, dy: 0 };
+    const ox = sel.box.x0, oy = sel.box.y0;
+    if (sel.mode === "scale") {
+      const r = (opts && opts.r) || selScreenRect();
+      const ss = slotOf(sel.key);
+      const hx0 = (r && ss) ? toPage(ss, r.x + r.w, r.y + r.h) : { x: sel.box.x1, y: sel.box.y1 };
+      sel.scaleGrabDx = hx0.x - pt.x;
+      sel.scaleGrabDy = hx0.y - pt.y;
+      sel.scaleStartDist = Math.max(1e-3, Math.hypot(hx0.x - ox, hx0.y - oy));
+    }
+    sel.m = { s: 1, ox, oy, dx: 0, dy: 0 };
+    if (sel.mode !== "text-width") getSelCache(pageByKey(sel.key), sel.mode);
     invalidate(sel.key, sel.box.y0, sel.box.y1);
     $("selbar").classList.add("hidden"); render();
   }
   function moveSelDrag(pt) {
     if (sel.mode === "text-width") {
       const it = sel.items[0];
-      const newW = clamp(r1(pt.x - it.data.x), 60, 2400);
-      it.data.w = newW;
-      measure(it);
-      sel.box = Object.assign({}, it.b);
-      invalidate(sel.key, it.b.y0, it.b.y1);
-      render();
+      const newW = clamp(r1(pt.x + (sel.widthGrabDx || 0) - it.data.x), 60, 2400);
+      if (newW !== it.data.w) {
+        it.data.w = newW;
+        measure(it);
+        sel.box = Object.assign({}, it.b);
+      }
+      renderOverlay();
       return;
     }
     const m = sel.m;
     if (sel.mode === "move") { m.dx = pt.x - sel.start.x; m.dy = pt.y - sel.start.y; }
     else {
-      const w0 = Math.max(1, sel.box.x1 - sel.box.x0), h0 = Math.max(1, sel.box.y1 - sel.box.y0);
-      m.s = clamp(Math.max((pt.x - sel.box.x0) / w0, (pt.y - sel.box.y0) / h0), 0.1, 20);
+      const curX = Math.max(0, pt.x + sel.scaleGrabDx - m.ox);
+      const curY = Math.max(0, pt.y + sel.scaleGrabDy - m.oy);
+      m.s = clamp(Math.hypot(curX, curY) / sel.scaleStartDist, 0.1, 20);
     }
-    render();
+    renderOverlay();
   }
-  function endSelDrag() {
+  function endSelDrag(cancelled) {
     stopAutoScroll();
+    clearSelCache();
     if (sel.mode === "text-width") {
-      const orig = sel.textOrig;
-      const it = sel.items[0];
-      sel.dragging = false;
-      sel.mode = null;
-      sel.textOrig = null;
-      invalidate(sel.key, it.b.y0, it.b.y1);
-      if (orig && Math.abs(it.data.w - orig.w) < 1) { placeSelbar(); render(); return; }
+      const orig = sel.textOrig, it = sel.items[0];
+      sel.dragging = false; sel.mode = null; sel.textOrig = null;
+      if (cancelled && orig) {
+        Object.assign(it.data, orig); measure(it); sel.box = Object.assign({}, it.b);
+        invalidate(sel.key, it.b.y0, it.b.y1); placeSelbar(); render(); return;
+      }
+      if (!orig || Math.abs(it.data.w - orig.w) < 1) {
+        invalidate(sel.key, it.b.y0, it.b.y1); placeSelbar(); render(); return;
+      }
       const oldItem = makeItem(it.id, it.page, orig);
-      commit(sel.key, [oldItem], [it]);
-      setSelection(sel.key, [it]);
+      const nextItem = makeItem(it.id, it.page, Object.assign({}, it.data));
+      commit(sel.key, [oldItem], [nextItem]);
       return;
     }
-    const m = sel.m; sel.dragging = false;
-    const oldKey = sel.key;
-    const origSlot = slotOf(oldKey);
-    invalidate(oldKey, sel.box.y0, sel.box.y1);
-    if (Math.abs(m.dx) < 0.5 && Math.abs(m.dy) < 0.5 && Math.abs(m.s - 1) < 0.005) { sel.m = null; placeSelbar(); render(); return; }
+    const m = sel.m; sel.dragging = false; sel.m = null;
+    const oldKey = sel.key, origSlot = slotOf(oldKey);
+    if (cancelled || !m || (Math.abs(m.dx) < 0.5 && Math.abs(m.dy) < 0.5 && Math.abs(m.s - 1) < 0.002)) {
+      invalidate(oldKey, sel.box.y0, sel.box.y1); placeSelbar(); render(); return;
+    }
     const old = sel.items;
     if (sel.mode === "move" && origSlot) {
-      const cx = (sel.box.x0 + sel.box.x1) / 2 + m.dx;
-      const cy = (sel.box.y0 + sel.box.y1) / 2 + m.dy;
-      const docCy = origSlot.top + cy;
-      const sp = toScreen(origSlot, cx, cy);
+      const cx = (sel.box.x0 + sel.box.x1) / 2 + m.dx, cy = (sel.box.y0 + sel.box.y1) / 2 + m.dy;
+      const docCy = origSlot.top + cy, sp = toScreen(origSlot, cx, cy);
       const targetSlot = slotAt(sp.x, sp.y) || slots.find(s => docCy >= s.top - GAP / 2 && docCy <= s.top + s.page.h + GAP / 2);
       if (targetSlot && targetSlot.page.key !== oldKey) {
-        const dx = m.dx + origSlot.left - targetSlot.left;
-        const dy = m.dy + origSlot.top - targetSlot.top;
+        const dx = m.dx + origSlot.left - targetSlot.left, dy = m.dy + origSlot.top - targetSlot.top;
         const moved = old.map(it => makeItem(it.id, targetSlot.page.key, transformData(it.data, 1, m.ox, m.oy, dx, dy)));
-        sel.m = null;
         clearSelection();
         commit(oldKey, old, []);
         commit(targetSlot.page.key, [], moved);
@@ -3157,9 +3481,7 @@
       }
     }
     const moved = old.map(it => makeItem(it.id, oldKey, transformData(it.data, m.s, m.ox, m.oy, m.dx, m.dy)));
-    sel.m = null;
     commit(oldKey, old, moved);
-    setSelection(oldKey, moved);
   }
   function deleteSelection() { if (!sel) return; const s = sel; clearSelection(); commit(s.key, s.items, []); }
   function duplicateSelection() {
@@ -3345,7 +3667,7 @@
     clearTimeout(pressTimer); closeContext();
     if (e.pointerType !== "touch" || !(tool === "lasso" || tool === "hand" || sawPen)) return;
     pressAt = { x: e.offsetX, y: e.offsetY };
-    pressTimer = setTimeout(() => { if (pressAt && touches.size <= 1) { panning = null; lasso = null; if (sel && sel.dragging) { sel.m = { s: 1, ox: 0, oy: 0, dx: 0, dy: 0 }; endSelDrag(); } openContext(pressAt.x, pressAt.y); render(); } }, 550);
+    pressTimer = setTimeout(() => { if (pressAt && touches.size <= 1) { panning = null; marquee = null; selPending = null; if (sel && sel.dragging) endSelDrag(true); openContext(pressAt.x, pressAt.y); render(); } }, 550);
   }, true);
   canvas.addEventListener("pointermove", e => { if (pressAt && Math.hypot(e.offsetX - pressAt.x, e.offsetY - pressAt.y) > 10) { clearTimeout(pressTimer); pressAt = null; } }, true);
   canvas.addEventListener("pointerup", () => { clearTimeout(pressTimer); pressAt = null; }, true);
@@ -3558,17 +3880,17 @@
     render();
   }
   /** Upload progress over pictures that are still uploading. */
-  function drawUploads() {
+  function drawUploads(c = octx) {
     for (const [id, u] of uploading) {
       const it = pageItems(u.key).get(id), s = slotOf(u.key); if (!it || !s) continue;
       const a = toScreen(s, it.b.x0, it.b.y0), b = toScreen(s, it.b.x1, it.b.y1);
       if (b.y < 0 || a.y > H || b.x < 0 || a.x > W) continue;
       const w = b.x - a.x, bw = Math.min(180, w - 24), x = a.x + (w - bw) / 2, y = Math.min(b.y - 22, a.y + (b.y - a.y) / 2 + 10);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = "rgba(15,17,22,0.28)"; ctx.fillRect(a.x, a.y, w, b.y - a.y);
-      ctx.fillStyle = "rgba(255,255,255,0.35)"; ctx.beginPath(); ctx.roundRect(x, y, bw, 6, 3); ctx.fill();
-      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.roundRect(x, y, Math.max(6, bw * u.p), 6, 3); ctx.fill();
-      ctx.font = `600 12px ${SANS}`; ctx.textAlign = "center"; ctx.fillText(`Uploading ${Math.round(u.p * 100)}%`, x + bw / 2, y - 8); ctx.textAlign = "start";
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      c.fillStyle = "rgba(15,17,22,0.28)"; c.fillRect(a.x, a.y, w, b.y - a.y);
+      c.fillStyle = "rgba(255,255,255,0.35)"; c.beginPath(); c.roundRect(x, y, bw, 6, 3); c.fill();
+      c.fillStyle = "#fff"; c.beginPath(); c.roundRect(x, y, Math.max(6, bw * u.p), 6, 3); c.fill();
+      c.font = `600 12px ${SANS}`; c.textAlign = "center"; c.fillText(`Uploading ${Math.round(u.p * 100)}%`, x + bw / 2, y - 8); c.textAlign = "start";
     }
   }
 
@@ -3594,9 +3916,9 @@
   function stepAutoScroll(now) {
     autoScrollRaf = 0;
     const isMove = !!(sel && sel.dragging && sel.mode === "move" && sel.curScreen);
-    const isLasso = !!(lasso && lasso.curScreen);
-    if (!isMove && !isLasso) return;
-    const ptScr = isMove ? sel.curScreen : lasso.curScreen;
+    const isMarquee = !!(marquee && marquee.active && marquee.curScreen);
+    if (!isMove && !isMarquee) return;
+    const ptScr = isMove ? sel.curScreen : marquee.curScreen;
     const { vx, vy } = autoScrollVelocity(ptScr.x, ptScr.y);
     if (!vx && !vy) return;
     const dt = autoScrollPrev ? Math.min(0.05, Math.max(0.001, (now - autoScrollPrev) / 1000)) : 0.016;
@@ -3608,20 +3930,16 @@
     clampCam();
     if (camX !== oldX || camY !== oldY) {
       if (isMove) moveSelDrag(toPage(slotOf(sel.key), ptScr.x, ptScr.y));
-      else {
-        const p = toPage(lasso.slot, ptScr.x, ptScr.y);
-        lasso.pts.push(p.x, p.y);
-        render();
-      }
+      render();
       updatePageLabel();
       autoScrollRaf = requestAnimationFrame(stepAutoScroll);
     }
   }
   function maybeAutoScroll() {
     const isMove = !!(sel && sel.dragging && sel.mode === "move" && sel.curScreen);
-    const isLasso = !!(lasso && lasso.curScreen);
-    if (!isMove && !isLasso) return;
-    const ptScr = isMove ? sel.curScreen : lasso.curScreen;
+    const isMarquee = !!(marquee && marquee.active && marquee.curScreen);
+    if (!isMove && !isMarquee) return;
+    const ptScr = isMove ? sel.curScreen : marquee.curScreen;
     const { vx, vy } = autoScrollVelocity(ptScr.x, ptScr.y);
     if ((vx || vy) && !autoScrollRaf) {
       autoScrollPrev = performance.now();
@@ -3635,14 +3953,15 @@
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     $("menu").classList.add("hidden");
     if (editing) { closeText(true); return; }
+    const xy = canvasXY(e);
     if (e.pointerType === "pen") sawPen = true;
     if (e.pointerType === "touch") {
-      touches.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+      touches.set(e.pointerId, { x: xy.x, y: xy.y });
       if (touches.size === 2) {
         stopAutoScroll();
         if (local) endStroke(local.p.length < 12);
-        shapeDraft = null; lasso = null; finishErase(); panning = null;
-        if (sel && sel.dragging) { sel.m = { s: 1, ox: 0, oy: 0, dx: 0, dy: 0 }; endSelDrag(); }
+        shapeDraft = null; marquee = null; selPending = null; finishErase(); panning = null;
+        if (sel && sel.dragging) endSelDrag(true);
         const [a, b] = [...touches.values()];
         pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 };
         stopFollow(); return;
@@ -3650,33 +3969,33 @@
       if (touches.size > 2) return;
     }
     const panTool = tool === "hand" || spaceDown || e.button === 1 || (e.pointerType === "touch" && sawPen);
-    if (panTool) { panning = { x: e.offsetX, y: e.offsetY }; canvas.style.cursor = "grabbing"; return; }
+    if (panTool) { panning = { x: xy.x, y: xy.y }; canvas.style.cursor = "grabbing"; return; }
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    const s = slotAt(e.offsetX, e.offsetY);
+    const s = slotAt(xy.x, xy.y);
     closeThread();
     if (s && tool !== "eraser") {
-      const pt0 = toPage(s, e.offsetX, e.offsetY), pin = commentAt(s, pt0);
+      const pt0 = toPage(s, xy.x, xy.y), pin = commentAt(s, pt0);
       if (pin) { openThread(pin); return; }
       const v = voteState();
       if (v && v.on) { const stk = stickyAt(s, pt0); if (stk) { toggleVote(stk); return; } }
     }
     if (tool === "connector" && s) { startConn(s, e); return; }
-    if (tool === "frame" && s) { const p0 = toPage(s, e.offsetX, e.offsetY); frameDraft = { key: s.page.key, slot: s, a: p0, b: p0 }; return; }
-    if (tool === "comment" && s) { addComment(s, toPage(s, e.offsetX, e.offsetY)); return; }
-    if (tool === "emoji" && s) { stampAt(s, toPage(s, e.offsetX, e.offsetY)); return; }
+    if (tool === "frame" && s) { const p0 = toPage(s, xy.x, xy.y); frameDraft = { key: s.page.key, slot: s, a: p0, b: p0 }; return; }
+    if (tool === "comment" && s) { addComment(s, toPage(s, xy.x, xy.y)); return; }
+    if (tool === "emoji" && s) { stampAt(s, toPage(s, xy.x, xy.y)); return; }
     if (tool === "text" || tool === "sticky") {
       e.preventDefault(); // keep keyboard focus in the editor that opens now
-      const hit = s && stickyAt(s, toPage(s, e.offsetX, e.offsetY));
+      const hit = s && stickyAt(s, toPage(s, xy.x, xy.y));
       if (hit) { openSticky(hit); return; }
-      if (tool === "sticky") { addSticky(e.offsetX, e.offsetY); return; }
-      openText(e.offsetX, e.offsetY); return;
+      if (tool === "sticky") { addSticky(xy.x, xy.y); return; }
+      openText(xy.x, xy.y); return;
     }
-    if (tool === "eraser") { eraseAt(e.offsetX, e.offsetY); return; }
+    if (tool === "eraser") { eraseAt(xy.x, xy.y); return; }
     if (tool === "pen" || tool === "highlighter") { startStroke(e); return; }
     if (tool === "shape") {
       const targetSlot = s || currentSlot() || slots[0];
       if (targetSlot) {
-        const pt = toPage(targetSlot, e.offsetX, e.offsetY);
+        const pt = toPage(targetSlot, xy.x, xy.y);
         shapeDraft = {
           key: targetSlot.page.key,
           slot: targetSlot,
@@ -3696,37 +4015,63 @@
     }
     if (tool === "lasso") {
       const r = selScreenRect();
+      let clearedSel = false;
       if (sel && r) {
-        const ss = slotOf(sel.key), pt = toPage(ss, e.offsetX, e.offsetY);
+        const ss = slotOf(sel.key), pt = toPage(ss, xy.x, xy.y);
         const isSingleText = sel.items.length === 1 && sel.items[0].data.t === "text";
-        const hitCorner = Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h)) < 18;
-        const hitSide = isSingleText && Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h / 2)) < 18;
-        const hitRightEdge = isSingleText && Math.abs(e.offsetX - (r.x + r.w)) < 14 && e.offsetY >= r.y - 10 && e.offsetY <= r.y + r.h + 10;
-        if (hitCorner) { beginSelDrag("scale", pt); return; }
-        if (hitSide || hitRightEdge) { beginSelDrag("text-width", pt); return; }
-        if (e.offsetX >= r.x && e.offsetX <= r.x + r.w && e.offsetY >= r.y && e.offsetY <= r.y + r.h) { beginSelDrag("move", pt); return; }
+        const dCorner = Math.hypot(xy.x - (r.x + r.w), xy.y - (r.y + r.h));
+        const dSide = isSingleText ? Math.hypot(xy.x - (r.x + r.w), xy.y - (r.y + r.h / 2)) : Infinity;
+        const hitCorner = dCorner < 18;
+        const hitSide = isSingleText && dSide < 18;
+        const hitRightEdge = isSingleText && !hitCorner && Math.abs(xy.x - (r.x + r.w)) < 14 && xy.y >= r.y - 10 && xy.y <= r.y + r.h + 10;
+        if (hitCorner && (!hitSide || dCorner <= dSide)) { beginSelDrag("scale", pt, { r, xy }); return; }
+        if (hitSide || hitRightEdge) { beginSelDrag("text-width", pt, { r, xy }); return; }
+        if (xy.x >= r.x - 6 && xy.x <= r.x + r.w + 6 && xy.y >= r.y - 6 && xy.y <= r.y + r.h + 6) {
+          selPending = { mode: "move", startScr: { x: xy.x, y: xy.y }, startPage: pt, wasSelected: true };
+          return;
+        }
         clearSelection();
+        clearedSel = true;
       }
-      if (s) { const pt = toPage(s, e.offsetX, e.offsetY); lasso = { key: s.page.key, slot: s, pts: [pt.x, pt.y], curScreen: { x: e.offsetX, y: e.offsetY } }; }
+      if (s) {
+        const pt = toPage(s, xy.x, xy.y);
+        const hit = pickAt(s, pt, { headerOnly: true });
+        if (hit) {
+          setSelection(s.page.key, [hit]);
+          selPending = { mode: "move", startScr: { x: xy.x, y: xy.y }, startPage: pt, wasSelected: false };
+          return;
+        }
+        marquee = {
+          key: s.page.key,
+          slot: s,
+          startDocX: (xy.x + camX) / zoom,
+          startDocY: (xy.y + camY) / zoom,
+          curScreen: { x: xy.x, y: xy.y },
+          active: false,
+          clearedSel
+        };
+      }
     }
   });
 
   canvas.addEventListener("dblclick", e => {
     if (tool !== "lasso" && tool !== "hand" && tool !== "text") return;
-    const s = slotAt(e.offsetX, e.offsetY); if (!s) return;
-    const pt = toPage(s, e.offsetX, e.offsetY);
+    const xy = canvasXY(e);
+    const s = slotAt(xy.x, xy.y); if (!s) return;
+    const pt = toPage(s, xy.x, xy.y);
     const st = stickyAt(s, pt);
     if (st) { clearSelection(); if (local) endStroke(true); openSticky(st); return; }
     const fr0 = [...pageItems(s.page.key).values()].find(it => it.data.t === "frame" && pt.x >= it.data.x && pt.x <= it.data.x + it.data.w && pt.y >= it.data.y - 44 && pt.y < it.data.y);
     if (fr0) { prompt2("Rename frame", fr0.data.v).then(t => { if (t) renameFrame(fr0, t); }); return; }
     const hit = [...pageItems(s.page.key).values()].reverse().find(it => it.data.t === "text" && pt.x >= it.b.x0 && pt.x <= it.b.x1 && pt.y >= it.b.y0 && pt.y <= it.b.y1);
-    if (hit) { clearSelection(); openText(e.offsetX, e.offsetY, hit); }
+    if (hit) { clearSelection(); openText(xy.x, xy.y, hit); }
   });
 
   canvas.addEventListener("pointermove", e => {
-    pointer.x = e.offsetX; pointer.y = e.offsetY;
+    const xy = canvasXY(e);
+    pointer.x = xy.x; pointer.y = xy.y;
     if (e.pointerType === "touch" && touches.has(e.pointerId)) {
-      touches.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
+      touches.set(e.pointerId, { x: xy.x, y: xy.y });
       if (pinch && touches.size >= 2) {
         const [a, b] = [...touches.values()];
         const d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
@@ -3735,35 +4080,55 @@
         pinch = { d, cx, cy }; moved(); return;
       }
     }
-    if (panning) { panBy(e.offsetX - panning.x, e.offsetY - panning.y); panning = { x: e.offsetX, y: e.offsetY }; return; }
+    if (panning) { panBy(xy.x - panning.x, xy.y - panning.y); panning = { x: xy.x, y: xy.y }; return; }
     if (local) {
-      const rect = canvas.getBoundingClientRect();
+      const rect = getCanvasRect();
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       const list = evs.length ? evs : [e];
       for (const ce of list) {
-        const xy = canvasXY(ce, rect);
-        addPoint({ offsetX: xy.x, offsetY: xy.y, pressure: ce.pressure, pointerType: ce.pointerType || e.pointerType, timeStamp: ce.timeStamp || e.timeStamp });
+        const cxy = canvasXY(ce, rect);
+        addPoint({ offsetX: cxy.x, offsetY: cxy.y, pressure: ce.pressure, pointerType: ce.pointerType || e.pointerType, timeStamp: ce.timeStamp || e.timeStamp });
       }
       return;
     }
     if (shapeDraft) { updateShape(e); return; }
     if (connDraft) { moveConn(e); return; }
-    if (frameDraft) { const p = toPage(frameDraft.slot, e.offsetX, e.offsetY); frameDraft.b = { x: r1(p.x), y: r1(p.y) }; cur = { pg: frameDraft.key, x: r1(p.x), y: r1(p.y) }; curDirty = true; render(); return; }
-    if (lasso) { const p = toPage(lasso.slot, e.offsetX, e.offsetY); lasso.pts.push(p.x, p.y); lasso.curScreen = { x: e.offsetX, y: e.offsetY }; render(); maybeAutoScroll(); return; }
-    if (sel && sel.dragging) { sel.curScreen = { x: e.offsetX, y: e.offsetY }; moveSelDrag(toPage(slotOf(sel.key), e.offsetX, e.offsetY)); if (sel.mode === "move") maybeAutoScroll(); return; }
-    if (tool === "eraser" && (e.buttons & 1)) eraseAt(e.offsetX, e.offsetY);
+    if (frameDraft) { const p = toPage(frameDraft.slot, xy.x, xy.y); frameDraft.b = { x: r1(p.x), y: r1(p.y) }; cur = { pg: frameDraft.key, x: r1(p.x), y: r1(p.y) }; curDirty = true; renderOverlay(); return; }
+    if (selPending) {
+      if (Math.hypot(xy.x - selPending.startScr.x, xy.y - selPending.startScr.y) > 4) {
+        const sp = selPending; selPending = null;
+        if (sel) {
+          beginSelDrag(sp.mode, sp.startPage);
+          sel.curScreen = { x: xy.x, y: xy.y };
+          moveSelDrag(toPage(slotOf(sel.key), xy.x, xy.y));
+          maybeAutoScroll();
+        }
+      }
+      return;
+    }
+    if (marquee) {
+      const sx0 = marquee.startDocX * zoom - camX, sy0 = marquee.startDocY * zoom - camY;
+      if (!marquee.active && Math.hypot(xy.x - sx0, xy.y - sy0) > 4) marquee.active = true;
+      marquee.curScreen = { x: xy.x, y: xy.y };
+      if (marquee.active) { renderOverlay(); maybeAutoScroll(); }
+      return;
+    }
+    if (sel && sel.dragging) { sel.curScreen = { x: xy.x, y: xy.y }; moveSelDrag(toPage(slotOf(sel.key), xy.x, xy.y)); if (sel.mode === "move") maybeAutoScroll(); return; }
+    if (tool === "eraser" && (e.buttons & 1)) eraseAt(xy.x, xy.y);
     if (tool === "lasso" && sel) {
       const r = selScreenRect();
       const isSingleText = sel.items.length === 1 && sel.items[0].data.t === "text";
-      const hitCorner = r && Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h)) < 18;
-      const hitSide = isSingleText && r && (Math.hypot(e.offsetX - (r.x + r.w), e.offsetY - (r.y + r.h / 2)) < 18 || (Math.abs(e.offsetX - (r.x + r.w)) < 14 && e.offsetY >= r.y - 10 && e.offsetY <= r.y + r.h + 10));
-      canvas.style.cursor = hitSide ? "ew-resize"
-        : hitCorner ? "nwse-resize"
-        : r && e.offsetX >= r.x && e.offsetX <= r.x + r.w && e.offsetY >= r.y && e.offsetY <= r.y + r.h ? "move" : "default";
+      const dCorner = r ? Math.hypot(xy.x - (r.x + r.w), xy.y - (r.y + r.h)) : Infinity;
+      const dSide = (isSingleText && r) ? Math.hypot(xy.x - (r.x + r.w), xy.y - (r.y + r.h / 2)) : Infinity;
+      const hitCorner = dCorner < 18;
+      const hitSide = isSingleText && (dSide < 18 || (!hitCorner && r && Math.abs(xy.x - (r.x + r.w)) < 14 && xy.y >= r.y - 10 && xy.y <= r.y + r.h + 10));
+      canvas.style.cursor = (hitCorner && (!hitSide || dCorner <= dSide)) ? "nwse-resize"
+        : hitSide ? "ew-resize"
+        : r && xy.x >= r.x - 6 && xy.x <= r.x + r.w + 6 && xy.y >= r.y - 6 && xy.y <= r.y + r.h + 6 ? "move" : "default";
     }
-    const s = slotAt(e.offsetX, e.offsetY);
-    if (s) { const p = toPage(s, e.offsetX, e.offsetY); cur = { pg: s.page.key, x: r1(p.x), y: r1(p.y) }; curDirty = true; }
-    if (tool === "eraser") render();
+    const s = slotAt(xy.x, xy.y);
+    if (s) { const p = toPage(s, xy.x, xy.y); cur = { pg: s.page.key, x: r1(p.x), y: r1(p.y) }; curDirty = true; }
+    if (tool === "eraser") renderOverlay();
   });
 
   const up = e => {
@@ -3781,13 +4146,17 @@
     if (shapeDraft) endShape();
     if (connDraft) endConn();
     if (frameDraft) endFrame();
-    if (lasso) finishLasso();
-    if (sel && sel.dragging) endSelDrag();
+    if (selPending) {
+      const sp = selPending; selPending = null;
+      if (e.type !== "pointercancel" && sp.wasSelected) tapInsideSelection(sp.startScr.x, sp.startScr.y);
+    }
+    if (marquee) finishMarquee(e.type === "pointercancel");
+    if (sel && sel.dragging) endSelDrag(e.type === "pointercancel");
     finishErase();
   };
   canvas.addEventListener("pointerup", up);
   canvas.addEventListener("pointercancel", up);
-  canvas.addEventListener("pointerleave", () => { pointer.x = null; render(); });
+  canvas.addEventListener("pointerleave", () => { pointer.x = null; renderOverlay(); });
   canvas.addEventListener("wheel", e => {
     e.preventDefault(); stopFollow(); anim = null;
     if (e.ctrlKey || e.metaKey) zoomAround(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0022));
@@ -3923,11 +4292,11 @@
     return out;
   }
   /** While items move, connectors attached to them are drawn live here (hidden in the tiles). */
-  function drawMovingConns(key, ids, m) {
+  function drawMovingConns(key, ids, m, c = octx) {
     const page = pageByKey(key); if (!page) return;
     const X = x => m.ox + (x - m.ox) * m.s + m.dx, Y = y => m.oy + (y - m.oy) * m.s + m.dy;
     const xf = (id, b) => ids.has(id) ? { x0: X(b.x0), y0: Y(b.y0), x1: X(b.x1), y1: Y(b.y1) } : b;
-    withPage(key, () => { for (const c of attachedConns(key, ids)) drawConnector(ctx, connEnds(c, xf), c.data.c, c.data.s, c.data.ar); });
+    withPage(key, () => { for (const cn of attachedConns(key, ids)) drawConnector(c, connEnds(cn, xf), cn.data.c, cn.data.s, cn.data.ar); }, c);
   }
   /** The item a connector end snaps to under page point pt (not ink scribbles inside frames). */
   function connectTarget(s, pt, except) {
@@ -3942,21 +4311,21 @@
   }
   let connDraft = null;
   function startConn(s, e) {
-    const pt = toPage(s, e.offsetX, e.offsetY), hit = connectTarget(s, pt);
+    const xy = canvasXY(e), pt = toPage(s, xy.x, xy.y), hit = connectTarget(s, pt);
     connDraft = { key: s.page.key, slot: s, a: hit ? { id: hit.id, x: r1(pt.x), y: r1(pt.y) } : { x: r1(pt.x), y: r1(pt.y) }, b: { x: r1(pt.x), y: r1(pt.y) }, target: null };
   }
   function moveConn(e) {
-    const pt = toPage(connDraft.slot, e.offsetX, e.offsetY);
+    const xy = canvasXY(e), pt = toPage(connDraft.slot, xy.x, xy.y);
     connDraft.b = { x: r1(pt.x), y: r1(pt.y) };
     connDraft.target = connectTarget(connDraft.slot, pt, connDraft.a.id) || null;
     cur = { pg: connDraft.key, x: r1(pt.x), y: r1(pt.y) }; curDirty = true;
-    render();
+    renderOverlay();
   }
   function endConn() {
     const d = connDraft; connDraft = null;
     if (!d) return;
     const len = Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y);
-    if (len < 20 && !(d.a.id && d.target)) { render(); return; }
+    if (len < 20 && !(d.a.id && d.target)) { renderOverlay(); return; }
     const b = d.target ? { id: d.target.id, x: d.b.x, y: d.b.y } : d.b;
     commit(d.key, [], [makeItem(newId(), d.key, { t: "conn", a: d.a, b, c: hexToArgb(penColor), s: Math.max(2, Math.min(penSize, 8)), ar: 1 })]);
   }
@@ -3971,7 +4340,7 @@
     const d = frameDraft; frameDraft = null;
     if (!d) return;
     const x = Math.min(d.a.x, d.b.x), y = Math.min(d.a.y, d.b.y), w = Math.abs(d.b.x - d.a.x), h = Math.abs(d.b.y - d.a.y);
-    if (w < 60 || h < 60) { render(); return; }
+    if (w < 60 || h < 60) { renderOverlay(); return; }
     const n = allFrames().length + 1;
     const it = makeItem(newId(), d.key, { t: "frame", x: r1(x), y: r1(y), w: r1(w), h: r1(h), v: "Frame " + n, c: 0xFFFFFFFF | 0 });
     commit(d.key, [], [it]);
@@ -4179,7 +4548,7 @@
     } else banner.classList.add("hidden");
     updateTimerPill(); render();
   }
-  function drawVoteBadges() {
+  function drawVoteBadges(c = octx) {
     const v = voteState(); if (!v || (!v.on && !v.res)) return;
     const { counts, mine } = votesOf();
     for (const s of slots) for (const it of pageItems(s.page.key).values()) {
@@ -4187,11 +4556,11 @@
       const n = v.on ? mine.filter(id => id === it.id).length : counts.get(it.id) || 0;
       if (!n && !v.on) continue;
       const p = toScreen(s, it.data.x + it.data.w, it.data.y);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (v.on && !n) { ctx.globalAlpha = 0.35; }
-      ctx.beginPath(); ctx.arc(p.x - 4, p.y + 4, 14, 0, 7); ctx.fillStyle = v.on ? css(me.color) : "#2f6bff"; ctx.fill();
-      ctx.fillStyle = "#fff"; ctx.font = "bold 13px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillText(v.on ? (n ? "✓" : "+") : String(n), p.x - 4, p.y + 5); ctx.globalAlpha = 1; ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (v.on && !n) { c.globalAlpha = 0.35; }
+      c.beginPath(); c.arc(p.x - 4, p.y + 4, 14, 0, 7); c.fillStyle = v.on ? css(me.color) : "#2f6bff"; c.fill();
+      c.fillStyle = "#fff"; c.font = "bold 13px system-ui, sans-serif"; c.textAlign = "center"; c.textBaseline = "middle";
+      c.fillText(v.on ? (n ? "✓" : "+") : String(n), p.x - 4, p.y + 5); c.globalAlpha = 1; c.textAlign = "start"; c.textBaseline = "alphabetic";
     }
   }
 
@@ -4952,6 +5321,8 @@
   $("file-image").onchange = e => { const f = e.target.files[0]; e.target.value = ""; insertImageFile(f); };
   $("file-pdf").onchange = e => { const f = e.target.files[0]; e.target.value = ""; importPdf(f); };
   const goHome = () => {
+    flushSaveLocal();
+    clearSelection(); marquee = null; selPending = null;
     if (channel) channel.send("bye", { u: me.id });
     location.hash = "";
     showHome();
@@ -5511,6 +5882,7 @@
       png: exportPng,
       pdf: exportPdf,
       collab: () => $("share").click(),
+      account: () => auth.user ? auth.signOut() : auth.signIn(),
       rename: renameBoard,
       pages: () => togglePages(true),
       search: searchDialog,
@@ -5560,14 +5932,16 @@
       if (t.ctx && t.ctx.isContextLost && t.ctx.isContextLost()) { t.canvas = null; t.ctx = null; }
       t.valid = false;
     }));
+    snapState.gen = -1;
     desk = deskColor(); resize(); render();
     if (channel) channel.check();
     if (away > 5000) sync(); // catch up on what others did meanwhile
   }
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") wake(); else hiddenAt = Date.now(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") wake(); else { hiddenAt = Date.now(); flushSaveLocal(); } });
   window.addEventListener("pageshow", e => { if (e.persisted) wake(); });
+  window.addEventListener("pagehide", flushSaveLocal);
   window.addEventListener("focus", () => { if (code && channel) channel.check(); });
-  canvas.addEventListener("contextrestored", () => { caches.clear(); bgGen++; if (isEditing() || code) { resize(); render(); } });
+  canvas.addEventListener("contextrestored", () => { caches.clear(); clearSelCache(); snapState.gen = -1; bgGen++; if (isEditing() || code) { resize(); render(); } });
 
   function setStatus(s) {
     const d = $("status-dot"); d.className = "dot " + s;
@@ -5578,7 +5952,7 @@
   if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__nt = {
     count: t => { let n = 0; for (const m of items.values()) for (const it of m.values()) if (!t || it.data.t === t) n++; return n; },
     texts: () => { const o = []; for (const m of items.values()) for (const it of m.values()) if (it.data.v != null) o.push(it.data.v); return o; },
-    state: () => ({ pages: pages.length, outbox: outbox.size, peers: peers.size, live: !!(channel && channel.joined), tool, undo: undoStack.length }),
+    state: () => ({ pages: pages.length, outbox: outbox.size, peers: peers.size, live: !!(channel && channel.joined), tool, undo: undoStack.length, selCount: sel ? sel.items.length : 0, selBox: sel ? Object.assign({}, sel.box) : null, selRect: selScreenRect(), selDragging: !!(sel && sel.dragging), selMode: sel ? sel.mode : null, selScale: sel && sel.m ? sel.m.s : 1, marquee: !!(marquee && marquee.active) }),
   };
 
   // ================================================================== START
@@ -5658,7 +6032,7 @@
     if (pendingTpl && TEMPLATES_BOARD[pendingTpl]) { store.del("nt.pendingTpl"); setTimeout(() => { insertTemplate(TEMPLATES_BOARD[pendingTpl]()); setTool("pen"); }, 350); }
     startTicker();
     setInterval(() => auth.refresh(), 60000);
-    window.addEventListener("beforeunload", () => channel && channel.send("bye", { u: me.id }));
+    window.addEventListener("beforeunload", () => { flushSaveLocal(); if (channel) channel.send("bye", { u: me.id }); });
     window.addEventListener("online", () => { if (channel) channel.check(); });
   }
 
@@ -5709,8 +6083,16 @@
   };
 
   async function start() {
+    if (auth.handleAppAuth()) return;
+    const authErr = auth.fromRedirect();
+    if (auth.session) await auth.refresh();
     refreshMe();
     if (auth.user) initUserChannel();
+    if (authErr) {
+      toast("Google sign-in failed: " + authErr, 6000);
+      showHome("Google sign-in failed: " + authErr);
+      return;
+    }
     const hash = location.hash.slice(1);
     if (hash === "whiteboard") {
       openLocalEditor();
