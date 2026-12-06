@@ -531,20 +531,88 @@
   }
   document.addEventListener("click", e => { const m = $("acct-menu"); if (m && !e.target.closest("#account")) m.classList.add("hidden"); });
 
-  // little previews for the quick-start cards
+  // refined 4x2 quick-start template previews
   const ART = {
-    blank: `<svg viewBox="0 0 160 78"><rect x="52" y="8" width="56" height="62" rx="4" fill="#fff" stroke="#d6dae1"/>${[22, 30, 38, 46, 54].map(y => `<line x1="58" x2="102" y1="${y}" y2="${y}" stroke="#c7d2fe"/>`).join("")}</svg>`,
-    canvas: `<svg viewBox="0 0 160 78">${Array.from({ length: 50 }, (_, i) => `<circle cx="${10 + (i % 10) * 16}" cy="${10 + Math.floor(i / 10) * 15}" r="1.3" fill="#b8c0cc"/>`).join("")}<path d="M30 52c18-26 34 10 52-12s30 4 46-14" stroke="#3b6cff" stroke-width="3" fill="none" stroke-linecap="round"/></svg>`,
-    kanban: `<svg viewBox="0 0 160 78">${[18, 64, 110].map((x, i) => `<rect x="${x}" y="8" width="38" height="62" rx="4" fill="#fff" stroke="#d6dae1"/><rect x="${x + 5}" y="16" width="28" height="14" rx="2" fill="${["#FFF176", "#B3E5FC", "#C5E1A5"][i]}"/>${i < 2 ? `<rect x="${x + 5}" y="34" width="28" height="14" rx="2" fill="${["#FFF176", "#B3E5FC"][i]}"/>` : ""}`).join("")}</svg>`,
-    mindmap: `<svg viewBox="0 0 160 78"><g stroke="#8a93a3" stroke-width="1.5">${[[30, 16], [130, 16], [24, 60], [136, 60]].map(([x, y]) => `<line x1="80" y1="39" x2="${x}" y2="${y}"/>`).join("")}</g><rect x="62" y="28" width="36" height="22" rx="3" fill="#B3E5FC"/>${[[30, 16, "#FFF176"], [130, 16, "#F8BBD0"], [24, 60, "#C5E1A5"], [136, 60, "#FFCC80"]].map(([x, y, c]) => `<rect x="${x - 12}" y="${y - 8}" width="24" height="16" rx="2" fill="${c}"/>`).join("")}</svg>`,
-    brainstorm: `<svg viewBox="0 0 160 78">${[0, 1, 2, 3, 4, 5, 6, 7].map(i => `<rect x="${22 + (i % 4) * 30}" y="${10 + Math.floor(i / 4) * 32}" width="24" height="24" rx="2" fill="${["#FFF176", "#FFCC80", "#F8BBD0", "#C5E1A5", "#B3E5FC"][i % 5]}" transform="rotate(${(i % 3 - 1) * 4} ${34 + (i % 4) * 30} ${22 + Math.floor(i / 4) * 32})"/>`).join("")}</svg>`,
-    retro: `<svg viewBox="0 0 160 78">${[18, 64, 110].map((x, i) => `<rect x="${x}" y="8" width="38" height="62" rx="4" fill="#fff" stroke="#d6dae1"/><text x="${x + 19}" y="22" font-size="11" text-anchor="middle">${["😊", "🤔", "🚀"][i]}</text><rect x="${x + 7}" y="30" width="24" height="18" rx="2" fill="${["#C5E1A5", "#F8BBD0", "#B3E5FC"][i]}"/>`).join("")}</svg>`,
-    scan: `<svg viewBox="0 0 160 78"><rect x="50" y="10" width="60" height="60" rx="5" fill="#111827"/><path d="M58 22l40-4 4 46-46 2z" fill="#fff"/><g stroke="#3b6cff" stroke-width="2.5" fill="none" stroke-linecap="round"><path d="M44 16v-8h8M108 8h8v8M116 64v8h-8M52 72h-8v-8"/></g><g stroke="#c7cdd8" stroke-width="2"><path d="M64 32h28M64 40h30M64 48h22"/></g></svg>`,
-    flow: `<svg viewBox="0 0 160 78"><g stroke="#8a93a3" stroke-width="1.5"><line x1="80" y1="22" x2="80" y2="32"/><line x1="72" y1="50" x2="46" y2="60"/><line x1="88" y1="50" x2="114" y2="60"/></g><rect x="64" y="6" width="32" height="16" rx="8" fill="#C5E1A5"/><rect x="62" y="32" width="36" height="18" rx="2" fill="#FFF176"/><rect x="30" y="58" width="32" height="14" rx="2" fill="#C5E1A5"/><rect x="98" y="58" width="32" height="14" rx="2" fill="#F8BBD0"/></svg>`,
+    blank: `<svg viewBox="0 0 220 92">
+      <rect x="77" y="10" width="66" height="72" rx="6" fill="rgba(0,0,0,0.14)"/>
+      <rect x="75" y="8" width="66" height="72" rx="6" fill="#ffffff" stroke="#d5dbe4" stroke-width="1.2"/>
+      <line x1="89" y1="8" x2="89" y2="80" stroke="#fca5a5" stroke-width="1.2"/>
+      <line x1="75" y1="22" x2="141" y2="22" stroke="#bfdbfe" stroke-width="1.2"/>
+      ${[32, 42, 52, 62, 72].map(y => `<line x1="80" x2="134" y1="${y}" y2="${y}" stroke="#dbeafe" stroke-width="1.3" stroke-linecap="round"/>`).join("")}
+    </svg>`,
+    scan: `<svg viewBox="0 0 220 92">
+      <rect x="70" y="11" width="80" height="70" rx="8" fill="#0f172a" fill-opacity="0.26"/>
+      <path d="M84 21l44-4 7 50-46 5z" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+      <g stroke="#cbd5e1" stroke-width="2.2" stroke-linecap="round">
+        <path d="M92 32l30-3M93 41l32-3M94 50l24-2M95 59l28-3"/>
+      </g>
+      <g stroke="#3b82f6" stroke-width="2.8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M68 24V13h11M141 13h11v11M152 68v11h-11M79 79H68V68"/>
+      </g>
+    </svg>`,
+    canvas: `<svg viewBox="0 0 220 92">
+      ${Array.from({ length: 65 }, (_, i) => `<circle cx="${16 + (i % 13) * 15.5}" cy="${12 + Math.floor(i / 13) * 16.5}" r="1.35" fill="#94a3b8" fill-opacity="0.55"/>`).join("")}
+      <path d="M40 60 C68 20, 96 68, 126 36 S162 56, 182 28" stroke="#3b82f6" stroke-opacity="0.24" stroke-width="8" fill="none" stroke-linecap="round"/>
+      <path d="M40 60 C68 20, 96 68, 126 36 S162 56, 182 28" stroke="#3b82f6" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+      <circle cx="182" cy="28" r="4" fill="#60a5fa" stroke="#ffffff" stroke-width="1.5"/>
+    </svg>`,
+    kanban: `<svg viewBox="0 0 220 92">
+      ${[34, 88, 142].map((x, i) => `
+        <rect x="${x}" y="11" width="44" height="70" rx="6" fill="#ffffff" stroke="#d5dbe4" stroke-width="1.2"/>
+        <rect x="${x + 6}" y="17" width="22" height="4.5" rx="2.2" fill="${["#94a3b8", "#3b82f6", "#22c55e"][i]}"/>
+        <rect x="${x + 6}" y="27" width="32" height="16" rx="3.5" fill="${["#FEF08A", "#BAE6FD", "#BBF7D0"][i]}"/>
+        ${i < 2 ? `<rect x="${x + 6}" y="47" width="32" height="16" rx="3.5" fill="${["#FDE68A", "#93C5FD"][i]}"/>` : `<rect x="${x + 6}" y="47" width="32" height="10" rx="3" fill="#e2e8f0" fill-opacity="0.65"/>`}
+      `).join("")}
+    </svg>`,
+    mindmap: `<svg viewBox="0 0 220 92">
+      <g stroke="#94a3b8" stroke-width="1.8" fill="none" stroke-linecap="round">
+        <path d="M110 46 Q80 46 58 22"/>
+        <path d="M110 46 Q140 46 162 22"/>
+        <path d="M110 46 Q80 46 54 70"/>
+        <path d="M110 46 Q140 46 166 70"/>
+      </g>
+      <rect x="86" y="34" width="48" height="24" rx="8" fill="#93C5FD" stroke="#60a5fa" stroke-width="1"/>
+      <rect x="38" y="12" width="34" height="18" rx="5" fill="#FEF08A"/>
+      <rect x="148" y="12" width="34" height="18" rx="5" fill="#FBCFE8"/>
+      <rect x="34" y="60" width="34" height="18" rx="5" fill="#BBF7D0"/>
+      <rect x="152" y="60" width="34" height="18" rx="5" fill="#FED7AA"/>
+    </svg>`,
+    brainstorm: `<svg viewBox="0 0 220 92">
+      ${[0, 1, 2, 3, 4, 5, 6, 7].map(i => {
+        const x = 44 + (i % 4) * 34, y = 13 + Math.floor(i / 4) * 35;
+        const colors = ["#FEF08A", "#FED7AA", "#FBCFE8", "#BBF7D0", "#BAE6FD", "#DDD6FE", "#FECDD3", "#A7F3D0"];
+        const ang = ((i % 3) - 1) * 3.5;
+        return `<g transform="rotate(${ang} ${x + 13} ${y + 13})">
+          <rect x="${x + 1.5}" y="${y + 2}" width="26" height="26" rx="3.5" fill="rgba(0,0,0,0.12)"/>
+          <rect x="${x}" y="${y}" width="26" height="26" rx="3.5" fill="${colors[i]}"/>
+          <path d="M${x + 19} ${y + 26} l7-7 h-7 z" fill="rgba(0,0,0,0.09)"/>
+        </g>`;
+      }).join("")}
+    </svg>`,
+    retro: `<svg viewBox="0 0 220 92">
+      ${[34, 88, 142].map((x, i) => `
+        <rect x="${x}" y="11" width="44" height="70" rx="6" fill="#ffffff" stroke="#d5dbe4" stroke-width="1.2"/>
+        <rect x="${x}" y="11" width="44" height="6" rx="3" fill="${["#22c55e", "#f59e0b", "#3b82f6"][i]}"/>
+        <text x="${x + 22}" y="31" font-size="11.5" text-anchor="middle">${["😊", "🤔", "🚀"][i]}</text>
+        <rect x="${x + 7}" y="38" width="30" height="15" rx="3" fill="${["#BBF7D0", "#FBCFE8", "#BAE6FD"][i]}"/>
+        <rect x="${x + 7}" y="57" width="30" height="14" rx="3" fill="${["#DCFCE7", "#FCE7F3", "#E0F2FE"][i]}"/>
+      `).join("")}
+    </svg>`,
+    flow: `<svg viewBox="0 0 220 92">
+      <g stroke="#94a3b8" stroke-width="1.7" fill="none" stroke-linecap="round">
+        <line x1="110" y1="24" x2="110" y2="33"/>
+        <path d="M90 47 H52 V61"/>
+        <path d="M130 47 H168 V61"/>
+      </g>
+      <rect x="88" y="8" width="44" height="16" rx="8" fill="#BBF7D0"/>
+      <polygon points="110,32 132,47 110,62 88,47" fill="#FEF08A" stroke="#eab308" stroke-width="1"/>
+      <rect x="34" y="61" width="36" height="18" rx="4" fill="#BAE6FD"/>
+      <rect x="150" y="61" width="36" height="18" rx="4" fill="#FBCFE8"/>
+    </svg>`,
   };
   const QUICK = [
     { art: "blank", name: "Blank notebook", sub: "Lined A4 pages", make: { tpl: "LINED", w: 1240, h: 1754, inf: false } },
-    { art: "scan", name: "Scan document", sub: "Camera → clean pages", scan: true },
+    { art: "scan", name: "Scan document", sub: "Camera or photo scan", scan: true },
     { art: "canvas", name: "Infinite canvas", sub: "Grows as you go", make: { tpl: "DOTS", w: 1240, h: 1754, inf: true } },
     { art: "kanban", name: "Kanban board", sub: "To do · Doing · Done", make: { tpl: "DOTS", w: 1240, h: 1754, inf: true }, tplb: "Kanban board" },
     { art: "mindmap", name: "Mind map", sub: "Ideas around a topic", make: { tpl: "DOTS", w: 1240, h: 1754, inf: true }, tplb: "Mind map" },
@@ -4710,9 +4778,23 @@
       st("a", 40, 40, "", SY[3]), st("b", 660, 40, "", SY[2]), st("c", 1280, 40, "", SY[4])],
     "SWOT analysis": () => [fr("s", 0, 0, 760, 600, "💪 Strengths"), fr("w", 820, 0, 760, 600, "⚠️ Weaknesses"), fr("o", 0, 680, 760, 600, "🌱 Opportunities"), fr("t", 820, 680, 760, 600, "⛈ Threats"),
       st("a", 40, 40, "", SY[3]), st("b", 860, 40, "", SY[2]), st("c", 40, 720, "", SY[4]), st("d", 860, 720, "", SY[1])],
-    "Flowchart": () => [st("s", 0, 0, "Start", SY[3], 240, 140), st("p", 0, 260, "Do something", SY[4], 240, 140), st("q", 0, 520, "Decision?", SY[0], 240, 140),
-      st("y", -340, 780, "Yes → …", SY[3], 240, 140), st("n", 340, 780, "No → …", SY[2], 240, 140), st("e", 0, 1040, "End", SY[5], 240, 140),
-      cn("s", "p"), cn("p", "q"), cn("q", "y"), cn("q", "n"), cn("y", "e"), cn("n", "e")],
+    "Flowchart": () => {
+      const sh = (_id, kind, x, y, w, h, label, fill) => [
+        { _id, t: "ink", sh: kind, k: K.BALLPOINT, c: 0xFF1E1E1E | 0, s: 3, fill, op: 1,
+          p: densify(shapePolys(kind, { x, y }, { x: x + w, y: y + h }, false)[0]),
+          a: { x, y }, b: { x: x + w, y: y + h } },
+        { t: "text", x: x + w * 0.14, y: y + h * 0.34, w: w * 0.72, s: 24, c: 0xFF1E1E1E | 0, b: false, f: 1, v: label },
+      ];
+      return [
+        ...sh("s", "ellipse", 0, 0, 240, 120, "Start", "#C5E1A5"),
+        ...sh("p", "rect", -10, 220, 260, 130, "Process step", "#B3E5FC"),
+        ...sh("q", "diamond", -20, 450, 280, 190, "Decision?", "#FFF176"),
+        ...sh("y", -360, 740, 240, 130, "Yes → …", "#C5E1A5"),
+        ...sh("n", 360, 740, 240, 130, "No → …", "#F8BBD0"),
+        ...sh("e", 0, 990, 240, 120, "Done", "#D1C4E9"),
+        cn("s", "p"), cn("p", "q"), cn("q", "y"), cn("q", "n"), cn("y", "e"), cn("n", "e"),
+      ];
+    },
     "Weekly planner": () => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].flatMap((d, i) => [fr("d" + i, (i % 4) * 420, Math.floor(i / 4) * 640, 380, 580, d), st("t" + i, (i % 4) * 420 + 40, Math.floor(i / 4) * 640 + 40, "", SY[i % 6], 300, 200)]),
   };
   function templatesDialog() {
@@ -4727,8 +4809,19 @@
   function insertTemplate(list) {
     const s = currentSlot(); if (!s) return;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const d of list) if (d.t !== "conn") { const h = d.t === "frame" ? 44 : 0; x0 = Math.min(x0, d.x); y0 = Math.min(y0, d.y - h); x1 = Math.max(x1, d.x + d.w); y1 = Math.max(y1, d.y + d.h); }
-    const page = s.page, k = page.inf ? 1 : Math.min(1, (page.w - 80) / (x1 - x0), (page.h - 80) / (y1 - y0));
+    for (const d of list) {
+      if (d.t === "conn") continue;
+      if (d.t === "ink" && d.a && d.b) {
+        x0 = Math.min(x0, d.a.x, d.b.x); y0 = Math.min(y0, d.a.y, d.b.y);
+        x1 = Math.max(x1, d.a.x, d.b.x); y1 = Math.max(y1, d.a.y, d.b.y);
+      } else {
+        const h = d.t === "frame" ? 44 : 0;
+        const dh = d.h != null ? d.h : (d.s || 20) * 1.5;
+        x0 = Math.min(x0, d.x); y0 = Math.min(y0, d.y - h);
+        x1 = Math.max(x1, d.x + (d.w || 100)); y1 = Math.max(y1, d.y + dh);
+      }
+    }
+    const page = s.page, k = page.inf ? 1 : Math.min(1, (page.w - 80) / Math.max(1, x1 - x0), (page.h - 80) / Math.max(1, y1 - y0));
     const c = toPage(s, W / 2, (H + topInset()) / 2);
     const w = (x1 - x0) * k, h = (y1 - y0) * k;
     const left = clamp(c.x - w / 2, 40, Math.max(40, page.w - w - 40)), top = clamp(c.y - h / 2, 40 + 44 * k, Math.max(40, page.h - h - 40));
