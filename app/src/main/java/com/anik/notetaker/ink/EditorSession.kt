@@ -115,7 +115,7 @@ class EditorSession(
 
     /** Frees memory for pages far from the viewport (never unsaved ones). */
     fun trim(keep: Set<Long>) {
-        if (contents.size <= 12) return
+        if (contents.size <= 24) return
         contents.keys.filter { it !in keep && it !in dirty }.forEach { contents.remove(it) }
     }
 

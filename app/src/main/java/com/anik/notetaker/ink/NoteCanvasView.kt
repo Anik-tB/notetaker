@@ -348,6 +348,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private val scratchPoint = PointF()
 
     init {
+        scroller.setFriction(ViewConfiguration.getScrollFriction() * 0.82f)
         addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(inProgress, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(overlayView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -607,14 +608,28 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         reportPage()
     }
 
+    private var lastViewportReportMs = 0L
+
     /** Zoom % is only reported when a gesture ends, so the toolbar doesn't recompose every frame. */
     fun reportPage(includeZoom: Boolean = false) {
-        val idx = currentPageIndex
+        val slot = currentSlot()
+        val idx = slot?.let { slots.indexOf(it) } ?: 0
         if (idx != lastReportedPage) {
             lastReportedPage = idx
             listener?.onCurrentPage(idx)
         }
-        getViewportInfo()?.let { listener?.onViewport(it) }
+        if (slot != null) {
+            val now = SystemClock.uptimeMillis()
+            if (includeZoom || now - lastViewportReportMs >= 32L) {
+                lastViewportReportMs = now
+                val page = slot.page
+                val vl = (camX / zoom - slot.left).coerceIn(0f, page.width)
+                val vt = ((camY + topInset) / zoom - slot.top).coerceIn(0f, page.height)
+                val vr = ((camX + width) / zoom - slot.left).coerceIn(0f, page.width)
+                val vb = ((camY + height) / zoom - slot.top).coerceIn(0f, page.height)
+                listener?.onViewport(ViewportInfo(page.id, page.width, page.height, vl, vt, vr, vb))
+            }
+        }
         if (!includeZoom) return
         val z = (zoom / fitZoom * 100).toInt()
         if (z != lastReportedZoom) {
@@ -1018,7 +1033,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 camY = scroller.currY.toFloat()
                 clamp()
                 postInvalidateOnAnimation()
-                overlayView.postInvalidateOnAnimation()
+                if (hasActiveOverlay()) overlayView.postInvalidateOnAnimation()
                 if (scroller.isFinished) post { gestureSettled() } else reportPage()
             }
             frame++
@@ -1028,8 +1043,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val viewTop = camY / zoom
             val viewBottom = (camY + height) / zoom
             val moving = gesturing || !scroller.isFinished
-            var newBudget = 2
-            var resBudget = 1
+            var moveBudget = 1
+            var resBudget = 2
             var deferred = false
             for (slot in slots) {
                 if (slot.bottom < viewTop || slot.top > viewBottom) continue
@@ -1121,7 +1136,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                         // At rest and zoomed in deep: crisp vectors.
                         val r = if (t.vecScale > 0f) zoom / t.vecScale else 0f
                         if ((!t.vecValid || !t.vec.hasDisplayList() || r > 1.5f || r < 0.67f) && canRecord) {
-                            if (resBudget-- > 0 || !t.vec.hasDisplayList() && newBudget-- > 0) recordVec(t, i, j, page, content, hasBg) else deferred = true
+                            if (resBudget-- > 0 || !t.vec.hasDisplayList()) recordVec(t, i, j, page, content, hasBg) else deferred = true
                         }
                         drawVec = t.vecValid && t.vec.hasDisplayList()
                     }
@@ -1131,12 +1146,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                         val has = t.scale > 0f && t.node.hasDisplayList()
                         val resStale = !gesturing && abs(t.scale / target - 1f) > 0.02f
                         if ((!t.valid || !has || resStale) && canRecord) {
-                            // Spread the work over frames so a pinch never stalls: a few newly revealed
-                            // bands per frame while moving, one re-sharpened band per frame afterwards.
+                            // During finger drag/fling, cap GPU tile recording to 1 tile/frame so 120/144Hz panning stays fluid.
+                            val onScreen = (i + 1) * TILE >= viewTop - slot.top && i * TILE <= viewBottom - slot.top
                             val allowed = when {
-                                !has -> !moving || newBudget-- > 0
-                                !t.valid -> true
-                                else -> resBudget-- > 0
+                                !moving -> !resStale || resBudget-- > 0 || !has || !t.valid
+                                !onScreen -> false
+                                !has || !t.valid -> moveBudget-- > 0
+                                else -> false
                             }
                             if (allowed) recordTile(t, i, j, page, content, hasBg, target) else deferred = true
                         }
@@ -1218,13 +1234,13 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         t.overlayValid = true
     }
 
-    /** Frees GPU layers of bands not drawn for a while (keeps memory flat on long notebooks). */
+    /** Frees GPU layers of bands not drawn for ~6+ seconds (keeps fast back-and-forth scrolling instant). */
     private fun releaseOffscreenTiles() {
         for (n in nodes.values) {
             val it = n.tiles.entries.iterator()
             while (it.hasNext()) {
                 val e = it.next()
-                if (frame - e.value.lastFrame > 120) { e.value.node.discardDisplayList(); e.value.vec.discardDisplayList(); e.value.overlay.discardDisplayList(); it.remove() }
+                if (frame - e.value.lastFrame > 900) { e.value.node.discardDisplayList(); e.value.vec.discardDisplayList(); e.value.overlay.discardDisplayList(); it.remove() }
             }
         }
     }
@@ -3907,6 +3923,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private var lastTapX = 0f
     private var lastTapY = 0f
 
+    private var lastPinchEndTime = 0L
+
+    private fun hasActiveOverlay(): Boolean =
+        selection != null || tools.rulerEnabled || laser.isNotEmpty() ||
+            scribbleTransitions.isNotEmpty() || peerOverlay != null || showingEraserCursor
+
     private fun beginGesture(e: MotionEvent) {
         mode = Mode.GESTURE
         listener?.onUserNavigate()
@@ -3914,7 +3936,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         velocity?.recycle()
         velocity = VelocityTracker.obtain().also { it.addMovement(e) }
         gStart = e.eventTime
-        gMoved = false
+        gMoved = e.pointerCount >= 2
+        gesturing = gMoved
         gScaled = false
         gMaxPointers = e.pointerCount
         resetGestureRef(e, -1)
@@ -3937,9 +3960,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_POINTER_DOWN -> {
                 cancelHoldPress()
                 gMaxPointers = max(gMaxPointers, e.pointerCount)
+                gMoved = true
+                gesturing = true
                 resetGestureRef(e, -1)
             }
-            MotionEvent.ACTION_POINTER_UP -> resetGestureRef(e, e.actionIndex)
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (e.pointerCount >= 2) lastPinchEndTime = e.eventTime
+                resetGestureRef(e, e.actionIndex)
+            }
             MotionEvent.ACTION_MOVE -> {
                 var sx = 0f; var sy = 0f
                 for (i in 0 until e.pointerCount) { sx += e.getX(i); sy += e.getY(i) }
@@ -3948,10 +3976,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 var span = 0f
                 for (i in 0 until e.pointerCount) span += hypot(e.getX(i) - fx, e.getY(i) - fy)
                 span /= e.pointerCount
-                if (!gMoved && hypot(fx - gStartX, fy - gStartY) + abs(span - gLastSpan) > touchSlop) {
+                val startSlop = touchSlop * 0.4f
+                if (!gMoved && hypot(fx - gStartX, fy - gStartY) + abs(span - gLastSpan) > startSlop) {
                     cancelHoldPress()
                     gMoved = true
                     gesturing = true
+                    gLastX = gStartX; gLastY = gStartY
                 }
                 if (gMoved) {
                     camX -= fx - gLastX
@@ -3962,9 +3992,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     }
                     clamp()
                     surface.invalidate()
+                    if (hasActiveOverlay()) overlayView.invalidate()
                     reportPage()
+                    gLastX = fx; gLastY = fy; gLastSpan = span
+                } else {
+                    gLastSpan = span
                 }
-                gLastX = fx; gLastY = fy; gLastSpan = span
             }
         }
     }
@@ -3972,13 +4005,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     private fun endGesture(e: MotionEvent, cancelled: Boolean) {
         cancelHoldPress()
         val vt = velocity
+        val maxFling = ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
+        val minFling = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
         if (!cancelled && !gMoved && e.eventTime - gStart < 300) {
             tap(gMaxPointers, e.x, e.y, e.eventTime)
-        } else if (!cancelled && gMoved && !gScaled && vt != null) {
-            vt.computeCurrentVelocity(1000)
+        } else if (!cancelled && gMoved && !gScaled && (e.eventTime - lastPinchEndTime > 100L) && vt != null) {
+            vt.computeCurrentVelocity(1000, maxFling)
             val vx = vt.xVelocity
             val vy = vt.yVelocity
-            if (hypot(vx, vy) > ViewConfiguration.get(context).scaledMinimumFlingVelocity) {
+            if (hypot(vx, vy) > minFling) {
                 val cw = docWidth * zoom
                 val maxX = max(0f, cw - width).toInt()
                 val minY = minY().toInt()
