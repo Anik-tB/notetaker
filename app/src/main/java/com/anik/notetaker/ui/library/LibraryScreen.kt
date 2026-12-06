@@ -262,6 +262,23 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     var dismissedClip by remember { mutableStateOf<String?>(null) }
     var isSyncingCloud by remember { mutableStateOf(false) }
 
+    fun signInWithGoogle() {
+        val act = activity ?: return
+        scope.launch {
+            runCatching { Account.signIn(act) }
+                .onSuccess { res ->
+                    if (res == Account.SignInResult.SIGNED_IN) {
+                        Toast.makeText(context, "Signed in as ${Account.user.value?.name}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .onFailure { e ->
+                    if (e !is androidx.credentials.exceptions.GetCredentialCancellationException) {
+                        Toast.makeText(context, "Sign-in failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+        }
+    }
+
     suspend fun syncCloudBoards(manual: Boolean = false) {
         val u = Account.user.value
         if (u == null) {
@@ -724,11 +741,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                                             SharedLiveEmptyState(
                                                 user = user,
                                                 onJoin = { showJoin = true },
-                                                onSignIn = {
-                                                    if (activity != null) {
-                                                        scope.launch { runCatching { Account.signIn(activity) } }
-                                                    }
-                                                }
+                                                onSignIn = ::signInWithGoogle
                                             )
                                         } else {
                                             EmptyState(filter == Filter.Trash) { showNew = true }
@@ -794,7 +807,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                 folders = folders,
                 notebooksInFolder = { fId -> notebooks.count { it.folderId == fId } },
                 user = user,
-                onSignInGoogle = { if (activity != null) scope.launch { runCatching { Account.signIn(activity) } } },
+                onSignInGoogle = ::signInWithGoogle,
                 onSelectFilter = { f -> filter = f; query = "" },
                 onNewFolder = { showNewFolder = true },
                 onRenameFolder = { f, name -> scope.launch { repo.renameFolder(f, name) } },
@@ -830,7 +843,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
                         folders = folders,
                         notebooksInFolder = { fId -> notebooks.count { it.folderId == fId } },
                         user = user,
-                        onSignInGoogle = { if (activity != null) scope.launch { runCatching { Account.signIn(activity) } } },
+                        onSignInGoogle = ::signInWithGoogle,
                         onSelectFilter = { f ->
                             filter = f
                             query = ""

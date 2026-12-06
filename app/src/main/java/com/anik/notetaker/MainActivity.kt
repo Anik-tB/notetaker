@@ -115,6 +115,27 @@ class MainActivity : ComponentActivity() {
         } ?: return
         intent.action = null
 
+        val frag = uri.encodedFragment.orEmpty()
+        val query = uri.encodedQuery.orEmpty()
+        val isOAuth = uri.path == "/auth" ||
+            frag.contains("access_token=") || frag.contains("nt_auth=1") ||
+            frag.contains("error=") || frag.contains("error_description=") ||
+            query.contains("error=") || query.contains("error_description=")
+        if (isOAuth) {
+            busy = true
+            lifecycleScope.launch {
+                runCatching { com.anik.notetaker.collab.Account.completeOAuth(uri) }
+                    .onSuccess { u ->
+                        Toast.makeText(this@MainActivity, "Signed in as ${u.name}", Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure { e ->
+                        Toast.makeText(this@MainActivity, "Sign-in failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                busy = false
+            }
+            return
+        }
+
         val uriStr = uri.toString()
         val collabCode = CollabStore.parseCode(uriStr) ?: uri.fragment?.let { CollabStore.parseCode(it) }
 

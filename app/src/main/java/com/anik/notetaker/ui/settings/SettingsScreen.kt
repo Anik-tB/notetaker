@@ -135,18 +135,28 @@ fun SettingsScreen(onBack: () -> Unit, onThemeChanged: (Int) -> Unit) {
                 if (u == null) {
                     Text("Sign in with Google to see your shared notebooks (also the ones made on the website) and show your name to collaborators.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    androidx.compose.material3.Button(enabled = !signing && activity != null, onClick = {
-                        signing = true
-                        scope.launch {
-                            runCatching { account.signIn(activity!!) }
-                                .onSuccess { Toast.makeText(context, "Signed in as ${account.user.value?.name}", Toast.LENGTH_SHORT).show() }
-                                .onFailure { e ->
-                                    if (e !is androidx.credentials.exceptions.GetCredentialCancellationException)
-                                        Toast.makeText(context, "Sign-in failed: ${e.message}", Toast.LENGTH_LONG).show()
-                                }
-                            signing = false
-                        }
-                    }) { Text(if (signing) "Signing in…" else "Sign in with Google") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Button(enabled = !signing && activity != null, onClick = {
+                            signing = true
+                            scope.launch {
+                                runCatching { account.signIn(activity!!) }
+                                    .onSuccess { res ->
+                                        if (res == com.anik.notetaker.collab.Account.SignInResult.SIGNED_IN) {
+                                            Toast.makeText(context, "Signed in as ${account.user.value?.name}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                    .onFailure { e ->
+                                        if (e !is androidx.credentials.exceptions.GetCredentialCancellationException)
+                                            Toast.makeText(context, "Sign-in failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                    }
+                                signing = false
+                            }
+                        }) { Text(if (signing) "Signing in…" else "Sign in with Google") }
+                        androidx.compose.material3.TextButton(enabled = !signing && activity != null, onClick = {
+                            runCatching { account.openBrowserSignIn(activity!!) }
+                                .onFailure { Toast.makeText(context, "Sign-in failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                        }) { Text("Use browser") }
+                    }
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

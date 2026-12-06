@@ -65,6 +65,7 @@ fun SharedNotebooksDialog(onDismiss: () -> Unit, onOpen: (code: String) -> Unit)
 
     LaunchedEffect(user) {
         if (user == null) return@LaunchedEffect
+        error = null
         runCatching {
             val a = JSONArray(Supabase.rpc("nt_my_boards", org.json.JSONObject()))
             (0 until a.length()).map { i ->
@@ -92,6 +93,7 @@ fun SharedNotebooksDialog(onDismiss: () -> Unit, onOpen: (code: String) -> Unit)
                             enabled = !signing && activity != null,
                             onClick = {
                                 signing = true
+                                error = null
                                 scope.launch {
                                     runCatching { Account.signIn(activity!!) }
                                         .onFailure { e ->
@@ -105,6 +107,20 @@ fun SharedNotebooksDialog(onDismiss: () -> Unit, onOpen: (code: String) -> Unit)
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(if (signing) "Signing in…" else "Sign in with Google")
+                        }
+                        TextButton(
+                            enabled = !signing && activity != null,
+                            onClick = {
+                                error = null
+                                runCatching { Account.openBrowserSignIn(activity!!) }
+                                    .onFailure { error = it.message }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Sign in via browser")
+                        }
+                        error?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 } else {
