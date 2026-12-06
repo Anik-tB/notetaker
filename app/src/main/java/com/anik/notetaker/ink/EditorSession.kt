@@ -40,6 +40,7 @@ class EditorSession(
     private val dirty = HashSet<Long>()
     private var saveJob: Job? = null
     private val recognizeJobs = HashMap<Long, Job>()
+    private val recognizedInkSignatures = HashMap<Long, String>()
 
     /** Called (main thread) when a page's content changed or finished loading. */
     /** [dirty] = page area that changed (null = whole page). */
@@ -273,13 +274,42 @@ class EditorSession(
 
     private fun scheduleRecognition(pageId: Long, items: List<PageItem>) {
         if (!recognitionEnabled) return
-        recognizeJobs[pageId]?.cancel()
+        recognizeJobs.remove(pageId)?.cancel()
+
+        val lang = recognitionLanguage
+        val ink = items.filterIsInstance<InkItem>().filter { !it.kind.isHighlighter }
+        val sig = inkSignature(lang, ink)
+        if (recognizedInkSignatures[pageId] == sig) return
+
         recognizeJobs[pageId] = scope.launch {
-            delay(2500)
-            val ink = items.filterIsInstance<InkItem>().filter { !it.kind.isHighlighter }
-            val text = if (ink.isEmpty()) "" else HandwritingRecognizer.recognizePage(ink, recognitionLanguage) ?: return@launch
-            repo.saveInkText(notebookId, pageId, text)
+            val self = coroutineContext[Job]
+            try {
+                delay(2500)
+                val text = if (ink.isEmpty()) "" else HandwritingRecognizer.recognizePage(ink, lang) ?: return@launch
+                repo.saveInkText(notebookId, pageId, text)
+                recognizedInkSignatures[pageId] = sig
+            } finally {
+                if (recognizeJobs[pageId] === self) recognizeJobs.remove(pageId)
+            }
         }
+    }
+
+    private fun inkSignature(lang: String, ink: List<InkItem>): String {
+        var h = -3750763034362895579L
+        fun mix(v: Long) {
+            h = (h xor v) * 1099511628211L
+        }
+        mix(lang.hashCode().toLong())
+        mix(ink.size.toLong())
+        for (item in ink) {
+            mix(item.id)
+            mix(item.stroke.inputs.size.toLong())
+            mix(item.bounds.left.toRawBits().toLong())
+            mix(item.bounds.top.toRawBits().toLong())
+            mix(item.bounds.right.toRawBits().toLong())
+            mix(item.bounds.bottom.toRawBits().toLong())
+        }
+        return java.lang.Long.toHexString(h)
     }
 
     // ------------------------------------------------------------------ backgrounds
