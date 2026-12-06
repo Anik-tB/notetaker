@@ -85,6 +85,7 @@ class Prefs(private val sp: SharedPreferences) {
             buttonAction = PenButtonAction.entries.getOrElse(sp.getInt("buttonAction", 0)) { d.buttonAction },
             tapGestures = sp.getBoolean("tapGestures", true),
             fingerErase = sp.getBoolean("fingerErase", false),
+            scribbleEnabled = sp.getBoolean("scribbleEnabled", false),
         )
     }
 
@@ -103,6 +104,7 @@ class Prefs(private val sp: SharedPreferences) {
         putInt("buttonAction", t.buttonAction.ordinal)
         putBoolean("tapGestures", t.tapGestures)
         putBoolean("fingerErase", t.fingerErase)
+        putBoolean("scribbleEnabled", t.scribbleEnabled)
     }
 
     /** Remembered pen sizes per pen type. */

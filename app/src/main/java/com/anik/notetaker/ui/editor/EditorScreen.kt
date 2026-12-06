@@ -214,6 +214,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         session.onPagesChanged = { view.relayout() }
         view.session = session
         view.tools = tools
+        view.recognitionLang = prefs.recognitionLang
         view.keepScreenOn = prefs.keepScreenOn
         view.textFont = prefs.textFont
         view.onPasteUri = { _, uri, pt ->
@@ -339,6 +340,26 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         }
     }
     LaunchedEffect(tools) { view.tools = tools }
+    var prevScribble by remember { mutableStateOf(tools.scribbleEnabled) }
+    LaunchedEffect(tools.scribbleEnabled, prefs.recognitionLang) {
+        view.recognitionLang = prefs.recognitionLang
+        val turnedOn = tools.scribbleEnabled && !prevScribble
+        prevScribble = tools.scribbleEnabled
+        if (tools.scribbleEnabled) {
+            if (!HandwritingRecognizer.isModelReady(prefs.recognitionLang)) {
+                Toast.makeText(context, "Downloading handwriting model for Scribble…", Toast.LENGTH_SHORT).show()
+                val ok = HandwritingRecognizer.ensureModel(prefs.recognitionLang)
+                Toast.makeText(
+                    context,
+                    if (ok) "Live Scribble ready — write naturally to turn into neat text"
+                    else "Handwriting model download failed (check internet)",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else if (turnedOn) {
+                Toast.makeText(context, "Live Scribble ON — write naturally, or scratch over text to erase", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     val isDark = isAppDark
     val pagePaper = pages?.getOrNull(pageIndex)?.paperColor ?: PaperColors.WHITE
     val isPageDark = PaperColors.isDark(pagePaper)

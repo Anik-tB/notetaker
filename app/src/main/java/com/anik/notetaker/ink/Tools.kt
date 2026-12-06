@@ -42,6 +42,8 @@ data class ToolState(
     val fingerErase: Boolean = false,
     /** Straightedge ruler overlay that snaps pen/highlighter strokes along its straight edge. */
     val rulerEnabled: Boolean = false,
+    /** Live Scribble mode: finished handwriting converts smoothly into neat text in place. */
+    val scribbleEnabled: Boolean = false,
 )
 
 val DEFAULT_PALETTE = listOf(

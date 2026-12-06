@@ -645,6 +645,27 @@ fun EditorTopBar(
                         )
                     }
 
+                    // Live Scribble (auto-convert handwriting to neat text)
+                    val isScribble = tools.scribbleEnabled && tools.tool == Tool.PEN
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(if (isScribble) activePillBg else Color.Transparent)
+                            .clickable {
+                                val next = !isScribble
+                                onTools(tools.copy(scribbleEnabled = next, tool = if (next) Tool.PEN else tools.tool))
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.AutoAwesome,
+                            "Live Scribble (Auto neat text)",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (isScribble) accentBlue else iconNormal
+                        )
+                    }
+
                     // Highlighter
                     val isHl = tools.tool == Tool.HIGHLIGHTER
                     Box(
@@ -1240,6 +1261,10 @@ private fun ToolOptions(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(tools.holdToShape, { onTools(tools.copy(holdToShape = it)) })
                 Text("Hold at the end of a stroke to make a shape", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(tools.scribbleEnabled, { onTools(tools.copy(scribbleEnabled = it)) })
+                Text("Live Scribble — auto-convert writing to neat text", style = MaterialTheme.typography.bodySmall)
             }
         }
         Tool.HIGHLIGHTER -> {
@@ -2047,34 +2072,44 @@ fun ExcalidrawPropertiesPanel(
                     }
                 }
 
-                // Pen hold-to-shape option
+                // Pen hold-to-shape & live scribble options
                 if (tools.tool == Tool.PEN) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(sectionBg)
-                            .clickable { onTools(tools.copy(holdToShape = !tools.holdToShape)) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "Hold stroke to snap shape",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                            color = textPrimary
-                        )
-                        Switch(
-                            checked = tools.holdToShape,
-                            onCheckedChange = { onTools(tools.copy(holdToShape = it)) },
-                            modifier = Modifier.scale(0.85f),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = accentBlue,
-                                uncheckedThumbColor = if (isDark) Color(0xFFAAAAAA) else Color(0xFFDDDDDD),
-                                uncheckedTrackColor = if (isDark) Color(0x33FFFFFF) else Color(0x22000000)
+                    val switchColors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = accentBlue,
+                        uncheckedThumbColor = if (isDark) Color(0xFFAAAAAA) else Color(0xFFDDDDDD),
+                        uncheckedTrackColor = if (isDark) Color(0x33FFFFFF) else Color(0x22000000),
+                    )
+                    listOf(
+                        Triple("Hold stroke to snap shape", tools.holdToShape) { v: Boolean ->
+                            onTools(tools.copy(holdToShape = v))
+                        },
+                        Triple("Live Scribble (Auto neat text)", tools.scribbleEnabled) { v: Boolean ->
+                            onTools(tools.copy(scribbleEnabled = v))
+                        },
+                    ).forEach { (label, checked, onChange) ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(sectionBg)
+                                .clickable { onChange(!checked) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = textPrimary
                             )
-                        )
+                            Switch(
+                                checked = checked,
+                                onCheckedChange = onChange,
+                                modifier = Modifier.scale(0.85f),
+                                colors = switchColors,
+                            )
+                        }
                     }
                 }
             }

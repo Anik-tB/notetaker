@@ -3,6 +3,7 @@ package com.anik.notetaker.ink
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Looper
+import android.os.SystemClock
 import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
@@ -41,6 +42,15 @@ import com.anik.notetaker.data.PageSizes
 import com.anik.notetaker.data.PaperColors
 import com.anik.notetaker.data.PdfSource
 import com.anik.notetaker.data.Template
+import com.anik.notetaker.recognition.BoundsBox
+import com.anik.notetaker.recognition.ErasedTextRun
+import com.anik.notetaker.recognition.ExistingTextBox
+import com.anik.notetaker.recognition.HandwritingRecognizer
+import com.anik.notetaker.recognition.RawPoint
+import com.anik.notetaker.recognition.ScribbleEngine
+import com.anik.notetaker.recognition.ScribblePlacement
+import com.anik.notetaker.recognition.ScribbleTarget
+import com.anik.notetaker.recognition.WordToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -178,12 +188,19 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             relayout()
         }
 
+    var recognitionLang: String = "en-US"
+
     var tools = ToolState()
         set(value) {
             val old = field
             field = value
             if (old.tool != value.tool) finishTextEdit()
             if (old.tool != value.tool && value.tool != Tool.LASSO) clearSelection()
+            if ((old.scribbleEnabled && !value.scribbleEnabled) ||
+                (old.scribbleEnabled && old.tool == Tool.PEN && value.tool != Tool.PEN)
+            ) {
+                flushAllPendingScribble()
+            }
             if (old.fingerDrawing != value.fingerDrawing) {
                 hovering = false
                 lastStylusTime = 0L
@@ -359,6 +376,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     fun onHostStop() {
         stopped = true
         stopAutoScroll()
+        removeCallbacks(scribbleFlushRunnable)
+        flushAllPendingScribble()
         strokeId?.let { inProgress.cancelStroke(it, null); strokeMeta.remove(it) }
         strokeId = null
         if (mode != Mode.NONE) { liveSink?.strokeEnd(); mode = Mode.NONE; activePointer = -1 }
@@ -388,6 +407,10 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     /** Call when the editor closes. */
     fun release() {
         finishTextEdit()
+        removeCallbacks(scribbleFlushRunnable)
+        scribblePending.clear()
+        scribbleHidden.clear()
+        scribbleTransitions.clear()
         scope.cancel()
         shadowBmp?.recycle()
         shadowBmp = null
@@ -1280,9 +1303,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val sel = selection
             val selIds = if (sel != null && sel.pageId == page.id) sel.items.mapTo(HashSet()) { it.id } else null
             val hidden = remoteHidden[page.id]
+            val scribbleHide = scribbleHidden[page.id]
             val editing = textEdit?.existing?.id // drawn by the on-page editor while it is being typed in
             val items = content.items.filter { item ->
-                (selIds == null || item.id !in selIds) && (hidden == null || item.id !in hidden) && (skip == null || item.id !in skip) && item.id != editing &&
+                (selIds == null || item.id !in selIds) &&
+                    (hidden == null || item.id !in hidden) &&
+                    (scribbleHide == null || item.id !in scribbleHide) &&
+                    (skip == null || item.id !in skip) &&
+                    item.id != editing &&
                     ((item is DataItem && item.kind == "conn") || item.bounds.let { it.bottom >= top - 4f && it.top <= bottom + 4f && it.right >= left - 4f && it.left <= right + 4f })
             }
             m2.setScale(scale, scale)
@@ -1392,6 +1420,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             canvas.drawCircle(cursorX, cursorY, r, eraserPaint)
         }
         drawLaser(canvas)
+        drawScribbleTransitions(canvas)
         drawRuler(canvas)
         peerOverlay?.invoke(canvas)
     }
@@ -1921,7 +1950,15 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     // ------------------------------------------------------------------ ink
 
-    private class StrokeMeta(val pageId: Long, val kind: PenKind, val color: Int, val size: Float, val shape: Boolean, val itemId: Long = newItemId())
+    private class StrokeMeta(
+        val pageId: Long,
+        val kind: PenKind,
+        val color: Int,
+        val size: Float,
+        val shape: Boolean,
+        val scribble: Boolean = false,
+        val itemId: Long = newItemId(),
+    )
 
     private val strokeMeta = HashMap<InProgressStrokeId, StrokeMeta>()
     private var strokeId: InProgressStrokeId? = null
@@ -1958,10 +1995,16 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         } else {
             inProgress.startStroke(e, activePointer, kind.brush(color, size), motionToPage)
         }
-        val meta = StrokeMeta(slot.page.id, kind, color, size, shape = tool == Tool.SHAPE)
+        val isScribbleStroke = tool == Tool.PEN && tools.scribbleEnabled && !kind.isHighlighter
+        val meta = StrokeMeta(slot.page.id, kind, color, size, shape = tool == Tool.SHAPE, scribble = isScribbleStroke)
         strokeMeta[id] = meta
         strokeId = id
         inkSlot = slot
+        removeCallbacks(scribbleFlushRunnable)
+        if (isScribbleStroke) {
+            val touchP = toPage(slot, inputX, inputY, scratchPoint)
+            flushScribbleIfLineJumped(slot.page.id, touchP.x, touchP.y)
+        }
         liveSink?.let { sink ->
             sink.strokeStart(slot.page.id, meta.itemId, kind, color, size)
             val p = toPage(slot, inputX, inputY)
@@ -1970,7 +2013,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         requestUnbufferedDispatch(e)
         mode = Mode.INK
         holdPoints.clear()
-        if (tools.holdToShape && tool != Tool.SHAPE) {
+        if (!isScribbleStroke && tools.holdToShape && tool != Tool.SHAPE) {
             holdPoints += toPage(slot, inputX, inputY)
             postDelayed(holdCheck, HOLD_MS)
         }
@@ -1999,7 +2042,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         }
         val slot = inkSlot ?: return
         val sink = liveSink
-        val collectHold = tools.holdToShape && strokeMeta[id]?.shape == false
+        val collectHold = tools.holdToShape && strokeMeta[id]?.let { !it.shape && !it.scribble } == true
         for (h in 0 until e.historySize) {
             val hx = if (edge != null) snapToRuler(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h), edge).x else e.getHistoricalX(idx, h)
             val hy = if (edge != null) snapToRuler(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h), edge).y else e.getHistoricalY(idx, h)
@@ -2198,11 +2241,12 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     private fun onStrokesDone(strokes: Map<InProgressStrokeId, Stroke>) {
         val byPage = LinkedHashMap<Long, MutableList<PageItem>>()
+        val scribbleByPage = LinkedHashMap<Long, MutableList<InkItem>>()
         for ((id, stroke) in strokes) {
             val meta = strokeMeta.remove(id) ?: continue
             if (stroke.inputs.size == 0) continue
-            val list = byPage.getOrPut(meta.pageId) { ArrayList() }
             if (meta.shape) {
+                val list = byPage.getOrPut(meta.pageId) { ArrayList() }
                 val pts = ArrayList<PointF>(stroke.inputs.size)
                 val input = StrokeInput()
                 for (i in 0 until stroke.inputs.size) { stroke.inputs.populate(i, input); pts += PointF(input.x, input.y) }
@@ -2213,14 +2257,410 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     continue
                 }
             }
-            list += InkItem(meta.itemId, meta.kind, meta.color, stroke)
+            val inkItem = InkItem(meta.itemId, meta.kind, meta.color, stroke)
+            if (meta.scribble && !meta.shape) {
+                if (handleScribbleScratch(meta.pageId, inkItem)) continue
+                scribbleByPage.getOrPut(meta.pageId) { ArrayList() } += inkItem
+            }
+            byPage.getOrPut(meta.pageId) { ArrayList() } += inkItem
         }
         for ((pid, items) in byPage) if (items.isNotEmpty()) {
             session?.apply(EditAction(pid, emptyList(), items))
             onItemsAdded?.invoke(pid, items)
         }
+        for ((pid, newScribbleInk) in scribbleByPage) {
+            enqueueScribbleStrokes(pid, newScribbleInk)
+        }
         // Same UI-thread frame as the invalidate above, so there's no flicker on hand-off.
         inProgress.removeFinishedStrokes(strokes.keys)
+    }
+
+    // ------------------------------------------------------------------ live scribble
+
+    private data class ScribbleTransition(
+        val pageId: Long,
+        val oldInk: List<InkItem>,
+        val oldTexts: List<TextItem>,
+        val newText: TextItem?,
+        val startTimeMs: Long,
+    )
+
+    private val scribblePending = HashMap<Long, MutableList<InkItem>>()
+    private val scribbleHidden = HashMap<Long, MutableSet<Long>>()
+    private val scribbleCreatedIds = HashSet<Long>()
+    private val scribbleTransitions = ArrayList<ScribbleTransition>()
+    private val glyphMeasureRect = Rect()
+
+    private val scribbleFlushRunnable: Runnable = Runnable {
+        if (mode == Mode.INK) {
+            postDelayed(scribbleFlushRef(), 400L)
+            return@Runnable
+        }
+        flushAllPendingScribble()
+    }
+
+    private fun scribbleFlushRef(): Runnable = scribbleFlushRunnable
+
+    private fun flushScribbleIfLineJumped(pageId: Long, pageX: Float, pageY: Float) {
+        val buf = scribblePending[pageId] ?: return
+        if (buf.isEmpty()) return
+        val pendingBounds = unionInkBounds(buf)
+        val estH = max(pendingBounds.height, 40f)
+        val probe = BoundsBox(pageX - 10f, pageY - 10f, pageX + 10f, pageY + 10f)
+        if (ScribbleEngine.shouldFlushBeforeNewStroke(pendingBounds, probe, estH)) {
+            flushScribblePage(pageId)
+        }
+    }
+
+    private fun enqueueScribbleStrokes(pageId: Long, strokes: List<InkItem>) {
+        if (strokes.isEmpty()) return
+        val buf = scribblePending.getOrPut(pageId) { ArrayList() }
+        val existingBox = if (buf.isNotEmpty()) unionInkBounds(buf) else null
+        val addedBox = unionInkBounds(strokes)
+        if (existingBox != null &&
+            ScribbleEngine.shouldFlushBeforeNewStroke(existingBox, addedBox, max(existingBox.height, 40f))
+        ) {
+            flushScribblePage(pageId)
+            scribblePending.getOrPut(pageId) { ArrayList() } += strokes
+        } else {
+            buf += strokes
+        }
+        if ((scribblePending[pageId]?.size ?: 0) >= 24) {
+            flushScribblePage(pageId)
+        } else {
+            removeCallbacks(scribbleFlushRunnable)
+            postDelayed(scribbleFlushRunnable, SCRIBBLE_IDLE_MS)
+        }
+    }
+
+    private fun handleScribbleScratch(pageId: Long, strokeItem: InkItem): Boolean {
+        val content = session?.content(pageId) ?: return false
+        val batch = strokeItem.stroke.inputs
+        if (batch.size < 6) return false
+        val input = StrokeInput()
+        val pts = ArrayList<RawPoint>(batch.size)
+        for (i in 0 until batch.size) {
+            batch.populate(i, input)
+            pts += RawPoint(input.x, input.y, input.elapsedTimeMillis)
+        }
+        val targets = content.items.mapNotNull { item ->
+            when (item) {
+                is InkItem -> ScribbleTarget(
+                    item.id,
+                    BoundsBox(item.bounds.left, item.bounds.top, item.bounds.right, item.bounds.bottom),
+                    isText = false,
+                )
+                is TextItem -> {
+                    val h = item.measuredHeight.takeIf { it > 0f } ?: (item.fontSize * 1.35f)
+                    ScribbleTarget(
+                        item.id,
+                        BoundsBox(item.x, item.y, item.x + item.width, item.y + h),
+                        isText = true,
+                    )
+                }
+                else -> null
+            }
+        }
+        val hitIds = ScribbleEngine.detectScratchTargets(pts, targets).toHashSet()
+        if (hitIds.isEmpty()) return false
+
+        val removed = content.items.filter { it.id in hitIds }
+        if (removed.isEmpty()) return false
+        scribblePending[pageId]?.removeAll { it.id in hitIds }
+        val removedInk = removed.filterIsInstance<InkItem>()
+        val removedTexts = removed.filterIsInstance<TextItem>()
+        if (removedInk.isNotEmpty() || removedTexts.isNotEmpty()) {
+            scribbleTransitions += ScribbleTransition(pageId, removedInk, removedTexts, null, SystemClock.uptimeMillis())
+            overlayView.postInvalidateOnAnimation()
+        }
+        session?.apply(EditAction(pageId, removed, emptyList()))
+        performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        return true
+    }
+
+    private fun flushAllPendingScribble() {
+        for (pid in scribblePending.keys.toList()) {
+            flushScribblePage(pid)
+        }
+    }
+
+    private fun flushScribblePage(pageId: Long) {
+        val pending = scribblePending.remove(pageId)?.takeIf { it.isNotEmpty() } ?: return
+        val contentSnapshot = session?.content(pageId) ?: return
+        val aliveIds = contentSnapshot.items.mapTo(HashSet()) { it.id }
+        val aliveInk = pending.filter { it.id in aliveIds }
+        if (aliveInk.isEmpty()) return
+
+        val lang = recognitionLang
+        scope.launch {
+            val recognized = HandwritingRecognizer.recognizeSelection(aliveInk, lang)?.trim()
+            if (recognized.isNullOrEmpty()) return@launch
+
+            val s = session ?: return@launch
+            val content = s.content(pageId) ?: return@launch
+            val page = slotById(pageId)?.page ?: return@launch
+            val currentById = content.items.associateBy { it.id }
+            val stillAlive = aliveInk.mapNotNull { currentById[it.id] as? InkItem }
+            if (stillAlive.isEmpty()) return@launch
+
+            val b = RectF(stillAlive.first().bounds).apply {
+                for (i in 1 until stillAlive.size) union(stillAlive[i].bounds)
+            }
+            val color = stillAlive.groupingBy { it.color }.eachCount().maxByOrNull { it.value }?.key
+                ?: stillAlive.first().color
+
+            val isDarkPaper = PaperColors.isDark(page.paperColor)
+            val existingBoxes = content.items.filterIsInstance<TextItem>().map { t ->
+                val h = t.measuredHeight.takeIf { it > 0f }
+                    ?: renderer.layoutFor(t, isDarkPaper).height.toFloat()
+                ExistingTextBox(t.id, t.x, t.y, t.width, h, t.fontSize, t.color, t.bold, t.font, t.text)
+            }
+
+            val ruleHint = when (Template.of(page.template)) {
+                Template.LINED -> 50f to 150f
+                Template.NARROW -> 38f to 130f
+                Template.CORNELL -> 46f to 190f
+                Template.TODO -> 64f to 160f
+                else -> null
+            }
+
+            val measuredSize = measureMatchedFontSize(recognized, b)
+            val placement = ScribbleEngine.computePlacement(
+                inkBounds = BoundsBox(b.left, b.top, b.right, b.bottom),
+                recognizedText = recognized,
+                existingTexts = existingBoxes,
+                pageWidth = page.width,
+                templateSpacing = ruleHint?.first,
+                templateTop = ruleHint?.second,
+                measuredFontSize = measuredSize,
+            )
+
+            val toRemove: List<PageItem>
+            val newItem: TextItem
+            val fadeInOverlayItem: TextItem?
+
+            when (placement) {
+                is ScribblePlacement.MergeIntoExistingText -> {
+                    val target = currentById[placement.target.id] as? TextItem
+                    if (target != null) {
+                        val maxW = (page.width - target.x - 16f).coerceAtLeast(target.width)
+                        val w = max(
+                            target.width,
+                            fitTextWidth(placement.mergedText, target.fontSize, target.bold, maxW, target.font),
+                        ).coerceAtMost(maxW)
+                        newItem = TextItem(
+                            target.id, target.x, target.y, w, placement.mergedText,
+                            target.fontSize, target.color, target.bold, target.font,
+                        )
+                        toRemove = stillAlive + target
+                        fadeInOverlayItem = null
+                    } else {
+                        val maxW = (page.width - b.left - 16f).coerceAtLeast(120f)
+                        val w = max(b.width(), fitTextWidth(recognized, measuredSize, false, maxW, Fonts.HAND)).coerceAtMost(maxW)
+                        val alignedY = alignNewScribbleY(recognized, measuredSize, b, ruleHint, isDarkPaper, maxW, w)
+                        newItem = TextItem(newItemId(), b.left, alignedY, w, recognized, measuredSize, color, false, Fonts.HAND)
+                        toRemove = stillAlive
+                        fadeInOverlayItem = newItem
+                        scribbleHidden.getOrPut(pageId) { HashSet() } += newItem.id
+                    }
+                }
+                is ScribblePlacement.ReplaceWithNewText -> {
+                    val maxW = (page.width - placement.x - 16f).coerceAtLeast(120f)
+                    val w = max(
+                        b.width(),
+                        fitTextWidth(placement.text, placement.fontSize, false, maxW, Fonts.HAND),
+                    ).coerceAtMost(maxW)
+                    val alignedY = alignNewScribbleY(placement.text, placement.fontSize, b, ruleHint, isDarkPaper, maxW, w)
+                    newItem = TextItem(
+                        newItemId(), placement.x, alignedY, w, placement.text,
+                        placement.fontSize, color, false, Fonts.HAND,
+                    )
+                    toRemove = stillAlive
+                    fadeInOverlayItem = newItem
+                    scribbleHidden.getOrPut(pageId) { HashSet() } += newItem.id
+                }
+            }
+
+            scribbleCreatedIds += newItem.id
+            scribbleTransitions += ScribbleTransition(
+                pageId = pageId,
+                oldInk = stillAlive,
+                oldTexts = emptyList(),
+                newText = fadeInOverlayItem,
+                startTimeMs = SystemClock.uptimeMillis(),
+            )
+            s.apply(EditAction(pageId, toRemove, listOf(newItem)))
+            overlayView.postInvalidateOnAnimation()
+        }
+    }
+
+    private fun measureMatchedFontSize(text: String, inkBounds: RectF): Float {
+        val lines = text.lines().filter { it.isNotEmpty() }.ifEmpty { listOf(text) }
+        val ref = 100f
+        fitPaint.textSize = ref
+        fitPaint.typeface = Fonts.typeface(Fonts.HAND, false)
+        fitPaint.getTextBounds("Hg", 0, 2, glyphMeasureRect)
+        val capRefH = max(40f, glyphMeasureRect.height().toFloat())
+
+        var maxGlyphH = 0f
+        var maxLineW = 0f
+        for (line in lines) {
+            fitPaint.getTextBounds(line, 0, line.length, glyphMeasureRect)
+            maxGlyphH = max(maxGlyphH, glyphMeasureRect.height().toFloat())
+            maxLineW = max(maxLineW, fitPaint.measureText(line))
+        }
+        val effectiveRefH = max(maxGlyphH, capRefH * 0.42f)
+        val lineInkH = inkBounds.height() / lines.size.coerceAtLeast(1)
+        val sizeFromHeight = ref * (lineInkH * 0.72f) / effectiveRefH
+        val matched = if (text.length >= 3 && inkBounds.width() >= 20f && maxLineW > 1f) {
+            val sizeFromWidth = ref * (inkBounds.width() * 1.05f) / maxLineW
+            min(sizeFromHeight, max(sizeFromWidth, sizeFromHeight * 0.72f))
+        } else {
+            sizeFromHeight
+        }
+        return matched.coerceIn(ScribbleEngine.MIN_FONT_SIZE, ScribbleEngine.MAX_FONT_SIZE)
+    }
+
+    private fun alignNewScribbleY(
+        text: String,
+        fontSize: Float,
+        inkBounds: RectF,
+        ruleHint: Pair<Float, Float>?,
+        darkPaper: Boolean,
+        maxW: Float,
+        width: Float,
+    ): Float {
+        val probe = TextItem(-1L, 0f, 0f, width.coerceIn(20f, maxW), text, fontSize, 0xFF000000.toInt(), false, Fonts.HAND)
+        val layout = renderer.layoutFor(probe, darkPaper)
+        val firstLine = text.lineSequence().firstOrNull().orEmpty()
+        if (firstLine.isNotEmpty()) {
+            fitPaint.textSize = fontSize
+            fitPaint.typeface = Fonts.typeface(Fonts.HAND, false)
+            fitPaint.getTextBounds(firstLine, 0, firstLine.length, glyphMeasureRect)
+            val baselineInLayout = layout.getLineBaseline(0).toFloat()
+            if (ruleHint != null && !text.contains('\n')) {
+                val (spacing, top) = ruleHint
+                val writtenBaseline = inkBounds.bottom - max(2f, inkBounds.height() * 0.12f)
+                if (writtenBaseline >= top - spacing * 0.35f) {
+                    val n = kotlin.math.round((writtenBaseline - top) / spacing)
+                    val nearestLine = top + n * spacing
+                    if (abs(writtenBaseline - nearestLine) <= spacing * 0.28f) {
+                        return (nearestLine - baselineInLayout).coerceAtLeast(4f)
+                    }
+                }
+            }
+            val glyphTopInLayout = baselineInLayout + glyphMeasureRect.top
+            val glyphBottomInLayout = baselineInLayout + glyphMeasureRect.bottom
+            val glyphCenterInLayout = (glyphTopInLayout + glyphBottomInLayout) * 0.5f
+            return (inkBounds.centerY() - glyphCenterInLayout).coerceAtLeast(4f)
+        }
+        return (inkBounds.centerY() - layout.height * 0.5f).coerceAtLeast(4f)
+    }
+
+    private fun unionInkBounds(items: List<InkItem>): BoundsBox {
+        var l = Float.POSITIVE_INFINITY
+        var t = Float.POSITIVE_INFINITY
+        var r = Float.NEGATIVE_INFINITY
+        var b = Float.NEGATIVE_INFINITY
+        for (item in items) {
+            val ib = item.bounds
+            if (ib.left < l) l = ib.left
+            if (ib.top < t) t = ib.top
+            if (ib.right > r) r = ib.right
+            if (ib.bottom > b) b = ib.bottom
+        }
+        return if (l.isFinite()) BoundsBox(l, t, r, b) else BoundsBox(0f, 0f, 0f, 0f)
+    }
+
+    private fun drawScribbleTransitions(canvas: Canvas) {
+        if (scribbleTransitions.isEmpty()) return
+        val now = SystemClock.uptimeMillis()
+        var finishedAny = false
+        val it = scribbleTransitions.iterator()
+        while (it.hasNext()) {
+            val tr = it.next()
+            val dt = (now - tr.startTimeMs).toFloat()
+            val slot = slotById(tr.pageId)
+            if (dt >= SCRIBBLE_ANIM_MS || slot == null) {
+                tr.newText?.let { textItem ->
+                    scribbleHidden[tr.pageId]?.remove(textItem.id)
+                    if (scribbleHidden[tr.pageId]?.isEmpty() == true) scribbleHidden.remove(tr.pageId)
+                    val h = textItem.measuredHeight.takeIf { it > 0f }
+                        ?: (textItem.fontSize * textItem.text.lines().size.coerceAtLeast(1) * 1.4f)
+                    nodes[tr.pageId]?.invalidate(textItem.y - 8f, textItem.y + h + 8f)
+                }
+                it.remove()
+                finishedAny = true
+                continue
+            }
+
+            // If Undo/Delete removed the incoming TextItem mid-transition, stop cleanly.
+            val currentItems = tr.newText?.let { session?.content(tr.pageId)?.items }
+            if (tr.newText != null && currentItems?.any { item -> item.id == tr.newText.id } != true) {
+                scribbleHidden[tr.pageId]?.remove(tr.newText.id)
+                it.remove()
+                continue
+            }
+
+            pageToScreen(slot, m1)
+            val isDarkPaper = PaperColors.isDark(slot.page.paperColor)
+
+            val inkP = (dt / 150f).coerceIn(0f, 1f)
+            val inkEase = 1f - (1f - inkP) * (1f - inkP) * (1f - inkP)
+            val inkAlpha = ((1f - inkEase) * 255f).toInt().coerceIn(0, 255)
+            if (inkAlpha > 2 && tr.oldInk.isNotEmpty()) {
+                val u = unionInkBounds(tr.oldInk)
+                canvas.save()
+                canvas.concat(m1)
+                canvas.saveLayerAlpha(u.left - 24f, u.top - 24f, u.right + 24f, u.bottom + 24f, inkAlpha)
+                val s = 1f - 0.03f * inkEase
+                canvas.scale(s, s, u.centerX, u.centerY)
+                m2.setScale(zoom, zoom)
+                renderer.drawItems(canvas, tr.oldInk, m2, isDarkPaper)
+                canvas.restore()
+                canvas.restore()
+            }
+            if (inkAlpha > 2 && tr.oldTexts.isNotEmpty()) {
+                for (ot in tr.oldTexts) {
+                    val h = ot.measuredHeight.takeIf { it > 0f }
+                        ?: renderer.layoutFor(ot, isDarkPaper).height.toFloat()
+                    canvas.save()
+                    canvas.concat(m1)
+                    canvas.saveLayerAlpha(ot.x - 24f, ot.y - 24f, ot.x + ot.width + 24f, ot.y + h + 24f, inkAlpha)
+                    val s = 1f - 0.03f * inkEase
+                    canvas.scale(s, s, ot.x + ot.width * 0.5f, ot.y + h * 0.5f)
+                    renderer.drawText(canvas, ot, isDarkPaper)
+                    canvas.restore()
+                    canvas.restore()
+                }
+            }
+
+            val nt = tr.newText
+            if (nt != null) {
+                val textP = ((dt - 35f) / 165f).coerceIn(0f, 1f)
+                val textEase = 1f - (1f - textP) * (1f - textP) * (1f - textP)
+                val textAlpha = (textEase * 255f).toInt().coerceIn(0, 255)
+                if (textAlpha > 2) {
+                    val h = nt.measuredHeight.takeIf { it > 0f }
+                        ?: renderer.layoutFor(nt, isDarkPaper).height.toFloat()
+                    canvas.save()
+                    canvas.concat(m1)
+                    canvas.saveLayerAlpha(nt.x - 24f, nt.y - 24f, nt.x + nt.width + 24f, nt.y + h + 24f, textAlpha)
+                    val ts = 0.96f + 0.04f * textEase
+                    canvas.translate(0f, (1f - textEase) * 4f)
+                    canvas.scale(ts, ts, nt.x, nt.y + h * 0.5f)
+                    renderer.drawText(canvas, nt, isDarkPaper)
+                    canvas.restore()
+                    canvas.restore()
+                }
+            }
+        }
+        if (finishedAny) {
+            if (mode == Mode.INK) pendingSurfaceInvalidate = true else surface.invalidate()
+        }
+        if (scribbleTransitions.isNotEmpty()) {
+            overlayView.postInvalidateOnAnimation()
+        }
     }
 
     // ------------------------------------------------------------------ eraser
@@ -2283,16 +2723,19 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
         val sweepBox = RectF(minX - r, minY - r, maxX + r, maxY + r)
 
-        // Ultra-fast bounding box filter:
-        // If no stroke bounds overlap the sweepBox of this entire event, skip JNI and surface redraw!
-        val candidates = content.items.filter {
-            it is InkItem && RectF.intersects(it.bounds, sweepBox) &&
-                (!tools.eraseHighlighterOnly || it.kind.isHighlighter)
-        }
+        // Fast bounding box filter across ink strokes and Scribble text items overlapping the sweep box.
+        val allowTextErase = !tools.eraseHighlighterOnly
+        val workingCandidates = content.items.filter { item ->
+            RectF.intersects(item.bounds, sweepBox) && when (item) {
+                is InkItem -> !tools.eraseHighlighterOnly || item.kind.isHighlighter
+                is TextItem -> allowTextErase && (tools.scribbleEnabled || item.id in scribbleCreatedIds)
+                else -> false
+            }
+        }.toMutableList()
 
         var anyErased = false
 
-        if (candidates.isNotEmpty()) {
+        if (workingCandidates.isNotEmpty()) {
             val dirtyRect = RectF()
             var hasDirty = false
             val minStep2 = max(4f, (r * 0.35f) * (r * 0.35f))
@@ -2316,29 +2759,37 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 val segment = ImmutableSegment(ImmutableVec(segStart.x, segStart.y), ImmutableVec(segEnd.x, segEnd.y))
                 val area = ImmutableParallelogram.fromSegmentAndPadding(segment, r)
 
-                // Only check remaining candidate strokes
-                val hitList = candidates.filter {
-                    it.id !in erasedIds &&
-                        RectF.intersects(it.bounds, segBox) &&
-                        area.intersects((it as InkItem).stroke.shape, AffineTransform.IDENTITY)
+                val hitInk = ArrayList<InkItem>()
+                val hitTexts = ArrayList<TextItem>()
+                for (cand in workingCandidates) {
+                    if (cand.id in erasedIds || !RectF.intersects(cand.bounds, segBox)) continue
+                    when (cand) {
+                        is InkItem -> if (area.intersects(cand.stroke.shape, AffineTransform.IDENTITY)) hitInk += cand
+                        is TextItem -> hitTexts += cand
+                        else -> Unit
+                    }
                 }
 
-                if (hitList.isNotEmpty()) {
-                    for (hit in hitList) {
-                        erasedIds.add(hit.id)
-                        content.remove(hit)
-                        if (!erasedAdded.remove(hit)) erasedRemoved += hit
-                        if (tools.eraserMode == EraserMode.PARTIAL) {
-                            val pieces = splitStroke(hit as InkItem, segStart, segEnd, r)
-                            content.addAll(pieces)
-                            erasedAdded += pieces
-                        }
-                        if (!hasDirty) {
-                            dirtyRect.set(hit.bounds)
-                            hasDirty = true
-                        } else {
-                            dirtyRect.union(hit.bounds)
-                        }
+                for (hit in hitInk) {
+                    erasedIds.add(hit.id)
+                    content.remove(hit)
+                    scribblePending[slot.page.id]?.removeAll { it.id == hit.id }
+                    if (!erasedAdded.remove(hit)) erasedRemoved += hit
+                    if (tools.eraserMode == EraserMode.PARTIAL) {
+                        val pieces = splitStroke(hit, segStart, segEnd, r)
+                        content.addAll(pieces)
+                        erasedAdded += pieces
+                    }
+                    if (!hasDirty) { dirtyRect.set(hit.bounds); hasDirty = true } else dirtyRect.union(hit.bounds)
+                    anyErased = true
+                }
+
+                for (hitText in hitTexts) {
+                    val pieces = eraseTextAgainstSegment(slot, content, hitText, segStart, segEnd, r, dirtyRect, hasDirty)
+                    if (pieces != null) {
+                        erasedIds.add(hitText.id)
+                        workingCandidates += pieces
+                        hasDirty = true
                         anyErased = true
                     }
                 }
@@ -2385,20 +2836,106 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                 (!tools.eraseHighlighterOnly || it.kind.isHighlighter) &&
                 area.intersects(it.stroke.shape, AffineTransform.IDENTITY)
         }
-        if (hits.isEmpty()) return false
+        val textHits = if (!tools.eraseHighlighterOnly) {
+            content.items.filterIsInstance<TextItem>().filter {
+                (tools.scribbleEnabled || it.id in scribbleCreatedIds) && RectF.intersects(it.bounds, box)
+            }
+        } else {
+            emptyList()
+        }
+        if (hits.isEmpty() && textHits.isEmpty()) return false
+
+        val dirty = RectF()
+        var hasDirty = false
         for (hit in hits) {
             hit as InkItem
             content.remove(hit)
+            scribblePending[slot.page.id]?.removeAll { it.id == hit.id }
             if (!erasedAdded.remove(hit)) erasedRemoved += hit
             if (tools.eraserMode == EraserMode.PARTIAL) {
                 val pieces = splitStroke(hit, a, b, r)
                 content.addAll(pieces)
                 erasedAdded += pieces
             }
+            if (!hasDirty) { dirty.set(hit.bounds); hasDirty = true } else dirty.union(hit.bounds)
         }
-        val dirty = RectF(hits.first().bounds).apply { hits.forEach { union(it.bounds) } }
+        for (textHit in textHits) {
+            if (eraseTextAgainstSegment(slot, content, textHit, a, b, r, dirty, hasDirty) != null) {
+                hasDirty = true
+            }
+        }
+        if (!hasDirty) return false
         nodes[slot.page.id]?.invalidate(dirty.top - 8f, dirty.bottom + 8f)
         return true
+    }
+
+    private fun eraseTextAgainstSegment(
+        slot: Slot,
+        content: PageContent,
+        textItem: TextItem,
+        a: PointF,
+        b: PointF,
+        r: Float,
+        dirtyRect: RectF,
+        hadDirty: Boolean,
+    ): List<TextItem>? {
+        val darkPaper = PaperColors.isDark(slot.page.paperColor)
+        val layout = renderer.layoutFor(textItem, darkPaper)
+        val tokens = ArrayList<WordToken>()
+        val text = textItem.text
+        val rSq = r * r
+
+        for (line in 0 until layout.lineCount) {
+            val lStart = layout.getLineStart(line)
+            val lEnd = layout.getLineVisibleEnd(line)
+            val lTop = textItem.y + layout.getLineTop(line).toFloat()
+            val lBottom = textItem.y + layout.getLineBottom(line).toFloat()
+            var i = lStart
+            while (i < lEnd) {
+                while (i < lEnd && text[i].isWhitespace()) i++
+                if (i >= lEnd) break
+                val start = i
+                while (i < lEnd && !text[i].isWhitespace()) i++
+                val end = i
+                val hStart = layout.getPrimaryHorizontal(start)
+                val hEnd = layout.getPrimaryHorizontal(end)
+                val wLeft = textItem.x + min(hStart, hEnd)
+                val wRight = textItem.x + max(hStart, hEnd)
+                val hit = ScribbleEngine.segmentToRectDistSq(a.x, a.y, b.x, b.y, wLeft, lTop, wRight, lBottom) <= rSq
+                tokens += WordToken(text.substring(start, end), wLeft, lTop, wRight, lBottom, line, hit)
+            }
+        }
+
+        val surviving: List<ErasedTextRun> = if (tokens.isEmpty()) {
+            val tb = textItem.bounds
+            if (ScribbleEngine.segmentToRectDistSq(a.x, a.y, b.x, b.y, tb.left, tb.top, tb.right, tb.bottom) <= rSq) {
+                emptyList()
+            } else {
+                return null
+            }
+        } else {
+            ScribbleEngine.rebuildSurvivingRuns(tokens) ?: return null
+        }
+
+        content.remove(textItem)
+        val wasScribble = textItem.id in scribbleCreatedIds
+        scribbleCreatedIds.remove(textItem.id)
+        if (!erasedAdded.remove(textItem)) erasedRemoved += textItem
+        if (!hadDirty) dirtyRect.set(textItem.bounds) else dirtyRect.union(textItem.bounds)
+
+        val pieces = ArrayList<TextItem>(surviving.size)
+        for (run in surviving) {
+            val maxW = (slot.page.width - run.x - 16f).coerceAtLeast(40f)
+            val w = fitTextWidth(run.text, textItem.fontSize, textItem.bold, maxW, textItem.font)
+            val piece = TextItem(newItemId(), run.x, run.y, w, run.text, textItem.fontSize, textItem.color, textItem.bold, textItem.font)
+            renderer.layoutFor(piece, darkPaper)
+            if (wasScribble || tools.scribbleEnabled) scribbleCreatedIds += piece.id
+            content.add(piece)
+            erasedAdded += piece
+            dirtyRect.union(piece.bounds)
+            pieces += piece
+        }
+        return pieces
     }
 
     /** Removes the parts of [item] within [r] of segment a→b; returns the remaining pieces. */
@@ -3023,6 +3560,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         val maxW = page?.let { (it.width - b.left - 10f).coerceAtLeast(120f) } ?: (b.width() * 1.5f)
         val w = max(b.width(), fitTextWidth(text, size, false, maxW, Fonts.HAND)).coerceAtMost(maxW)
         val item = TextItem(newItemId(), b.left, b.top, w, text, size, color, false, Fonts.HAND)
+        scribbleCreatedIds += item.id
         session?.apply(EditAction(sel.pageId, ink, listOf(item)))
         select(sel.pageId, sel.items.filter { it !is InkItem } + item)
     }
@@ -3494,6 +4032,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
 
     companion object {
         private const val HOLD_MS = 650L
+        private const val SCRIBBLE_IDLE_MS = 850L
+        private const val SCRIBBLE_ANIM_MS = 200f
         /** Tile height in page units (~0.3 of an A4 page). */
         const val TILE = 512f
         /** Tile width: a normal page is one column; a wide infinite canvas gets more. */
