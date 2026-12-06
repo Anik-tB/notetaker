@@ -36,6 +36,28 @@ class NoteApp : Application() {
         }
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::repo.isInitialized) repo.trimMemory(level)
+        com.anik.notetaker.ink.EditorSession.trimAll(level)
+        com.anik.notetaker.ui.library.trimLibraryThumbCache(level)
+        com.anik.notetaker.data.PdfSource.trimCache(level)
+        if (isSevereMemoryTrim(level)) {
+            appScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+                com.anik.notetaker.data.PdfSource.trimMemory(level)
+                com.anik.notetaker.recognition.HandwritingRecognizer.trimMemory(
+                    clearCache = isCriticalMemoryEviction(level),
+                )
+            }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        @Suppress("DEPRECATION")
+        onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+    }
+
     companion object {
         lateinit var instance: NoteApp
             private set

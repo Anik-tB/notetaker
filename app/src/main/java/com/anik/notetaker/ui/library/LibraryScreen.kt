@@ -1447,6 +1447,10 @@ private val libraryThumbCache = object : android.util.LruCache<String, Bitmap>(1
     override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
 }
 
+internal fun trimLibraryThumbCache(level: Int) {
+    com.anik.notetaker.trimLruCache(libraryThumbCache, level, 4 * 1024 * 1024)
+}
+
 @Composable
 private fun rememberThumb(nb: Notebook): Bitmap? {
     val repo = NoteApp.instance.repo

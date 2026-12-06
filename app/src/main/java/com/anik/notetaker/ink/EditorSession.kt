@@ -42,6 +42,10 @@ class EditorSession(
     private val recognizeJobs = HashMap<Long, Job>()
     private val recognizedInkSignatures = HashMap<Long, String>()
 
+    init {
+        activeSessions[this] = true
+    }
+
     /** Called (main thread) when a page's content changed or finished loading. */
     /** [dirty] = page area that changed (null = whole page). */
     var onPageChanged: (pageId: Long, dirty: RectF?, added: List<PageItem>?) -> Unit = { _, _, _ -> }
@@ -52,12 +56,17 @@ class EditorSession(
     var recognitionLanguage: String = "en-US"
     var recognitionEnabled: Boolean = true
 
-    private val imageBgCache = object : LruCache<String, Bitmap>(96 * 1024 * 1024) {
+    private val imageBgCache = object : LruCache<String, Bitmap>(48 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
     private val imageBgLoading = HashSet<String>()
-    private val thumbCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    private val thumbCache = object : LruCache<String, Bitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+
+    fun trimMemory(level: Int) {
+        com.anik.notetaker.trimLruCache(imageBgCache, level, 16 * 1024 * 1024)
+        com.anik.notetaker.trimLruCache(thumbCache, level, 4 * 1024 * 1024)
     }
     private val thumbVersions = HashMap<Long, Int>()
     private val thumbRenderer = ThreadLocal.withInitial { ItemRenderer() }
@@ -360,6 +369,15 @@ class EditorSession(
         const val GROW_MARGIN = 900f
         const val GROW_STEP = 600f
         const val THUMB_MAX_RATIO = 1.5f
+
+        private val activeSessions = java.util.Collections.synchronizedMap(
+            java.util.WeakHashMap<EditorSession, Boolean>(),
+        )
+
+        fun trimAll(level: Int) {
+            val snapshot = synchronized(activeSessions) { activeSessions.keys.toList() }
+            for (s in snapshot) s.trimMemory(level)
+        }
 
         fun decodeSampled(file: File, maxDim: Int): Bitmap? {
             if (!file.exists()) return null

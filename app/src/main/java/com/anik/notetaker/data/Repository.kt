@@ -35,6 +35,10 @@ class Repository(private val context: Context, val db: NoteDatabase) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
+    fun trimMemory(level: Int) {
+        com.anik.notetaker.trimLruCache(imageCache, level, 16 * 1024 * 1024)
+    }
+
     fun notebookDir(id: Long) = File(root, id.toString())
     fun pageFile(notebookId: Long, pageId: Long) = File(notebookDir(notebookId), "pages/$pageId.ink")
     fun imagesDir(notebookId: Long) = File(notebookDir(notebookId), "images").apply { mkdirs() }

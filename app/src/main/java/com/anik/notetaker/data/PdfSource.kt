@@ -20,9 +20,25 @@ object PdfSource {
 
     private val renderers = LinkedHashMap<String, Pair<ParcelFileDescriptor, PdfRenderer>>()
 
-    // ~160 MB of page bitmaps max; the Pad 7 has plenty of RAM and largeHeap is on.
-    private val cache = object : LruCache<String, Bitmap>(160 * 1024 * 1024) {
+    // ~96 MB of page bitmaps max to keep native/bitmap heap bounded alongside active ink & ML models.
+    private val cache = object : LruCache<String, Bitmap>(96 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
+
+    fun trimCache(level: Int) {
+        com.anik.notetaker.trimLruCache(cache, level, 32 * 1024 * 1024)
+    }
+
+    suspend fun trimMemory(level: Int) {
+        trimCache(level)
+        if (com.anik.notetaker.isSevereMemoryTrim(level)) {
+            withContext(pdfThread) {
+                for (entry in renderers.values) {
+                    runCatching { entry.second.close(); entry.first.close() }
+                }
+                renderers.clear()
+            }
+        }
     }
 
     private fun renderer(file: File): PdfRenderer {
