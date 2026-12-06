@@ -589,6 +589,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
   transition: background .12s, color .12s;
 }
 .dock-btn:hover { background: var(--surface-2); color: var(--ink); }
+.dock-btn:disabled { opacity: 0.35; pointer-events: none; }
 .dock-btn.active { background: var(--brand-subtle, rgba(99, 102, 241, 0.14)); color: var(--brand, #4f46e5); }
 .dock-btn svg { width: 17px; height: 17px; stroke: currentColor; fill: none; stroke-width: 1.9; }
 

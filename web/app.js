@@ -56,6 +56,62 @@
       try { sessionStorage.removeItem(k); } catch { }
     },
   };
+  const idbMedia = {
+    _db: null,
+    open() {
+      if (this._db) return this._db;
+      this._db = new Promise((res, rej) => {
+        const req = indexedDB.open("notetaker-media", 1);
+        req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains("blobs")) req.result.createObjectStore("blobs"); };
+        req.onsuccess = () => res(req.result);
+        req.onerror = () => rej(req.error || new Error("IndexedDB unavailable"));
+      });
+      return this._db;
+    },
+    async put(blob) {
+      const db = await this.open();
+      const key = randomKey(18);
+      await new Promise((res, rej) => {
+        const tx = db.transaction("blobs", "readwrite");
+        tx.objectStore("blobs").put(blob, key);
+        tx.oncomplete = res;
+        tx.onerror = () => rej(tx.error || new Error("Failed storing local file"));
+      });
+      return "idb://" + key;
+    },
+    async get(url) {
+      const db = await this.open();
+      const key = String(url).slice(6);
+      return new Promise((res, rej) => {
+        const tx = db.transaction("blobs", "readonly");
+        const r = tx.objectStore("blobs").get(key);
+        r.onsuccess = () => res(r.result || null);
+        r.onerror = () => rej(r.error || new Error("Failed reading local file"));
+      });
+    },
+  };
+  const idbObjectUrls = new Map();
+  async function resolveMediaUrl(url) {
+    if (!String(url || "").startsWith("idb://")) return url;
+    if (idbObjectUrls.has(url)) return idbObjectUrls.get(url);
+    const blob = await idbMedia.get(url);
+    if (!blob) throw new Error("Local page media not found");
+    const objUrl = URL.createObjectURL(blob);
+    idbObjectUrls.set(url, objUrl);
+    return objUrl;
+  }
+  async function saveMediaBlob(blob, ext, onProgress, board = code) {
+    if (board && API && KEY && auth.user) {
+      try {
+        return await upload(blob, ext, onProgress, board);
+      } catch (err) {
+        console.warn("Cloud upload failed, saving locally:", err);
+      }
+    }
+    const idbUrl = await idbMedia.put(blob);
+    if (onProgress) onProgress(1);
+    return idbUrl;
+  }
   const ALPHA = "abcdefghjkmnpqrstuvwxyz23456789";
   const randomKey = n => { const a = new Uint32Array(n); crypto.getRandomValues(a); return [...a].map(v => ALPHA[v % ALPHA.length]).join(""); };
   let idSeq = 0;
@@ -523,18 +579,66 @@
       try {
         const c = randomKey(12);
         const scanTitle = "Scan · " + new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" });
-        await rpc("nt_create_board", { p_code: c, p_title: scanTitle });
+        let isServer = false;
+        if (API && KEY && auth.user) {
+          try {
+            await rpc("nt_create_board", { p_code: c, p_title: scanTitle });
+            isServer = true;
+          } catch (err) { console.warn("Server scan create skipped:", err); }
+        }
         const rows = [];
         for (let i = 0; i < res.length; i++) {
-          const url = await upload(res[i].blob, "jpg", p => tk.set(`Uploading page ${i + 1} of ${res.length}`, (i + p) / res.length), c);
+          const url = await saveMediaBlob(res[i].blob, "jpg", p => tk.set(`Preparing page ${i + 1} of ${res.length}`, (i + p) / res.length), c);
           rows.push({ key: randomKey(10), pos: i, w: 1240, h: Math.round(1240 * res[i].h / res[i].w), tpl: "BLANK", paper: PAPERS[0], inf: false, bg: url });
         }
-        await rpc("nt_pages", { p_code: c, p_put: rows, p_del: [] });
-        broadcastUserLive("board_added", { code: c, title: scanTitle, pages: res.length });
+        if (isServer && rows.every(r => !String(r.bg).startsWith("idb://"))) {
+          await rpc("nt_pages", { p_code: c, p_put: rows, p_del: [] });
+          broadcastUserLive("board_added", { code: c, title: scanTitle, pages: res.length });
+        }
+        store.set("nt.board." + c, { code: c, title: scanTitle, pages: rows, items: [], updated: Date.now(), opened: Date.now(), isLocal: !isServer });
+        const recent = store.get("nt.recent", []) || [];
+        store.set("nt.recent", [{ code: c, title: scanTitle, pages: rows.length, updated: Date.now(), opened: Date.now(), isLocal: !isServer }, ...recent.filter(b => b.code !== c)]);
         tk.done("Opening…"); openBoard(c);
       } catch (err) { tk.fail("Scan failed: " + err.message); }
     };
     inp.click();
+  }
+  /** Home → Open PDF: imports every page into a new notebook ready to read and annotate. */
+  async function openPdfFromHome(file) {
+    if (!file) return;
+    const tk = task("Opening PDF…", { cancel: () => { } });
+    try {
+      await loadPdfJs();
+      const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+      if (tk.cancelled) return;
+      const c = randomKey(12);
+      const pdfTitle = (file.name.replace(/\.pdf$/i, "").trim() || "PDF Notes").slice(0, 64);
+      let isServer = false;
+      if (API && KEY && auth.user) {
+        try {
+          await rpc("nt_create_board", { p_code: c, p_title: pdfTitle });
+          isServer = true;
+        } catch (err) { console.warn("Server PDF create skipped, using local storage:", err); }
+      }
+      const rows = [];
+      for (let i = 1; i <= pdf.numPages; i++) {
+        if (tk.cancelled) break;
+        tk.set(`Preparing PDF — page ${i} of ${pdf.numPages}`, (i - 1) / pdf.numPages, "High-res annotation pages");
+        const { blob, vp1 } = await renderPdfPageBlob(pdf, i);
+        const url = await saveMediaBlob(blob, "jpg", p => tk.set(null, (i - 1 + p) / pdf.numPages), c);
+        rows.push({ key: randomKey(10), pos: i - 1, w: 1240, h: Math.round(1240 * vp1.height / vp1.width), tpl: "BLANK", paper: PAPERS[0], inf: false, bg: url });
+      }
+      if (tk.cancelled || !rows.length) return;
+      if (isServer && rows.every(r => !String(r.bg).startsWith("idb://"))) {
+        await rpc("nt_pages", { p_code: c, p_put: rows, p_del: [] });
+        broadcastUserLive("board_added", { code: c, title: pdfTitle, pages: rows.length });
+      }
+      store.set("nt.board." + c, { code: c, title: pdfTitle, pages: rows, items: [], updated: Date.now(), opened: Date.now(), isLocal: !isServer });
+      const recent = store.get("nt.recent", []) || [];
+      store.set("nt.recent", [{ code: c, title: pdfTitle, pages: rows.length, updated: Date.now(), opened: Date.now(), isLocal: !isServer }, ...recent.filter(b => b.code !== c)]);
+      tk.done(`Ready — ${rows.length} page${rows.length > 1 ? "s" : ""}`, 800);
+      openBoard(c);
+    } catch (err) { tk.fail("Could not open PDF: " + err.message); }
   }
   /** Creates a notebook with one page; returns its code. Supports offline / local storage. */
   async function createBoard(title, { tpl, paper = PAPERS[0], w, h, inf }) {
@@ -764,8 +868,17 @@
       e.img.crossOrigin = "anonymous";
       e.img.onload = () => { e.ok = true; clearSelCache(); e.waiting.forEach(k => invalidate(k, -1e9, 1e9)); e.waiting.clear(); render(); };
       e.img.onerror = () => { e.failed = true; clearSelCache(); e.waiting.forEach(k => invalidate(k, -1e9, 1e9)); e.waiting.clear(); render(); };
-      e.img.src = url;
       images.set(url, e);
+      if (String(url).startsWith("idb://")) {
+        resolveMediaUrl(url).then(objUrl => { e.img.src = objUrl; }).catch(() => {
+          e.failed = true;
+          e.waiting.forEach(k => invalidate(k, -1e9, 1e9));
+          e.waiting.clear();
+          render();
+        });
+      } else {
+        e.img.src = url;
+      }
     }
     if (!e.ok && pageKey) e.waiting.add(pageKey);
     return e.ok ? e.img : null;
@@ -1393,12 +1506,16 @@
   }
   function updatePageLabel() {
     const s = currentSlot();
+    const idx = s ? slots.indexOf(s) : -1;
     const pl = $("page-label");
-    if (pl) pl.textContent = s ? `${slots.indexOf(s) + 1} / ${slots.length}` : "–";
+    if (pl) pl.textContent = s ? `${idx + 1} / ${slots.length}` : "–";
+    const ppPrev = $("page-prev"), ppNext = $("page-next");
+    if (ppPrev) ppPrev.disabled = idx <= 0;
+    if (ppNext) ppNext.disabled = idx < 0 || idx >= slots.length - 1;
     const zl = $("zoom-label");
     if (zl) zl.textContent = Math.round(zoom / fitZoom * 100) + "%";
     const mpl = $("minimap-page-label");
-    if (mpl) mpl.textContent = s ? `Page ${slots.indexOf(s) + 1}` : "Page 1";
+    if (mpl) mpl.textContent = s ? `Page ${idx + 1}` : "Page 1";
     const mzb = $("minimap-zoom-badge");
     if (mzb) mzb.textContent = Math.round(zoom / fitZoom * 100) + "%";
     markCurrentPage();
@@ -2308,10 +2425,12 @@
       }
       return;
     }
-    const pm = items.get("page-1");
-    if (!pm) return;
-    const arr = [...pm.values()].map(it => ({ id: it.id, data: it.data }));
-    store.set("nt.local_items", arr);
+    store.set("nt.local_pages", pages);
+    const pm = items.get(pages[0]?.key || "page-1");
+    const allLocal = [];
+    for (const [pk, pmap] of items) for (const it of pmap.values()) allLocal.push({ id: it.id, page: pk, data: it.data });
+    store.set("nt.local_items_v2", allLocal);
+    if (pm) store.set("nt.local_items", [...pm.values()].map(it => ({ id: it.id, data: it.data })));
   }
 
   function commit(key, removed, added, record = true) {
@@ -2332,7 +2451,7 @@
     }
     updateUndo();
   }
-  const isLocalImg = it => it.data.t === "img" && String(it.data.u).startsWith("blob:");
+  const isLocalImg = it => it.data.t === "img" && (String(it.data.u).startsWith("blob:") || String(it.data.u).startsWith("idb://"));
   function undo() { const a = undoStack.pop(); if (!a) return; redoStack.push(a); commit(a.key, a.added, a.removed, false); }
   function redo() { const a = redoStack.pop(); if (!a) return; undoStack.push(a); commit(a.key, a.removed, a.added, false); }
   function updateUndo() { $("undo").disabled = !undoStack.length; $("redo").disabled = !redoStack.length; }
@@ -2683,15 +2802,15 @@
   }
 
   function updatePropsPanel() {
-    const isEraser = tool === "eraser";
+    const isEraser = tool === "eraser", isHl = tool === "highlighter";
     const hasFillable = ["shape", "sticky"].includes(tool) || (sel && sel.items.some(it => it.data.t === "sticky" || (it.data.t === "ink" && (it.data.sh || it.data.fill))));
-    const showProps = ["pen", "shape", "text", "sticky", "lasso", "eraser"].includes(tool) || !!sel;
+    const showProps = ["pen", "highlighter", "shape", "text", "sticky", "lasso", "eraser"].includes(tool) || !!sel;
     const propsCard = $("props");
     if (propsCard) {
       propsCard.classList.toggle("hidden", !showProps);
       const sEraser = $("sec-eraser"); if (sEraser) sEraser.classList.toggle("hidden", !isEraser);
       const sStroke = $("sec-stroke"); if (sStroke) sStroke.classList.toggle("hidden", isEraser || (tool === "lasso" && !sel));
-      const sFill = $("sec-fill"); if (sFill) sFill.classList.toggle("hidden", isEraser || !hasFillable);
+      const sFill = $("sec-fill"); if (sFill) sFill.classList.toggle("hidden", isEraser || isHl || !hasFillable);
       const sWidth = $("sec-width"); if (sWidth) sWidth.classList.toggle("hidden", isEraser);
       const sPressure = $("sec-pressure"); if (sPressure) sPressure.classList.toggle("hidden", isEraser || tool !== "pen");
       const sFont = $("sec-font"); if (sFont) sFont.classList.toggle("hidden", isEraser || (tool !== "text" && (!sel || !sel.items.some(it => it.data.t === "text" || it.data.t === "sticky"))));
@@ -2727,17 +2846,20 @@
 
   function buildPalette() {
     const sBox = $("stroke-swatches");
+    const isHl = tool === "highlighter";
+    const activeStroke = isHl ? hlColor : penColor;
+    const swatches = isHl ? HL_COLORS : EXCAL_STROKES;
     if (sBox) {
       sBox.innerHTML = "";
-      for (const c of EXCAL_STROKES) {
+      for (const c of swatches) {
         const b = document.createElement("button");
-        const isActive = c.toLowerCase() === penColor.toLowerCase();
+        const isActive = c.toLowerCase() === activeStroke.toLowerCase();
         b.className = "excal-swatch" + (isActive ? " active" : "");
         b.style.background = c;
         b.title = c;
         b.onclick = () => {
-          penColor = c;
-          store.set("nt.penColor", c);
+          if (isHl) { hlColor = c; store.set("nt.hlColor", c); }
+          else { penColor = c; store.set("nt.penColor", c); }
           if (editing) { editing.color = hexToArgb(c); ta.style.color = c; }
           if (sel) recolorSelection(hexToArgb(c));
           buildPalette();
@@ -2751,11 +2873,11 @@
       customLabel.title = "Custom color";
       const inp = document.createElement("input");
       inp.type = "color";
-      inp.value = penColor;
+      inp.value = activeStroke;
       inp.onchange = () => {
         const c = inp.value;
-        penColor = c;
-        store.set("nt.penColor", c);
+        if (isHl) { hlColor = c; store.set("nt.hlColor", c); }
+        else { penColor = c; store.set("nt.penColor", c); }
         if (editing) { editing.color = hexToArgb(c); ta.style.color = c; }
         if (sel) recolorSelection(hexToArgb(c));
         buildPalette();
@@ -2807,8 +2929,9 @@
 
     document.querySelectorAll("#stroke-widths button").forEach(b => {
       const w = b.dataset.w;
-      const targetSize = w === "thin" ? 2 : w === "thick" ? 8 : 4;
-      b.classList.toggle("active", Math.abs(penSize - targetSize) < 1.5);
+      const targetSize = isHl ? (w === "thin" ? 16 : w === "thick" ? 44 : 28) : (w === "thin" ? 2 : w === "thick" ? 8 : 4);
+      const curSz = isHl ? hlSize : penSize;
+      b.classList.toggle("active", isHl ? Math.abs(curSz - targetSize) < 6 : Math.abs(curSz - targetSize) < 1.5);
     });
 
     document.querySelectorAll("#pressure-row button").forEach(b => {
@@ -3855,9 +3978,9 @@
     uploading.set(id, { key, p: 0 });
     commit(key, [], [it]);
     if (tool === "lasso") setSelection(key, [it]);
-    tk.set("Uploading image…", 0, "Keep working — it appears for others when done");
+    tk.set("Saving image…", 0, "Keep working");
     try {
-      const url = await upload(img.blob, img.ext, p => { const u = uploading.get(id); if (u) u.p = p; tk.set("Uploading image…", p, "Keep working — it appears for others when done"); render(); });
+      const url = await saveMediaBlob(img.blob, img.ext, p => { const u = uploading.get(id); if (u) u.p = p; tk.set("Saving image…", p); render(); });
       const e = images.get(local); if (e) images.set(url, e); // same picture, no reload/flicker
       uploading.delete(id);
       const now = pageItems(key).get(id);
@@ -3865,7 +3988,7 @@
       const done = makeItem(id, key, Object.assign({}, now.data, { u: url }));
       applyChange(key, [], [done]);
       commit(key, [], [done], false);
-      // undo/redo must now add/remove the uploaded picture, not the local copy
+      // undo/redo must now add/remove the persisted picture, not the transient blob URL
       for (const st of [undoStack, redoStack]) for (const act of st) for (const list of [act.added, act.removed])
         for (let i = 0; i < list.length; i++) if (list[i].id === id && isLocalImg(list[i])) list[i] = done;
       if (sel && sel.ids.has(id)) setSelection(key, sel.items.map(x => x.id === id ? done : x));
@@ -4220,7 +4343,7 @@
     if (e.key === " ") { spaceDown = true; canvas.style.cursor = "grab"; e.preventDefault(); return; }
     const map = {
       p: "pen", "7": "pen",
-      h: "hand",
+      h: e.shiftKey ? "highlighter" : "hand",
       e: "eraser", "0": "eraser",
       t: "text", "8": "text",
       l: "lasso", v: "lasso", "1": "lasso",
@@ -4757,7 +4880,7 @@
         let lastInk = 0;
         if (p.inf) for (const it of pageItems(p.key).values()) if (!it.meta) lastInk = Math.max(lastInk, it.b.y1);
         const usedH = p.inf ? Math.max(sheetH, Math.ceil((lastInk + 40) / sheetH) * sheetH) : p.h;
-        for (let top = 0; top < usedH - 1; top += sheetH) sheets.push({ p, top, bottom: Math.min(top + sheetH, p.h) });
+        for (let top = 0; top < usedH - 1; top += sheetH) sheets.push({ p, top, bottom: Math.min(top + sheetH, usedH) });
       }
       let doc = null;
       for (let i = 0; i < sheets.length; i++) {
@@ -4765,9 +4888,12 @@
         tk.set(`Making PDF — page ${i + 1} of ${sheets.length}`, i / sheets.length, "You can keep working");
         await sleep(16); // let a frame through between pages
         const { p, top, bottom } = sheets[i];
-        const c = renderPageCanvas(p, 1.4, top, bottom);
-        const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.88));
+        const baseScale = p.bg ? 1.85 : 1.65;
+        const maxScale = Math.sqrt(12e6 / Math.max(1, p.w * (bottom - top)));
+        const c = renderPageCanvas(p, Math.min(baseScale, maxScale), top, bottom);
+        const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.91));
         c.width = c.height = 0;
+        if (!blob) throw new Error("Failed rendering PDF page " + (i + 1));
         const bytes = new Uint8Array(await blob.arrayBuffer());
         const w = p.w * PT, h = (bottom - top) * PT, orient = w > h ? "l" : "p";
         if (!doc) doc = new jsPDF({ unit: "pt", format: [w, h], orientation: orient, compress: true });
@@ -4800,26 +4926,48 @@
     relayout(); await pushPages(out);
     return out;
   }
+  async function renderPdfPageBlob(pdf, pageNum) {
+    const pg = await pdf.getPage(pageNum), vp1 = pg.getViewport({ scale: 1 });
+    const scale = clamp(2100 / Math.max(1, vp1.width), 1.5, 2.5), vp = pg.getViewport({ scale });
+    const c = document.createElement("canvas"); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+    await pg.render({ canvasContext: g, viewport: vp }).promise;
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.88));
+    c.width = c.height = 0;
+    return { blob, vp1 };
+  }
   async function importPdf(file) {
     if (!file) return;
     const tk = task("Reading PDF…", { cancel: () => { } });
     try {
       await loadPdfJs();
       const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+      let replaceBlankFirst = pages.length === 1 && !pages[0].bg && pageItems(pages[0].key).size === 0;
+      const blankKey = replaceBlankFirst ? pages[0].key : null;
       let firstKey = null;
       for (let i = 1; i <= pdf.numPages; i++) {
         if (tk.cancelled) break;
         tk.set(`Importing PDF — page ${i} of ${pdf.numPages}`, (i - 1) / pdf.numPages, "Pages appear as they're ready");
-        const pg = await pdf.getPage(i), vp1 = pg.getViewport({ scale: 1 });
-        const scale = 1700 / vp1.width, vp = pg.getViewport({ scale });
-        const c = document.createElement("canvas"); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
-        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
-        await pg.render({ canvasContext: g, viewport: vp }).promise;
-        const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.85));
-        c.width = c.height = 0;
-        const url = await upload(blob, "jpg", p => tk.set(null, (i - 1 + p) / pdf.numPages, "Pages appear as they're ready"));
-        const [p] = await addBackgroundPages([{ url, w: vp1.width, h: vp1.height }]);
-        if (!firstKey) { firstKey = p.key; const s = slotOf(firstKey); if (s) scrollTo(s.top * zoom - topInset()); }
+        const { blob, vp1 } = await renderPdfPageBlob(pdf, i);
+        const url = await saveMediaBlob(blob, "jpg", p => tk.set(null, (i - 1 + p) / pdf.numPages, "Pages appear as they're ready"));
+        if (replaceBlankFirst && blankKey) {
+          replaceBlankFirst = false;
+          const nextW = 1240, nextH = Math.round(1240 * vp1.height / vp1.width);
+          pages[0] = Object.assign({}, pages[0], { w: nextW, h: nextH, tpl: "BLANK", paper: PAPERS[0], inf: false, bg: url });
+          caches.delete(blankKey);
+          relayout(); updateFit();
+          await pushPages([pages[0]]);
+          firstKey = blankKey;
+          const s = slotOf(firstKey); if (s) scrollTo(s.top * zoom - topInset());
+          render(); renderPagesPanel();
+        } else {
+          const [p] = await addBackgroundPages([{ url, w: vp1.width, h: vp1.height }]);
+          if (!firstKey) {
+            firstKey = p.key; updateFit();
+            const s = slotOf(firstKey); if (s) scrollTo(s.top * zoom - topInset());
+          }
+          renderPagesPanel();
+        }
       }
       if (!tk.cancelled) tk.done(`Imported ${pdf.numPages} page${pdf.numPages > 1 ? "s" : ""}`, 2500);
     } catch (e) { tk.fail("PDF import failed: " + e.message); }
@@ -5117,16 +5265,16 @@
     inp.onchange = async e => {
       const files = [...e.target.files]; e.target.value = ""; if (!files.length) return;
       const res = await scanEditor(files); if (!res) return;
-      const tk = task("Uploading scan…");
+      const tk = task("Saving scan…");
       try {
         let firstKey = null;
         for (let i = 0; i < res.length; i++) {
-          const url = await upload(res[i].blob, "jpg", p => tk.set(`Uploading page ${i + 1} of ${res.length}`, (i + p) / res.length));
+          const url = await saveMediaBlob(res[i].blob, "jpg", p => tk.set(`Preparing page ${i + 1} of ${res.length}`, (i + p) / res.length));
           const [p] = await addBackgroundPages([{ url, w: res[i].w, h: res[i].h }]);
           if (!firstKey) { firstKey = p.key; const s = slotOf(p.key); if (s) scrollTo(s.top * zoom - topInset()); }
         }
         tk.done(`Added ${res.length} scanned page${res.length > 1 ? "s" : ""}`);
-      } catch (err) { tk.fail("Scan upload failed: " + err.message); }
+      } catch (err) { tk.fail("Scan save failed: " + err.message); }
     };
     inp.click();
   }
@@ -5314,6 +5462,17 @@
   if ($("zoom-out")) $("zoom-out").onclick = () => { zoomAround(W / 2, (H + topInset()) / 2, 0.8); moved(); };
   $("zoom-label").onclick = () => { zoomFactor = 1; updateFit(); moved(); };
   if ($("page-label")) $("page-label").onclick = () => togglePages();
+  const jumpPageDelta = delta => {
+    if (!slots.length) return;
+    const s = currentSlot();
+    const curIdx = s ? slots.indexOf(s) : 0;
+    const nextIdx = clamp(curIdx + delta, 0, slots.length - 1);
+    const target = slots[nextIdx];
+    if (target) { stopFollow(); scrollTo(target.top * zoom - topInset()); }
+  };
+  if ($("page-prev")) $("page-prev").onclick = () => jumpPageDelta(-1);
+  if ($("page-next")) $("page-next").onclick = () => jumpPageDelta(1);
+  if ($("pp-pdf")) $("pp-pdf").onclick = exportPdf;
   if ($("page-add")) $("page-add").onclick = addPage;
   $("pp-add").onclick = addPage;
   $("pp-close").onclick = () => togglePages(false);
@@ -5513,8 +5672,10 @@
   }));
 
   document.querySelectorAll("#stroke-widths button").forEach(b => b.addEventListener("click", () => {
-    const sz = { thin: 2, medium: 4, thick: 8 }[b.dataset.w] || 4;
-    penSize = sz; store.set("nt.penSize", sz);
+    const isHl = tool === "highlighter";
+    const sz = isHl ? ({ thin: 16, medium: 28, thick: 44 }[b.dataset.w] || 28) : ({ thin: 2, medium: 4, thick: 8 }[b.dataset.w] || 4);
+    if (isHl) { hlSize = sz; store.set("nt.hlSize", sz); }
+    else { penSize = sz; store.set("nt.penSize", sz); }
     if (sel) {
       const ok = it => it.data.t === "ink" || it.data.t === "conn";
       const changed = sel.items.filter(ok).map(it => makeItem(it.id, it.page, Object.assign({}, it.data, { s: sz })));
@@ -6045,13 +6206,25 @@
     setTitle("Whiteboard");
     setStatus("offline");
     if (!pages.length) {
-      pages = [{ key: "page-1", pos: 0, w: 2400, h: 1600, tpl: "BLANK", paper: PAPERS[0], inf: true }];
-      const saved = store.get("nt.local_items", null);
+      const savedPages = store.get("nt.local_pages", null);
+      pages = (Array.isArray(savedPages) && savedPages.length)
+        ? savedPages
+        : [{ key: "page-1", pos: 0, w: 2400, h: 1600, tpl: "BLANK", paper: PAPERS[0], inf: true }];
       items.clear();
-      if (saved && Array.isArray(saved)) {
-        const pm = new Map();
-        saved.forEach(it => { const item = makeItem(it.id, "page-1", it.data); pm.set(it.id, item); });
-        items.set("page-1", pm);
+      const savedV2 = store.get("nt.local_items_v2", null);
+      if (Array.isArray(savedV2) && savedV2.length) {
+        for (const it of savedV2) {
+          let pm = items.get(it.page);
+          if (!pm) items.set(it.page, pm = new Map());
+          pm.set(it.id, makeItem(it.id, it.page, it.data));
+        }
+      } else {
+        const saved = store.get("nt.local_items", null);
+        if (saved && Array.isArray(saved)) {
+          const pm = new Map();
+          saved.forEach(it => { const item = makeItem(it.id, pages[0].key, it.data); pm.set(it.id, item); });
+          items.set(pages[0].key, pm);
+        }
       }
     }
     outbox = new Map();
@@ -6074,6 +6247,16 @@
     if (c) start(); else showHome();
   };
   $("new-nb").onclick = newNotebookDialog;
+  const openPdfHomeBtn = $("open-pdf-home");
+  const filePdfHome = $("file-pdf-home");
+  if (openPdfHomeBtn && filePdfHome) {
+    openPdfHomeBtn.onclick = () => filePdfHome.click();
+    filePdfHome.onchange = e => {
+      const f = e.target.files[0];
+      e.target.value = "";
+      if (f) openPdfFromHome(f);
+    };
+  }
   const twb = $("try-whiteboard");
   if (twb) twb.onclick = () => openLocalEditor();
   const btc = $("back-to-canvas");

@@ -51,9 +51,11 @@
       <div><h1 id="greet">Welcome back</h1><p>Pick up where you left off, or start something new.</p></div>
       <div class="hero-actions">
         <button id="back-to-canvas" class="btn secondary lg"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>Back to canvas</button>
+        <button id="open-pdf-home" class="btn secondary lg"><svg class="i" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l2 2 4-4"/></svg>Open PDF</button>
         <button id="join-btn" class="btn secondary lg"><svg class="i" viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5M15 12H3"/></svg>Join with code</button>
         <button id="new-nb" class="btn primary lg"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New notebook</button>
       </div>
+      <input id="file-pdf-home" type="file" accept="application/pdf" class="hidden">
     </div>
     <p id="join-error" class="error"></p>
 
@@ -123,6 +125,9 @@
         </button>
         <button data-tool="pen" class="tool active" data-tip="Draw" data-key="7 / P" aria-label="Draw">
           <svg viewBox="0 0 24 24"><path d="M4 20l1.5-5L16 4.5a2.1 2.1 0 013 3L8.5 18z"/><path d="M14 6.5l3 3"/></svg>
+        </button>
+        <button data-tool="highlighter" class="tool" data-tip="Highlighter" data-key="Shift+H" aria-label="Highlighter">
+          <svg viewBox="0 0 24 24"><path d="M9 11l-6 6v3h9l3-3"/><path d="M22 12l-4.6 4.6a2 2 0 01-2.8 0l-5.2-5.2a2 2 0 010-2.8L14 4"/></svg>
         </button>
         <button data-tool="text" class="tool" data-tip="Text" data-key="8 / T" aria-label="Text">
           <svg viewBox="0 0 24 24"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>
@@ -269,6 +274,10 @@
     <button id="zoom-out" class="dock-btn" data-tip="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
     <button id="zoom-label" class="dock-btn zoom-btn" data-tip="Reset zoom (100%)" aria-label="Reset zoom">100%</button>
     <button id="zoom-in" class="dock-btn" data-tip="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></button>
+    <span class="vsep"></span>
+    <button id="page-prev" class="dock-btn" data-tip="Previous page" aria-label="Previous page"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
+    <button id="page-label" class="dock-btn" data-tip="All pages" aria-label="Page indicator">1 / 1</button>
+    <button id="page-next" class="dock-btn" data-tip="Next page" aria-label="Next page"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></button>
     <button id="minimap-toggle" class="dock-btn" data-tip="Toggle canvas minimap" aria-label="Minimap">
       <svg viewBox="0 0 24 24"><path d="M4 6a2 2 0 012-2h4a2 2 0 012 2v12a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM12 6a2 2 0 012-2h4a2 2 0 012 2v12a2 2 0 01-2 2h-4a2 2 0 01-2-2V6z"/></svg>
     </button>
@@ -296,6 +305,7 @@
     <!-- Storage & File Actions -->
     <button data-act="home"><svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>All notebooks / Home<span class="key">Ctrl+H</span></button>
     <button data-act="open"><svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/></svg>Open notebook…<span class="key">Ctrl+O</span></button>
+    <button data-act="import-pdf"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6M9 15l3-3 3 3"/></svg>Import / Annotate PDF…</button>
     <button data-act="save"><svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>Save to…</button>
     <button data-act="png"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>Export image…<span class="key">Ctrl+Shift+E</span></button>
     <button data-act="pdf"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6"/></svg>Export PDF…</button>
@@ -334,6 +344,7 @@
   <div id="loading" class="loading hidden"><div class="spinner"></div><p>Opening notebook…</p></div>
   <aside id="pages-panel" class="pages-panel hidden" aria-label="Pages">
     <div class="pp-head"><b>Pages</b><span id="pp-count" class="muted"></span><span class="spacer"></span>
+      <button id="pp-pdf" class="tool" title="Export PDF" aria-label="Export PDF"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 12v6M9 15l3 3 3-3"/></svg></button>
       <button id="pp-add" class="primary small">+ Add page</button><button id="pp-close" class="tool" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div id="pp-list" class="pp-list"></div>
   </aside>
