@@ -87,10 +87,12 @@ class CollabSession(
     private val channel = RealtimeChannel("nt-${store.code}", ::onBroadcast, ::onStatus)
     private val syncLock = Mutex()
     private val flushLock = Mutex()
+    private val pagesLock = Mutex()
     private var syncQueued = false
     private var flushQueued = false
     private var applyingPages = false
-    private var closed = false
+    @Volatile private var closed = false
+    @Volatile private var boardTitle = "Shared notebook"
 
     /** Items this device sent recently: skip them when they come back in a sync. */
     private val pushedIds = object : LinkedHashMap<Long, Boolean>(512, 0.75f, false) {
@@ -113,7 +115,15 @@ class CollabSession(
         runCatching {
             val cm = view.context.getSystemService(android.net.ConnectivityManager::class.java)
             val cb = object : android.net.ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: android.net.Network) { main.postDelayed({ if (!closed) { channel.check(); requestSync() } }, 400) }
+                override fun onAvailable(network: android.net.Network) {
+                    main.postDelayed({
+                        if (!closed) {
+                            channel.check()
+                            requestSync()
+                            if (store.outbox.isNotEmpty()) scheduleFlush(hint = true, delayMs = 0L)
+                        }
+                    }, 400)
+                }
             }
             cm.registerDefaultNetworkCallback(cb)
             netCallback = cb
@@ -127,6 +137,7 @@ class CollabSession(
         if (closed || !Supabase.configured) return
         channel.check()
         requestSync(forceFull = true)
+        if (store.outbox.isNotEmpty()) scheduleFlush(hint = true, delayMs = 0L)
     }
 
     fun close() {
@@ -202,6 +213,7 @@ class CollabSession(
         val raw = Supabase.rpc("nt_state", JSONObject().put("p_code", store.code).put("p_since", since ?: JSONObject.NULL))
         if (raw == "null") { _status.value = Status.MISSING; return }
         val state = withContext(Dispatchers.Default) { JSONObject(raw) }
+        state.optString("title").takeIf { it.isNotBlank() }?.let { boardTitle = it }
         applyPages(state.optJSONArray("pages") ?: JSONArray())
         applyItems(state.optJSONArray("items") ?: JSONArray())
         store.since = state.optString("now").takeIf { it.isNotBlank() } ?: store.since
@@ -216,6 +228,7 @@ class CollabSession(
     private suspend fun uploadEverything() {
         pushPages(force = true)
         val pages = session.pages
+        var uploadedItems = 0
         pages.forEachIndexed { i, p ->
             _progress.value = "Uploading page ${i + 1} of ${pages.size}…"
             val key = store.keyOf(p.id) ?: return@forEachIndexed
@@ -224,13 +237,20 @@ class CollabSession(
             for (chunk in items.chunked(120)) {
                 val put = JSONArray()
                 chunk.forEach { item -> Wire.encode(item, imgUrl)?.let { put.put(JSONObject().put("id", item.id.toString()).put("page", key).put("data", it)) } }
-                Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", put).put("p_del", JSONArray()))
+                if (put.length() > 0) {
+                    Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", put).put("p_del", JSONArray()))
+                    uploadedItems += put.length()
+                }
                 chunk.forEach { pushedIds[it.id] = true }
             }
         }
         store.uploaded = true
         store.save()
         _progress.value = null
+        if (uploadedItems > 0) {
+            notifyPeersSync()
+            scheduleBoardSync()
+        }
     }
 
     // ---------------------------------------------------------------- pages
@@ -306,10 +326,20 @@ class CollabSession(
         scope.launch { runCatching { pushPages() }.onFailure { Log.w("NoteTaker", "push pages", it) } }
     }
 
-    private suspend fun pushPages(force: Boolean = false) {
-        if (applyingPages) return
+    private fun ensurePageKey(pageId: Long): String? {
+        store.keyOf(pageId)?.let { return it }
+        if (session.pages.none { it.id == pageId }) return null
+        val fresh = CollabStore.randomKey(10)
+        val existing = store.pageKeys.putIfAbsent(pageId, fresh)
+        if (existing != null) return existing
+        onLocalPages()
+        return fresh
+    }
+
+    private suspend fun pushPages(force: Boolean = false) = pagesLock.withLock {
+        if (applyingPages) return@withLock
         val pages = repo.pages(notebookId)
-        for (p in pages) if (store.keyOf(p.id) == null) store.pageKeys[p.id] = CollabStore.randomKey(10)
+        for (p in pages) if (store.keyOf(p.id) == null) store.pageKeys.putIfAbsent(p.id, CollabStore.randomKey(10))
         val live = pages.mapTo(HashSet()) { it.id }
         store.pageKeys.keys.retainAll(live)
         for (p in pages) if ((p.pdfFile != null || p.imageFile != null) && bgCached(p) == null) {
@@ -319,13 +349,14 @@ class CollabSession(
         val changed = rows.filter { force || store.pageRows[it.getString("key")] != it.toString() }
         val keys = rows.mapTo(HashSet()) { it.getString("key") }
         val removed = store.pageRows.keys.filter { it !in keys }
-        if (changed.isEmpty() && removed.isEmpty()) return
+        if (changed.isEmpty() && removed.isEmpty()) return@withLock
         Supabase.rpc("nt_pages", JSONObject().put("p_code", store.code)
             .put("p_put", JSONArray(changed)).put("p_del", JSONArray(removed)))
         changed.forEach { store.pageRows[it.getString("key")] = it.toString() }
         removed.forEach { store.pageRows.remove(it) }
         store.save()
-        channel.send("sync", JSONObject().put("u", me.id))
+        notifyPeersSync()
+        scheduleBoardSync()
     }
 
     private suspend fun applyPages(rows: JSONArray) {
@@ -517,16 +548,17 @@ class CollabSession(
     }
 
     private fun onLocalEdit(action: EditAction) {
-        val key = store.keyOf(action.pageId) ?: CollabStore.randomKey(10).also {
-            store.pageKeys[action.pageId] = it
-            onLocalPages()
+        val key = ensurePageKey(action.pageId) ?: CollabStore.randomKey(10).let { fresh ->
+            store.pageKeys.putIfAbsent(action.pageId, fresh) ?: fresh.also { onLocalPages() }
         }
         val addedIds = action.added.mapTo(HashSet()) { it.id }
         val put = action.added.filter(Wire::syncable)
         val del = action.removed.filter { Wire.syncable(it) && it.id !in addedIds }
         if (put.isEmpty() && del.isEmpty()) return
-        put.forEach { store.outbox[it.id] = key to false }
-        del.forEach { store.outbox[it.id] = key to true }
+        synchronized(store.outbox) {
+            put.forEach { store.outbox[it.id] = key to false }
+            del.forEach { store.outbox[it.id] = key to true }
+        }
 
         // Encode and broadcast in background so local stroke handoff has 0ms UI delay
         scope.launch(Dispatchers.Default) {
@@ -540,17 +572,43 @@ class CollabSession(
             val msg = JSONObject().put("u", me.id).put("pg", key).put("put", putArr)
                 .put("del", JSONArray(del.map { it.id.toString() }))
             val text = msg.toString()
-            val hint = text.length > MAX_BROADCAST || unsent
-            if (!hint) channel.send("ops", msg)
+            val tooBig = text.length > MAX_BROADCAST || unsent
+            val sentOps = if (!tooBig) channel.send("ops", msg) else false
+            val hint = tooBig || !sentOps
             withContext(Dispatchers.Main) {
+                if (!tooBig && !sentOps) channel.check()
                 scheduleFlush(hint)
             }
         }
     }
 
-    private var hintAfterFlush = false
+    @Volatile private var hintAfterFlush = false
+    @Volatile private var pendingPeerSync = false
     /** A collaborator changed an item while ours was unsaved: re-read the server's version after saving. */
     private var recheck = false
+
+    private val boardSyncRunnable = Runnable {
+        if (!closed && Account.user.value != null) {
+            RealtimeSync.broadcastBoardSync(store.code, boardTitle)
+        }
+    }
+
+    private fun scheduleBoardSync() {
+        if (closed || Account.user.value == null) return
+        main.removeCallbacks(boardSyncRunnable)
+        main.postDelayed(boardSyncRunnable, if (channel.isConnected) 1500L else 0L)
+    }
+
+    private fun notifyPeersSync(): Boolean {
+        val sent = channel.send("sync", JSONObject().put("u", me.id))
+        if (!sent) {
+            pendingPeerSync = true
+            main.post { if (!closed) channel.check() }
+        } else {
+            pendingPeerSync = false
+        }
+        return sent
+    }
 
     private fun scheduleFlush(hint: Boolean = false, delayMs: Long = 250) {
         if (hint) hintAfterFlush = true
@@ -572,8 +630,11 @@ class CollabSession(
 
     /** Sends the outbox to the database. */
     private suspend fun flush() = flushLock.withLock {
-        if (store.outbox.isEmpty() || !Supabase.configured) return@withLock
-        val snapshot = LinkedHashMap(store.outbox)
+        if (!Supabase.configured) return@withLock
+        val snapshot = synchronized(store.outbox) {
+            if (store.outbox.isEmpty()) return@withLock
+            LinkedHashMap(store.outbox)
+        }
         val byPage = snapshot.entries.groupBy { it.value.first }
         for ((key, entries) in byPage) {
             val pageId = store.pageOf(key)
@@ -598,9 +659,15 @@ class CollabSession(
             send(put, del)
         }
         // Drop what was sent, unless it changed again meanwhile.
-        for ((id, v) in snapshot) if (store.outbox[id] == v) store.outbox.remove(id)
+        synchronized(store.outbox) {
+            for ((id, v) in snapshot) if (store.outbox[id] == v) store.outbox.remove(id)
+        }
         store.save()
-        if (hintAfterFlush) { hintAfterFlush = false; channel.send("sync", JSONObject().put("u", me.id)) }
+        if (hintAfterFlush) {
+            hintAfterFlush = false
+            notifyPeersSync()
+        }
+        scheduleBoardSync()
         if (recheck && store.outbox.isEmpty()) {
             recheck = false
             pushedIds.clear() // re-read even our own items: the server's copy may be the collaborator's
@@ -620,7 +687,8 @@ class CollabSession(
         if (connected) {
             sendLive(force = true)
             requestSync()
-            if (store.outbox.isNotEmpty()) scheduleFlush()
+            if (store.outbox.isNotEmpty()) scheduleFlush(hint = true, delayMs = 0L)
+            else if (pendingPeerSync) notifyPeersSync()
         }
     }
 
@@ -797,7 +865,11 @@ class CollabSession(
     private val sink = object : NoteCanvasView.LiveSink {
         override fun strokeStart(pageId: Long, strokeId: Long, kind: PenKind, color: Int, size: Float) {
             lastActivity = System.currentTimeMillis()
-            val key = store.keyOf(pageId) ?: return
+            val key = ensurePageKey(pageId) ?: return
+            out?.let {
+                if (!it.ended) it.ended = true
+                sendLive(force = true)
+            }
             out = OutStroke(key, strokeId, kind, color, size)
         }
 
@@ -812,12 +884,14 @@ class CollabSession(
 
         override fun strokeEnd() {
             lastActivity = System.currentTimeMillis()
-            out?.ended = true
+            val s = out ?: return
+            s.ended = true
+            sendLive(force = true)
         }
 
         override fun cursor(pageId: Long, x: Float, y: Float) {
             lastActivity = System.currentTimeMillis()
-            val key = store.keyOf(pageId) ?: return
+            val key = ensurePageKey(pageId) ?: return
             curKey = key; curX = r1(x); curY = r1(y); curDirty = true
         }
     }
@@ -1086,7 +1160,7 @@ class CollabSession(
     companion object {
         const val TICK_MS = 30L
         /** Realtime messages are limited in size; bigger edits are fetched from the database instead. */
-        const val MAX_BROADCAST = 200_000
+        const val MAX_BROADCAST = 120_000
 
         private val joinMutex = Mutex()
         private val joiningMap = ConcurrentHashMap<String, Deferred<Long>>()

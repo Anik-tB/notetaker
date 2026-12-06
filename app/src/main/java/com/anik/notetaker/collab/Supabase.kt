@@ -17,6 +17,7 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Minimal Supabase client: database functions over REST (PostgREST `rpc`) and one Realtime
@@ -37,9 +38,17 @@ object Supabase {
 
     val legacyJwt get() = CollabConfig.SUPABASE_KEY.startsWith("eyJ")
 
-    private suspend fun authorize(b: Request.Builder) {
-        val t = Account.accessToken() ?: if (legacyJwt) CollabConfig.SUPABASE_KEY else null
-        if (t != null) b.header("Authorization", "Bearer $t")
+    private suspend fun executeWithAuthRetry(buildRequest: (token: String?) -> Request): Pair<Int, String> {
+        val t1 = Account.accessToken() ?: if (legacyJwt) CollabConfig.SUPABASE_KEY else null
+        http.newCall(buildRequest(t1)).execute().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (r.isSuccessful) return r.code to body
+            if (r.code != 401 || Account.user.value == null) return r.code to body
+        }
+        val t2 = Account.accessToken(forceRefresh = true) ?: if (legacyJwt) CollabConfig.SUPABASE_KEY else null
+        http.newCall(buildRequest(t2)).execute().use { r ->
+            return r.code to r.body?.string().orEmpty()
+        }
     }
 
     const val BUCKET = "nt-files"
@@ -47,13 +56,15 @@ object Supabase {
     /** Uploads a file to the public nt-files bucket; returns its public URL. */
     suspend fun upload(path: String, bytes: ByteArray, contentType: String): String = withContext(Dispatchers.IO) {
         val base = CollabConfig.SUPABASE_URL.trimEnd('/')
-        val b = Request.Builder().url("$base/storage/v1/object/$BUCKET/$path")
-            .header("apikey", CollabConfig.SUPABASE_KEY).header("x-upsert", "false")
-        authorize(b)
-        val req = b.post(bytes.toRequestBody(contentType.toMediaType())).build()
-        http.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("upload: HTTP ${r.code} ${r.body?.string()}")
+        val media = contentType.toMediaType()
+        val (code, body) = executeWithAuthRetry { t ->
+            Request.Builder().url("$base/storage/v1/object/$BUCKET/$path")
+                .header("apikey", CollabConfig.SUPABASE_KEY).header("x-upsert", "false")
+                .apply { if (t != null) header("Authorization", "Bearer $t") }
+                .post(bytes.toRequestBody(media))
+                .build()
         }
+        if (code !in 200..299) throw IOException("upload: HTTP $code $body")
         "$base/storage/v1/object/public/$BUCKET/$path"
     }
 
@@ -66,18 +77,18 @@ object Supabase {
 
     /** Calls a database function; returns its JSON result as text ("null" when it returned nothing). */
     suspend fun rpc(fn: String, args: JSONObject): String = withContext(Dispatchers.IO) {
-        val b = Request.Builder()
-            .url("${CollabConfig.SUPABASE_URL.trimEnd('/')}/rest/v1/rpc/$fn")
-            .header("apikey", CollabConfig.SUPABASE_KEY)
-        // Signed in: the user's token. Otherwise new "sb_publishable_…" keys go only in `apikey`
-        // (legacy JWT anon keys also as Bearer).
-        authorize(b)
-        val req = b.post(args.toString().toRequestBody(JSON)).build()
-        http.newCall(req).execute().use { r ->
-            val body = r.body?.string().orEmpty()
-            if (!r.isSuccessful) throw IOException("$fn: HTTP ${r.code} $body")
-            body.ifBlank { "null" }
+        val base = CollabConfig.SUPABASE_URL.trimEnd('/')
+        val payload = args.toString()
+        val (code, body) = executeWithAuthRetry { t ->
+            // Signed in: user's token; new "sb_publishable_…" keys go only in `apikey`.
+            Request.Builder().url("$base/rest/v1/rpc/$fn")
+                .header("apikey", CollabConfig.SUPABASE_KEY)
+                .apply { if (t != null) header("Authorization", "Bearer $t") }
+                .post(payload.toRequestBody(JSON))
+                .build()
         }
+        if (code !in 200..299) throw IOException("$fn: HTTP $code $body")
+        body.ifBlank { "null" }
     }
 }
 
@@ -92,14 +103,16 @@ class RealtimeChannel(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
-    private var opening = false
-    private var ws: WebSocket? = null
-    private var ref = 0
-    private var joinRef = ""
-    private var joined = false
-    private var closed = false
+    @Volatile private var opening = false
+    @Volatile private var ws: WebSocket? = null
+    private val ref = AtomicInteger(0)
+    @Volatile private var joinRef = ""
+    @Volatile private var joined = false
+    @Volatile private var joinedWithAuth = false
+    @Volatile private var skipAuthToken = false
+    @Volatile private var closed = false
     private var attempts = 0
-    private var lastReply = 0L
+    @Volatile private var lastReply = 0L
     private val fullTopic get() = "realtime:$topic"
 
     val isConnected get() = joined
@@ -110,8 +123,11 @@ class RealtimeChannel(
         // the join (and the channel would sit there "connecting" forever): refresh it first.
         opening = true
         scope.launch {
-            runCatching { Account.accessToken() }
-            opening = false
+            try {
+                if (!skipAuthToken) runCatching { Account.accessToken() }
+            } finally {
+                opening = false
+            }
             open()
         }
     }
@@ -136,17 +152,29 @@ class RealtimeChannel(
         })
     }
 
+    private val joinTimeout = Runnable {
+        if (!closed && ws != null && !joined) {
+            Log.w("NoteTaker", "realtime: phx_join timed out")
+            restart()
+        }
+    }
+
     private fun join() {
-        joinRef = (++ref).toString()
+        val jRef = ref.incrementAndGet().toString()
+        joinRef = jRef
         val config = JSONObject()
             .put("broadcast", JSONObject().put("self", false).put("ack", false))
             .put("presence", JSONObject().put("key", ""))
             .put("postgres_changes", org.json.JSONArray())
             .put("private", false)
         val join = JSONObject().put("config", config)
-        (Account.cachedToken() ?: CollabConfig.SUPABASE_KEY.takeIf { Supabase.legacyJwt })?.let { join.put("access_token", it) }
-        rawSend(fullTopic, "phx_join", join, joinRef, ref = joinRef)
+        val token = if (skipAuthToken) null else (Account.cachedToken() ?: CollabConfig.SUPABASE_KEY.takeIf { Supabase.legacyJwt })
+        joinedWithAuth = token != null
+        if (token != null) join.put("access_token", token)
+        rawSend(fullTopic, "phx_join", join, jRef, ref = jRef)
         lastReply = System.currentTimeMillis()
+        main.removeCallbacks(joinTimeout)
+        main.postDelayed(joinTimeout, 10_000L)
         main.removeCallbacks(heartbeat)
         main.postDelayed(heartbeat, HEARTBEAT_MS)
     }
@@ -172,16 +200,22 @@ class RealtimeChannel(
             "phx_reply" -> {
                 lastReply = System.currentTimeMillis()
                 if (msg.optString("topic") == fullTopic && msg.optString("ref") == joinRef) {
+                    main.removeCallbacks(joinTimeout)
                     if (payload.optString("status") == "ok") {
                         joined = true
+                        skipAuthToken = false
                         attempts = 0
                         onStatus(true)
                     } else {
                         Log.w("NoteTaker", "realtime join refused: $payload")
-                        // Usually an expired token: refresh and start over.
                         val dead = ws
+                        val prevToken = Account.cachedToken()
+                        val usedAuth = joinedWithAuth
                         scope.launch {
-                            runCatching { Account.accessToken() }
+                            val fresh = runCatching { Account.accessToken(forceRefresh = true) }.getOrNull()
+                            if (usedAuth && (fresh == null || fresh == prevToken)) {
+                                skipAuthToken = true
+                            }
                             if (ws === dead) { dead?.cancel(); dropped() }
                         }
                     }
@@ -200,21 +234,21 @@ class RealtimeChannel(
         }
     }
 
-    /** Sends a broadcast; silently dropped while disconnected (callers resync on reconnect). Offloaded to background. */
+    /** Sends a broadcast immediately when joined; returns false if disconnected or socket enqueue failed. */
     fun send(event: String, payload: JSONObject): Boolean {
-        if (!joined) return false
+        val w = ws
+        if (!joined || w == null) return false
         val joinRefSnap = joinRef
-        val nextRef = (++this.ref).toString()
-        scope.launch(Dispatchers.Default) {
-            val p = JSONObject().put("type", "broadcast").put("event", event).put("payload", payload)
-            val m = JSONObject().put("topic", fullTopic).put("event", "broadcast").put("payload", p).put("ref", nextRef)
-            if (joinRefSnap != null) m.put("join_ref", joinRefSnap)
-            ws?.send(m.toString())
-        }
-        return true
+        val nextRef = ref.incrementAndGet().toString()
+        val p = JSONObject().put("type", "broadcast").put("event", event).put("payload", payload)
+        val m = JSONObject().put("topic", fullTopic).put("event", "broadcast").put("payload", p).put("ref", nextRef)
+        if (joinRefSnap.isNotEmpty()) m.put("join_ref", joinRefSnap)
+        val ok = w.send(m.toString())
+        if (!ok) main.post { if (ws === w) check() }
+        return ok
     }
 
-    private fun rawSend(topic: String, event: String, payload: JSONObject, joinRef: String?, ref: String = (++this.ref).toString()): Boolean {
+    private fun rawSend(topic: String, event: String, payload: JSONObject, joinRef: String?, ref: String = this.ref.incrementAndGet().toString()): Boolean {
         val m = JSONObject().put("topic", topic).put("event", event).put("payload", payload).put("ref", ref)
         if (joinRef != null) m.put("join_ref", joinRef)
         return ws?.send(m.toString()) ?: false
@@ -224,6 +258,7 @@ class RealtimeChannel(
         val was = joined
         ws = null
         joined = false
+        main.removeCallbacks(joinTimeout)
         main.removeCallbacks(heartbeat)
         if (was) onStatus(false)
         if (closed) return

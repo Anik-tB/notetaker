@@ -4,6 +4,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Sync bookkeeping for one shared notebook, kept in `notebooks/<id>/collab.json`:
@@ -12,13 +14,13 @@ import java.security.SecureRandom
  */
 class CollabStore private constructor(private val file: File, val code: String) {
     /** local page id → shared page key */
-    val pageKeys = HashMap<Long, String>()
+    val pageKeys = ConcurrentHashMap<Long, String>()
     /** shared page key → last row we pushed/received (to detect changes) */
-    val pageRows = HashMap<String, String>()
+    val pageRows = ConcurrentHashMap<String, String>()
     /** item id → (page key, deleted) still to be sent */
-    val outbox = LinkedHashMap<Long, Pair<String, Boolean>>()
+    val outbox: MutableMap<Long, Pair<String, Boolean>> = Collections.synchronizedMap(LinkedHashMap())
     /** Local source ("img:<file>", "bg:<file>", "pdf:<file>:<page>") → uploaded URL, and back. */
-    val files = HashMap<String, String>()
+    val files = ConcurrentHashMap<String, String>()
     fun urlOf(source: String) = files[source]
     fun sourceOf(url: String): String? = files.entries.firstOrNull { it.value == url }?.key
 
@@ -30,6 +32,7 @@ class CollabStore private constructor(private val file: File, val code: String) 
     fun keyOf(pageId: Long) = pageKeys[pageId]
     fun pageOf(key: String): Long? = pageKeys.entries.firstOrNull { it.value == key }?.key
 
+    @Synchronized
     fun save() {
         val o = JSONObject()
         o.put("code", code)
@@ -38,8 +41,9 @@ class CollabStore private constructor(private val file: File, val code: String) 
         o.put("pages", JSONObject().apply { pageKeys.forEach { (k, v) -> put(k.toString(), v) } })
         o.put("rows", JSONObject().apply { pageRows.forEach { (k, v) -> put(k, v) } })
         o.put("files", JSONObject().apply { files.forEach { (k, v) -> put(k, v) } })
+        val outboxSnapshot = synchronized(outbox) { outbox.entries.map { it.key to it.value } }
         o.put("outbox", JSONArray().apply {
-            outbox.forEach { (id, v) -> put(JSONArray().put(id.toString()).put(v.first).put(v.second)) }
+            outboxSnapshot.forEach { (id, v) -> put(JSONArray().put(id.toString()).put(v.first).put(v.second)) }
         })
         val tmp = File(file.parentFile, file.name + ".tmp")
         file.parentFile?.mkdirs()

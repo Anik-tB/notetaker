@@ -317,10 +317,16 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         onDispose { lifecycle.removeObserver(obs) }
     }
 
-    // A notebook shared earlier reconnects by itself when opened.
+    // A notebook shared earlier reconnects by itself when opened (or if linked while already open).
     LaunchedEffect(Unit) {
         val store = withContext(Dispatchers.IO) { CollabStore.load(repo.notebookDir(notebookId)) }
         if (store != null && collab == null) startCollab(store)
+        RealtimeSync.joinedNotebooks.collect { joinedId ->
+            if (joinedId == notebookId && collab == null) {
+                val joinedStore = withContext(Dispatchers.IO) { CollabStore.load(repo.notebookDir(notebookId)) }
+                if (joinedStore != null && collab == null) startCollab(joinedStore)
+            }
+        }
     }
 
     LaunchedEffect(pages) {

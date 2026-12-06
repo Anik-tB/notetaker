@@ -348,13 +348,14 @@
     constructor(topic, onBroadcast, onStatus) {
       this.topic = "realtime:" + topic; this.onBroadcast = onBroadcast; this.onStatus = onStatus;
       this.ref = 0; this.joined = false; this.attempts = 0; this.ws = null; this.hb = 0; this.lastReply = 0;
+      this.skipToken = false; this.joinedWithToken = false; this.joinTimeout = 0;
     }
     async connect() {
       if (this.ws || this.opening || this.closed) return;
       // An expired login token makes the server refuse the join, so refresh it first
       // (it expires while the tab sits in the background).
       this.opening = true;
-      try { await auth.refresh(); } catch { }
+      try { if (!this.skipToken) await auth.refresh(); } catch { }
       this.opening = false;
       if (this.ws || this.closed) return;
       const ws = new WebSocket(API.replace(/^http/, "ws") + `/realtime/v1/websocket?apikey=${encodeURIComponent(KEY)}&vsn=1.0.0`);
@@ -363,10 +364,13 @@
         if (ws !== this.ws) return;
         this.joinRef = String(++this.ref);
         const join = { config: { broadcast: { self: false, ack: false }, presence: { key: "" }, postgres_changes: [], private: false } };
-        const t = auth.token() || (KEY.startsWith("eyJ") ? KEY : null);
+        const t = this.skipToken ? null : (auth.token() || (KEY.startsWith("eyJ") ? KEY : null));
+        this.joinedWithToken = !!t;
         if (t) join.access_token = t;
         this.raw(this.topic, "phx_join", join, this.joinRef, this.joinRef);
         this.lastReply = Date.now();
+        clearTimeout(this.joinTimeout);
+        this.joinTimeout = setTimeout(() => { if (ws === this.ws && !this.joined) this.restart(); }, 10000);
         clearInterval(this.hb);
         this.hb = setInterval(() => {
           if (Date.now() - this.lastReply > 60000) { ws.close(); return; }
@@ -378,10 +382,16 @@
         let m; try { m = JSON.parse(ev.data); } catch { return; }
         this.lastReply = Date.now();
         if (m.event === "phx_reply" && m.topic === this.topic && m.ref === this.joinRef) {
-          if (m.payload && m.payload.status === "ok") { this.joined = true; this.attempts = 0; this.onStatus(true); }
-          else { // refused (usually an expired token): get a fresh one and start over
+          clearTimeout(this.joinTimeout);
+          if (m.payload && m.payload.status === "ok") { this.joined = true; this.skipToken = false; this.attempts = 0; this.onStatus(true); }
+          else { // refused (usually an expired token): get a fresh one and start over (fall back anonymously if unchanged)
             console.warn("realtime join refused", m.payload);
-            auth.refresh(true).finally(() => { if (ws === this.ws) ws.close(); });
+            const oldT = auth.token();
+            const usedAuth = this.joinedWithToken;
+            auth.refresh(true).finally(() => {
+              if (usedAuth && (!auth.token() || auth.token() === oldT)) this.skipToken = true;
+              if (ws === this.ws) ws.close();
+            });
           }
         } else if (m.event === "broadcast" && m.payload) {
           try { this.onBroadcast(m.payload.event, m.payload.payload || {}); } catch (e) { console.error(e); }
@@ -406,13 +416,13 @@
     restart() {
       const ws = this.ws; this.ws = null;
       if (ws) { ws.onclose = null; try { ws.close(); } catch { } }
-      const was = this.joined; this.joined = false; clearInterval(this.hb);
+      const was = this.joined; this.joined = false; clearTimeout(this.joinTimeout); clearInterval(this.hb);
       if (was) this.onStatus(false);
       clearTimeout(this.retry); this.attempts = 0; this.connect();
     }
     dropped() {
       const was = this.joined;
-      this.ws = null; this.joined = false; clearInterval(this.hb);
+      this.ws = null; this.joined = false; clearTimeout(this.joinTimeout); clearInterval(this.hb);
       if (was) this.onStatus(false);
       this.attempts++;
       clearTimeout(this.retry);
@@ -422,11 +432,10 @@
       if (!this.ws || this.ws.readyState !== 1) return false;
       const m = { topic, event, payload, ref: ref || String(++this.ref) };
       if (joinRef) m.join_ref = joinRef;
-      this.ws.send(JSON.stringify(m));
-      return true;
+      try { this.ws.send(JSON.stringify(m)); return true; } catch { return false; }
     }
     send(event, payload) { return this.joined && this.raw(this.topic, "broadcast", { type: "broadcast", event, payload }, this.joinRef); }
-    updateToken(t) { if (this.joined) this.raw(this.topic, "access_token", { access_token: t }, this.joinRef); }
+    updateToken(t) { this.skipToken = false; if (this.joined) this.raw(this.topic, "access_token", { access_token: t }, this.joinRef); }
   }
 
   // ------------------------------------------------------------------ Realtime User WebSocket Channel
@@ -437,6 +446,9 @@
     userChannel = new Channel("user-" + auth.user.id, (event, p) => {
       if (event === "board_added" || event === "board_sync") {
         if (p && p.code) {
+          if (event === "board_sync" && code === p.code && isEditing() && (!channel || !channel.joined)) {
+            sync();
+          }
           const idx = boardsCache.findIndex(b => b.code === p.code);
           if (idx < 0) {
             boardsCache.unshift({
@@ -2124,7 +2136,7 @@
           drawPolyline(st.pg, st.k, st.c, st.sz, st.pts.slice(0, Math.max(1, Math.floor(st.shown)) * 2), octx);
         }
       }
-      if (!peer.cur || now - peer.curAt > 6000) continue;
+      if (!peer.cur || Date.now() - peer.curAt > 6000) continue;
       const s = slotOf(peer.cur.pg); if (!s || !isSlotVisible(s)) continue;
       const pt = toScreen(s, peer.cur.x, peer.cur.y);
       if (peer.sx == null || Math.hypot(pt.x - peer.sx, pt.y - peer.sy) > 600) { peer.sx = pt.x; peer.sy = pt.y; }
@@ -6048,9 +6060,15 @@
       await rpc("nt_create_board", { p_code: c, p_title: title || "Whiteboard" });
       const pRows = pages.map(p => ({ key: p.key, pos: p.pos, w: p.w, h: p.h, tpl: p.tpl, paper: p.paper, inf: p.inf, bg: p.bg }));
       await rpc("nt_pages", { p_code: c, p_put: pRows, p_del: [] });
-      const put = [];
-      for (const [pk, pm] of items) for (const [id, it] of pm) put.push({ key: pk, id, t: it.data.t, c: it.data.c, d: it.data });
-      if (put.length) await rpc("nt_items", { p_code: c, p_put: put, p_del: [] });
+      let put = [];
+      for (const [pk, pm] of items) for (const [id, it] of pm) {
+        if (isLocalImg(it)) continue;
+        put.push({ id, page: pk, data: it.data });
+        pushed.add(id);
+        if (put.length >= 150) { await rpc("nt_apply", { p_code: c, p_put: put, p_del: [] }); put = []; }
+      }
+      if (put.length) await rpc("nt_apply", { p_code: c, p_put: put, p_del: [] });
+      if (auth.user) broadcastUserLive("board_added", { code: c, title: title || "Whiteboard", pages: pages.length });
       code = c;
       location.hash = "#" + c;
       channel = new Channel("nt-" + code, onBroadcast, ok => { setStatus(ok ? "live" : "offline"); if (ok) { sync(); lastSent = 0; } });
@@ -6220,16 +6238,20 @@
   async function openEditor(c) {
     let b = null;
     let isLocal = false;
+    let joinErr = null;
     if (API && KEY) {
       try {
         b = await rpc("nt_join", { p_code: c });
       } catch (e) {
+        joinErr = e;
         console.warn("Could not join remote board:", e);
       }
     }
+    const localData = store.get("nt.board." + c, null);
     if (!b) {
-      const localData = store.get("nt.board." + c, null);
-      if (localData) {
+      if (joinErr && !(localData && localData.isLocal)) {
+        b = { code: c, title: localData ? localData.title : "Notebook " + c.slice(0, 4) };
+      } else if (localData) {
         b = { code: c, title: localData.title, isLocal: true };
         isLocal = true;
       } else {
@@ -6248,7 +6270,6 @@
     setStatus(isLocal ? "offline" : "connecting");
     resize(); setTool("pen"); updateUndo();
 
-    const localData = store.get("nt.board." + c, null);
     if (localData && localData.pages && localData.pages.length) {
       pages = localData.pages;
       items.clear();

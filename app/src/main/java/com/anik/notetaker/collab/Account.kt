@@ -144,24 +144,34 @@ object Account {
         _user.value = null
     }
 
-    /** Last known access token without refreshing (for the realtime join). */
-    fun cachedToken(): String? = sp.getString("session", null)?.let { runCatching { JSONObject(it).optString("access_token") }.getOrNull() }?.ifBlank { null }
+    /** Last known non-expired access token without refreshing (for the realtime join). */
+    fun cachedToken(): String? = sp.getString("session", null)?.let {
+        runCatching {
+            val o = JSONObject(it)
+            if (o.has("expires_at") && o.optLong("expires_at") <= System.currentTimeMillis() / 1000) null
+            else o.optString("access_token").ifBlank { null }
+        }.getOrNull()
+    }
 
-    /** A valid access token for Supabase, refreshed when close to expiry; null when signed out. */
-    suspend fun accessToken(): String? = lock.withLock {
-        val s = sp.getString("session", null)?.let { JSONObject(it) } ?: return null
-        if (s.optLong("expires_at") - System.currentTimeMillis() / 1000 > 120) return s.optString("access_token")
+    /** A valid access token for Supabase, refreshed when close to expiry (or forced); null when signed out. */
+    suspend fun accessToken(forceRefresh: Boolean = false): String? = lock.withLock {
+        val s = sp.getString("session", null)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        if (!forceRefresh && s.optLong("expires_at") - System.currentTimeMillis() / 1000 > 120) {
+            return s.optString("access_token").ifBlank { null }
+        }
         val rt = s.optString("refresh_token")
         if (rt.isBlank()) {
-            if (s.optLong("expires_at") <= System.currentTimeMillis() / 1000) { signOut(); return null }
+            if (forceRefresh || s.optLong("expires_at") <= System.currentTimeMillis() / 1000) { signOut(); return null }
             return s.optString("access_token").ifBlank { null }
         }
         return runCatching {
             save(token("refresh_token", JSONObject().put("refresh_token", rt)))
-            JSONObject(sp.getString("session", "{}")!!).optString("access_token")
+            sp.getString("session", null)?.let { JSONObject(it).optString("access_token") }?.ifBlank { null }
         }.getOrElse { e ->
-            // Expired for good (revoked, removed user): sign out; otherwise (offline) keep the old one.
-            if (e is IOException && e.message?.contains("HTTP 4") == true) { signOut(); null } else s.optString("access_token")
+            // Expired for good (revoked, removed user): sign out; otherwise keep old only when not forced.
+            if (e is IOException && e.message?.contains("HTTP 4") == true) { signOut(); null }
+            else if (forceRefresh) null
+            else s.optString("access_token").ifBlank { null }
         }
     }
 

@@ -9,11 +9,14 @@ import com.anik.notetaker.data.Repository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.Collections
 
 /**
  * Realtime WebSocket synchronization between Web and Tablet.
@@ -24,9 +27,12 @@ object RealtimeSync {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var channel: RealtimeChannel? = null
     private var currentUserId: String? = null
+    private val outbox = Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>())
 
     private val _liveActive = MutableStateFlow(false)
     val liveActive: StateFlow<Boolean> = _liveActive
+    private val _joinedNotebooks = MutableSharedFlow<Long>(extraBufferCapacity = 16)
+    val joinedNotebooks: SharedFlow<Long> = _joinedNotebooks
 
     fun init() {
         scope.launch {
@@ -55,6 +61,10 @@ object RealtimeSync {
             onStatus = { connected ->
                 _liveActive.value = connected
                 Log.d("NoteTaker", "RealtimeSync WebSocket status: connected=$connected")
+                if (connected) {
+                    val pending = synchronized(outbox) { outbox.toList().also { outbox.clear() } }
+                    pending.forEach { (ev, msg) -> sendOrQueue(ev, msg) }
+                }
             }
         )
         channel = ch
@@ -74,7 +84,8 @@ object RealtimeSync {
                         if (localId == null) {
                             runCatching {
                                 CollabSession.join(repo, code)
-                            }.onSuccess {
+                            }.onSuccess { joinedId ->
+                                _joinedNotebooks.tryEmit(joinedId)
                                 withContext(Dispatchers.Main) {
                                     Toast.makeText(context, "Live notebook synced from Web: $title", Toast.LENGTH_SHORT).show()
                                 }
@@ -126,27 +137,39 @@ object RealtimeSync {
         }
     }
 
+    private fun sendOrQueue(event: String, payload: JSONObject) {
+        if (Account.user.value == null) return
+        val ch = channel
+        if (ch == null || !ch.send(event, payload)) {
+            synchronized(outbox) {
+                if (outbox.size >= 32) outbox.removeAt(0)
+                outbox.add(event to payload)
+            }
+            ch?.check()
+        }
+    }
+
     /** Broadcasts to Web over WebSocket that a notebook was created or joined. */
     fun broadcastBoardAdded(code: String, title: String) {
-        scope.launch {
-            val payload = JSONObject().put("code", code).put("title", title)
-            channel?.send("board_added", payload)
-        }
+        val payload = JSONObject().put("code", code).put("title", title)
+        scope.launch { sendOrQueue("board_added", payload) }
+    }
+
+    /** Broadcasts to Web over WebSocket that a notebook has new items/pages. */
+    fun broadcastBoardSync(code: String, title: String) {
+        val payload = JSONObject().put("code", code).put("title", title).put("updated", System.currentTimeMillis())
+        scope.launch { sendOrQueue("board_sync", payload) }
     }
 
     /** Broadcasts to Web over WebSocket that a notebook was renamed. */
     fun broadcastBoardRenamed(code: String, title: String) {
-        scope.launch {
-            val payload = JSONObject().put("code", code).put("title", title)
-            channel?.send("board_renamed", payload)
-        }
+        val payload = JSONObject().put("code", code).put("title", title)
+        scope.launch { sendOrQueue("board_renamed", payload) }
     }
 
     /** Broadcasts to Web over WebSocket that a notebook was removed. */
     fun broadcastBoardRemoved(code: String) {
-        scope.launch {
-            val payload = JSONObject().put("code", code)
-            channel?.send("board_removed", payload)
-        }
+        val payload = JSONObject().put("code", code)
+        scope.launch { sendOrQueue("board_removed", payload) }
     }
 }
