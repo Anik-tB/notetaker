@@ -1,6 +1,13 @@
 # ink library uses JNI
 -keep class androidx.ink.** { *; }
 -keep class com.google.mlkit.** { *; }
+# OpenCV native JNI bindings
+-keep class org.opencv.** { *; }
+-keepclassmembers class org.opencv.** {
+    native <methods>;
+    native <fields>;
+}
+-dontwarn org.opencv.**
 # Anthropic Java SDK (Jackson reflection + Kotlin metadata)
 -keep class com.anthropic.** { *; }
 -keep class com.fasterxml.jackson.** { *; }

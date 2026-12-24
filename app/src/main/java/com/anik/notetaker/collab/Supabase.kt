@@ -24,13 +24,23 @@ import java.util.concurrent.atomic.AtomicInteger
  * broadcast channel over a WebSocket (Phoenix protocol, the same one supabase-js speaks).
  */
 object Supabase {
-    val configured get() = CollabConfig.SUPABASE_URL.startsWith("https://") && CollabConfig.SUPABASE_KEY.length > 20
+    val configured get() = (CollabConfig.SUPABASE_URL.startsWith("https://") || CollabConfig.SUPABASE_URL.startsWith("http://")) && CollabConfig.SUPABASE_KEY.length > 20
 
     val http: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
+            .socketFactory(object : javax.net.SocketFactory() {
+                private val base = getDefault()
+                override fun createSocket() = base.createSocket().apply { tcpNoDelay = true }
+                override fun createSocket(host: String, port: Int) = base.createSocket(host, port).apply { tcpNoDelay = true }
+                override fun createSocket(host: String, port: Int, localHost: java.net.InetAddress, localPort: Int) =
+                    base.createSocket(host, port, localHost, localPort).apply { tcpNoDelay = true }
+                override fun createSocket(host: java.net.InetAddress, port: Int) = base.createSocket(host, port).apply { tcpNoDelay = true }
+                override fun createSocket(address: java.net.InetAddress, port: Int, localAddress: java.net.InetAddress, localPort: Int) =
+                    base.createSocket(address, port, localAddress, localPort).apply { tcpNoDelay = true }
+            })
             .build()
     }
 
@@ -38,15 +48,44 @@ object Supabase {
 
     val legacyJwt get() = CollabConfig.SUPABASE_KEY.startsWith("eyJ")
 
-    private suspend fun executeWithAuthRetry(buildRequest: (token: String?) -> Request): Pair<Int, String> {
+    private val tunnelMediaRe = Regex("""^https://[^/]+\.trycloudflare\.com(/storage/v1/object/public/nt-files/.+)$""")
+
+    fun rewriteTunnelMediaUrl(url: String): String {
+        val m = tunnelMediaRe.matchEntire(url) ?: return url
+        val base = CollabConfig.SUPABASE_URL.trimEnd('/')
+        return if (base.startsWith("https://") || base.startsWith("http://")) base + m.groupValues[1] else url
+    }
+
+    internal suspend fun callWithRemoteRefresh(buildRequest: (baseUrl: String) -> Request): Response {
+        val used = CollabConfig.SUPABASE_URL
+        // Another request may have picked up the new address first: compare with the one used here.
+        suspend fun moved() = CollabConfig.refreshRemote(force = true) || CollabConfig.SUPABASE_URL != used
+        val firstResp = try {
+            http.newCall(buildRequest(used.trimEnd('/'))).execute()
+        } catch (e: IOException) {
+            if (moved()) {
+                return http.newCall(buildRequest(CollabConfig.SUPABASE_URL.trimEnd('/'))).execute()
+            }
+            throw e
+        }
+        if (firstResp.code in intArrayOf(502, 503, 530)) {
+            if (moved()) {
+                firstResp.close()
+                return http.newCall(buildRequest(CollabConfig.SUPABASE_URL.trimEnd('/'))).execute()
+            }
+        }
+        return firstResp
+    }
+
+    private suspend fun executeWithAuthRetry(buildRequest: (baseUrl: String, token: String?) -> Request): Pair<Int, String> {
         val t1 = Account.accessToken() ?: if (legacyJwt) CollabConfig.SUPABASE_KEY else null
-        http.newCall(buildRequest(t1)).execute().use { r ->
+        callWithRemoteRefresh { base -> buildRequest(base, t1) }.use { r ->
             val body = r.body?.string().orEmpty()
             if (r.isSuccessful) return r.code to body
             if (r.code != 401 || Account.user.value == null) return r.code to body
         }
         val t2 = Account.accessToken(forceRefresh = true) ?: if (legacyJwt) CollabConfig.SUPABASE_KEY else null
-        http.newCall(buildRequest(t2)).execute().use { r ->
+        callWithRemoteRefresh { base -> buildRequest(base, t2) }.use { r ->
             return r.code to r.body?.string().orEmpty()
         }
     }
@@ -55,9 +94,8 @@ object Supabase {
 
     /** Uploads a file to the public nt-files bucket; returns its public URL. */
     suspend fun upload(path: String, bytes: ByteArray, contentType: String): String = withContext(Dispatchers.IO) {
-        val base = CollabConfig.SUPABASE_URL.trimEnd('/')
         val media = contentType.toMediaType()
-        val (code, body) = executeWithAuthRetry { t ->
+        val (code, body) = executeWithAuthRetry { base, t ->
             Request.Builder().url("$base/storage/v1/object/$BUCKET/$path")
                 .header("apikey", CollabConfig.SUPABASE_KEY).header("x-upsert", "false")
                 .apply { if (t != null) header("Authorization", "Bearer $t") }
@@ -65,11 +103,22 @@ object Supabase {
                 .build()
         }
         if (code !in 200..299) throw IOException("upload: HTTP $code $body")
-        "$base/storage/v1/object/public/$BUCKET/$path"
+        "${CollabConfig.SUPABASE_URL.trimEnd('/')}/storage/v1/object/public/$BUCKET/$path"
     }
 
     suspend fun download(url: String): ByteArray = withContext(Dispatchers.IO) {
-        http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+        val resolved = rewriteTunnelMediaUrl(url)
+        val req = Request.Builder().url(resolved).build()
+        val resp = try {
+            http.newCall(req).execute()
+        } catch (e: IOException) {
+            if (tunnelMediaRe.containsMatchIn(url) && CollabConfig.refreshRemote(force = true)) {
+                http.newCall(Request.Builder().url(rewriteTunnelMediaUrl(url)).build()).execute()
+            } else {
+                throw e
+            }
+        }
+        resp.use { r ->
             if (!r.isSuccessful) throw IOException("download: HTTP ${r.code}")
             r.body!!.bytes()
         }
@@ -77,9 +126,8 @@ object Supabase {
 
     /** Calls a database function; returns its JSON result as text ("null" when it returned nothing). */
     suspend fun rpc(fn: String, args: JSONObject): String = withContext(Dispatchers.IO) {
-        val base = CollabConfig.SUPABASE_URL.trimEnd('/')
         val payload = args.toString()
-        val (code, body) = executeWithAuthRetry { t ->
+        val (code, body) = executeWithAuthRetry { base, t ->
             // Signed in: user's token; new "sb_publishable_…" keys go only in `apikey`.
             Request.Builder().url("$base/rest/v1/rpc/$fn")
                 .header("apikey", CollabConfig.SUPABASE_KEY)
@@ -124,6 +172,7 @@ class RealtimeChannel(
         opening = true
         scope.launch {
             try {
+                if (attempts > 0) runCatching { CollabConfig.refreshRemote(force = attempts >= 2) }
                 if (!skipAuthToken) runCatching { Account.accessToken() }
             } finally {
                 opening = false
@@ -134,7 +183,7 @@ class RealtimeChannel(
 
     private fun open() {
         if (closed || ws != null) return
-        val base = CollabConfig.SUPABASE_URL.trimEnd('/').replaceFirst("https://", "wss://")
+        val base = CollabConfig.SUPABASE_URL.trimEnd('/').replaceFirst(Regex("^http"), "ws")
         val url = "$base/realtime/v1/websocket?apikey=${CollabConfig.SUPABASE_KEY}&vsn=1.0.0"
         ws = Supabase.http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = main.post { if (webSocket === ws) join() }.let { }

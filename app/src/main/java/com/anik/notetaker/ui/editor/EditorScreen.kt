@@ -8,7 +8,6 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Spring
@@ -107,11 +106,10 @@ import com.anik.notetaker.ink.Tool
 import com.anik.notetaker.ink.ShapeKind
 import com.anik.notetaker.ink.TextItem
 import com.anik.notetaker.recognition.HandwritingRecognizer
+import com.anik.notetaker.scan.ScanFlow
 import com.anik.notetaker.ui.ColorPickerDialog
 import com.anik.notetaker.ui.ConfirmDialog
 import com.anik.notetaker.ui.TextPromptDialog
-import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -158,6 +156,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var convertText by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
     var scanned by remember { mutableStateOf<List<android.net.Uri>?>(null) }
+    var scannedAutoCrop by remember { mutableStateOf(false) }
     /** 0…1 when the busy job knows how far it is (PDF export), else null (spinner bar). */
     var busyFrac by remember { mutableStateOf<Float?>(null) }
     var readOnly by remember { mutableStateOf(false) }
@@ -307,7 +306,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
                 Lifecycle.Event.ON_PAUSE -> app.appScope.launch { session.saveNow(syncToDisk = true) }
-                Lifecycle.Event.ON_STOP -> view.onHostStop()
+                Lifecycle.Event.ON_STOP -> { view.onHostStop(); collab?.onBackground() }
                 // Back from another app: fresh ink layer + repaint (no dark screen), reconnect sharing.
                 Lifecycle.Event.ON_START -> { view.onHostStart(); collab?.onResume() }
                 else -> Unit
@@ -422,7 +421,16 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     }
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         val uris = GmsDocumentScanningResult.fromActivityResultIntent(res.data)?.pages?.map { it.imageUri }.orEmpty()
-        if (uris.isNotEmpty()) scanned = uris
+        if (uris.isNotEmpty()) {
+            scannedAutoCrop = false
+            scanned = uris
+        }
+    }
+    val scanPhotoFallback = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100)) { uris ->
+        if (uris.isNotEmpty()) {
+            scannedAutoCrop = true
+            scanned = uris
+        }
     }
     val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val nb = notebook
@@ -441,12 +449,9 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
 
     fun startScan() {
         val act = activity ?: return
-        val options = GmsDocumentScannerOptions.Builder().setGalleryImportAllowed(true).setPageLimit(100)
-            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL).build()
-        GmsDocumentScanning.getClient(options).getStartScanIntent(act)
-            .addOnSuccessListener { scanLauncher.launch(IntentSenderRequest.Builder(it).build()) }
-            .addOnFailureListener { toast("Scanner unavailable: ${it.message}") }
+        ScanFlow.launch(act, scanLauncher) {
+            scanPhotoFallback.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
     }
 
     fun copyToClipboard(text: String) {
@@ -874,8 +879,13 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     // ----------------------------------------------------------------------- dialogs
 
     scanned?.let { uris ->
-        com.anik.notetaker.ui.ScanReviewDialog(uris, saveLabel = "Add ${uris.size} page" + (if (uris.size == 1) "" else "s"), allowPdf = false,
-            onDismiss = { scanned = null }) { pages, _ ->
+        com.anik.notetaker.ui.ScanReviewDialog(
+            uris = uris,
+            saveLabel = "Add ${uris.size} page" + (if (uris.size == 1) "" else "s"),
+            allowPdf = false,
+            autoDetectQuad = scannedAutoCrop,
+            onDismiss = { scanned = null },
+        ) { pages, _ ->
             scanned = null
             busy = "Adding scanned pages…"; busyFrac = null
             scope.launch {

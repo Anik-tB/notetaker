@@ -16,3 +16,10 @@ keystore.properties
 !.dev.vars.example
 .env*
 !.env.example
+
+# Self-hosted server runtime & build artifacts
+server/notetaker-server
+server/data/
+server/*.log
+server/.pid*
+server/.current_tunnel_url

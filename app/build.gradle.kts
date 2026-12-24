@@ -15,6 +15,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
@@ -102,8 +103,9 @@ dependencies {
 
     // On-device handwriting recognition (search + convert to text).
     implementation("com.google.mlkit:digital-ink-recognition:19.0.0")
-    // Camera document scanner (edge detection, crop, enhance) for "Scan document".
+    // Camera document scanner (edge detection, crop, perspective) + OpenCV enhancement engine.
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+    implementation("org.opencv:opencv:4.14.0")
 
     // Live collaboration: Supabase REST + Realtime WebSocket (see collab/Supabase.kt).
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
@@ -114,4 +116,7 @@ dependencies {
 
     // AI study assistant (optional; uses your own Anthropic API key).
     implementation("com.anthropic:anthropic-java:3.7.0")
+
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

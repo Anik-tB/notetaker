@@ -109,7 +109,7 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
     /** Receives the local pen in real time, for live collaboration (wet ink + cursor). */
     interface LiveSink {
         fun strokeStart(pageId: Long, strokeId: Long, kind: PenKind, color: Int, size: Float)
-        fun strokePoint(x: Float, y: Float, pressure: Float)
+        fun strokePoint(x: Float, y: Float, pressure: Float, flush: Boolean = true)
         fun strokeEnd()
         fun cursor(pageId: Long, x: Float, y: Float)
     }
@@ -2064,10 +2064,11 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             val hy = if (edge != null) snapToRuler(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h), edge).y else e.getHistoricalY(idx, h)
             val p = toPage(slot, hx, hy, scratchPoint)
             if (collectHold) holdPoints += PointF(p.x, p.y)
+            sink?.strokePoint(p.x, p.y, e.getHistoricalPressure(idx, h), flush = false)
         }
         val last = toPage(slot, inputX, inputY, scratchPoint)
         if (collectHold) holdPoints += PointF(last.x, last.y)
-        sink?.strokePoint(last.x, last.y, e.getPressure(idx))
+        sink?.strokePoint(last.x, last.y, e.getPressure(idx), flush = true)
         if (hypot(inputX - holdX, inputY - holdY) > 6f * density) {
             holdX = inputX; holdY = inputY; holdTime = e.eventTime
             if (collectHold) {

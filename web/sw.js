@@ -1,11 +1,10 @@
 // NoteTaker Live Service Worker - offline support & asset caching
-const CACHE_NAME = 'notetaker-cache-v52';
+const CACHE_NAME = 'notetaker-cache-v58';
 const PRECACHE_ASSETS = [
   './',
   'index.html',
   'style.css?v=5.1',
-  'app.js?v=5.1',
-  'config.js',
+  'app.js?v=5.5',
   'logo.svg',
   'logo-192.png',
   'logo-512.png',
@@ -32,8 +31,33 @@ self.addEventListener('fetch', event => {
   const req = event.request;
   const url = new URL(req.url);
 
-  // Bypass non-GET and third-party APIs (Supabase REST/realtime websockets, Google auth)
-  if (req.method !== 'GET' || url.protocol.startsWith('ws') || url.hostname.includes('supabase.co') || url.hostname.includes('googleapis.com')) {
+  // Bypass non-GET and backend/auth APIs (REST, realtime websockets, storage, Google auth)
+  if (
+    req.method !== 'GET' ||
+    url.protocol.startsWith('ws') ||
+    url.hostname.includes('supabase.co') ||
+    url.hostname.includes('trycloudflare.com') ||
+    url.hostname.includes('googleapis.com') ||
+    url.hostname.includes('accounts.google.com') ||
+    url.pathname.startsWith('/rest/v1/') ||
+    url.pathname.startsWith('/auth/v1/') ||
+    url.pathname.startsWith('/storage/v1/') ||
+    url.pathname.startsWith('/realtime/v1/')
+  ) {
+    return;
+  }
+
+  // Dynamic backend config: always Network-First with no-store so tunnel URL changes take effect immediately
+  if (url.origin === location.origin && url.pathname.endsWith('/config.js')) {
+    event.respondWith(
+      fetch(new Request(req, { cache: 'no-store' })).then(networkResp => {
+        if (networkResp.status === 200) {
+          const clone = networkResp.clone();
+          caches.open(CACHE_NAME).then(cache => cache.put(req, clone));
+        }
+        return networkResp;
+      }).catch(() => caches.match(req))
+    );
     return;
   }
 

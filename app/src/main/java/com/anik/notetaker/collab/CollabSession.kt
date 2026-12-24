@@ -108,6 +108,7 @@ class CollabSession(
         view.liveSink = sink
         view.peerOverlay = ::drawPeers
         if (!Supabase.configured) { _status.value = Status.OFFLINE; return }
+        LiveSessionService.start(view.context.applicationContext)
         channel.connect()
         main.post(ticker)
         requestSync(forceFull = true)
@@ -135,14 +136,26 @@ class CollabSession(
     /** The app came back to the foreground: make sure we're really connected and catch up. */
     fun onResume() {
         if (closed || !Supabase.configured) return
+        main.removeCallbacks(backgroundTimeout)
+        LiveSessionService.start(view.context.applicationContext)
         channel.check()
         requestSync(forceFull = true)
         if (store.outbox.isNotEmpty()) scheduleFlush(hint = true, delayMs = 0L)
     }
 
+    private val backgroundTimeout = Runnable { LiveSessionService.stop(view.context.applicationContext) }
+
+    /** The app left the screen: stay connected, but not forever if it's forgotten there. */
+    fun onBackground() {
+        if (closed) return
+        main.removeCallbacks(backgroundTimeout)
+        main.postDelayed(backgroundTimeout, BACKGROUND_KEEP_MS)
+    }
+
     fun close() {
         if (closed) return
         closed = true
+        LiveSessionService.stop(view.context.applicationContext)
         activeSessions.remove(notebookId)
         if (channel.isConnected) channel.send("bye", JSONObject().put("u", me.id))
         channel.close()
@@ -192,7 +205,14 @@ class CollabSession(
 
     private var joinedAccount = false
 
+    private var boardChecked = false
+
     private suspend fun sync(forceFull: Boolean = false) {
+        // Shared earlier on another backend: put the notebook on this one before anything else.
+        if (!boardChecked) {
+            ensureBoard(store, repo.dao.notebook(notebookId)?.title ?: boardTitle)
+            boardChecked = true
+        }
         // Signed in: remember this notebook under the Google account ("My notebooks" on web and pad).
         if (!joinedAccount && Account.user.value != null) {
             runCatching { Supabase.rpc("nt_join", JSONObject().put("p_code", store.code)) }.onSuccess { joinedAccount = true }
@@ -233,7 +253,7 @@ class CollabSession(
             _progress.value = "Uploading page ${i + 1} of ${pages.size}…"
             val key = store.keyOf(p.id) ?: return@forEachIndexed
             val items = (session.content(p.id)?.snapshot() ?: repo.loadContent(notebookId, p.id).snapshot()).filter(Wire::syncable)
-            items.filterIsInstance<ImageItem>().forEach { runCatching { ensureImageUrl(it) } }
+            items.filterIsInstance<ImageItem>().forEach { ensureImageUrl(it) } // a failed upload retries the whole sync, so no image is left out
             for (chunk in items.chunked(120)) {
                 val put = JSONArray()
                 chunk.forEach { item -> Wire.encode(item, imgUrl)?.let { put.put(JSONObject().put("id", item.id.toString()).put("page", key).put("data", it)) } }
@@ -610,12 +630,16 @@ class CollabSession(
         return sent
     }
 
-    private fun scheduleFlush(hint: Boolean = false, delayMs: Long = 250) {
+    private fun scheduleFlush(hint: Boolean = false, delayMs: Long = 650) {
         if (hint) hintAfterFlush = true
         if (flushQueued || closed) return
         flushQueued = true
         main.postDelayed({
             flushQueued = false
+            if (out != null && !closed) {
+                scheduleFlush(delayMs = 350)
+                return@postDelayed
+            }
             scope.launch {
                 try {
                     flush()
@@ -860,10 +884,12 @@ class CollabSession(
     private var lastVpX = Long.MIN_VALUE
     private var lastVpY = Long.MIN_VALUE
     private var lastSent = 0L
+    private var lastPrune = 0L
     private var lastActivity = System.currentTimeMillis()
 
     private val sink = object : NoteCanvasView.LiveSink {
         override fun strokeStart(pageId: Long, strokeId: Long, kind: PenKind, color: Int, size: Float) {
+            val wasIdle = System.currentTimeMillis() - lastActivity > 120_000L
             lastActivity = System.currentTimeMillis()
             val key = ensurePageKey(pageId) ?: return
             out?.let {
@@ -871,15 +897,25 @@ class CollabSession(
                 sendLive(force = true)
             }
             out = OutStroke(key, strokeId, kind, color, size)
+            if (wasIdle) {
+                main.removeCallbacks(ticker)
+                main.postDelayed(ticker, TICK_MS)
+            }
         }
 
-        override fun strokePoint(x: Float, y: Float, pressure: Float) {
-            lastActivity = System.currentTimeMillis()
+        override fun strokePoint(x: Float, y: Float, pressure: Float, flush: Boolean) {
+            val now = System.currentTimeMillis()
+            lastActivity = now
             val s = out ?: return
             if (s.ended) return
-            if (!s.lastX.isNaN() && hypot(x - s.lastX, y - s.lastY) < 1.8f) return
-            s.lastX = x; s.lastY = y
-            s.pts += r1(x); s.pts += r1(y); s.pts += (pressure.coerceIn(0f, 1f) * 100f).toInt() / 100f
+            val isFirst = s.pts.isEmpty()
+            if (isFirst || s.lastX.isNaN() || hypot(x - s.lastX, y - s.lastY) >= 1.2f) {
+                s.lastX = x; s.lastY = y
+                s.pts += r1(x); s.pts += r1(y); s.pts += (pressure.coerceIn(0f, 1f) * 100f).toInt() / 100f
+            }
+            if (flush && s.pts.size > s.sent && (s.sent == 0 || now - lastSent >= TICK_MS)) {
+                sendLive(force = s.sent == 0)
+            }
         }
 
         override fun strokeEnd() {
@@ -890,9 +926,16 @@ class CollabSession(
         }
 
         override fun cursor(pageId: Long, x: Float, y: Float) {
-            lastActivity = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            val wasIdle = now - lastActivity > 120_000L
+            lastActivity = now
             val key = ensurePageKey(pageId) ?: return
             curKey = key; curX = r1(x); curY = r1(y); curDirty = true
+            if (wasIdle) {
+                main.removeCallbacks(ticker)
+                main.postDelayed(ticker, TICK_MS)
+            }
+            if (now - lastSent >= 45L) sendLive()
         }
     }
 
@@ -902,8 +945,12 @@ class CollabSession(
         override fun run() {
             if (closed) return
             sendLive()
-            prune()
-            val isIdle = System.currentTimeMillis() - lastActivity > 120_000L
+            val now = System.currentTimeMillis()
+            if (now - lastPrune >= 500L) {
+                lastPrune = now
+                prune()
+            }
+            val isIdle = now - lastActivity > 120_000L
             main.postDelayed(this, if (isIdle) 500L else TICK_MS)
         }
     }
@@ -923,11 +970,11 @@ class CollabSession(
         val isIdle = now - lastActivity > 120_000L
         val keepAlive = now - lastSent > (if (isIdle) 15_000L else 3000L)
         if (!force && !strokeNews && !curDirty && !vpChanged && !keepAlive) return
-        // ≤ ~33 messages/s while drawing, ≤ ~14/s for cursor moves: responsive and fluid.
-        if (!force && s?.ended != true && now - lastSent < (if (strokeNews) 30L else 75L)) return
+        // Stream wet ink up to ~60 messages/s while writing; cursor-only up to ~22/s.
+        if (!force && s?.ended != true && now - lastSent < (if (strokeNews) TICK_MS else 45L)) return
         val msg = JSONObject().put("u", me.id).put("n", displayName).put("c", me.color)
-        if (me.avatar.isNotBlank()) msg.put("a", me.avatar)
-        if (vpKey != null) {
+        if ((force || keepAlive) && me.avatar.isNotBlank()) msg.put("a", me.avatar)
+        if (vpKey != null && (vpChanged || force || keepAlive)) {
             msg.put("vp", JSONObject().put("pg", vpKey).put("y", vpY).put("x", vpX))
         }
         if (curDirty && curKey != null) msg.put("cur", JSONObject().put("pg", curKey).put("x", curX.toDouble()).put("y", curY.toDouble()))
@@ -1003,10 +1050,9 @@ class CollabSession(
                 if (!view.pageMatrix(pid, m)) continue
                 val total = st.pts.size / 2
                 if (total == 0) continue
-                // Reveal points swiftly between network updates with quad bezier midpoint interpolation.
-                st.shown = if (st.ended > 0) total.toFloat() else minOf(total.toFloat(), st.shown + max(3f, (total - st.shown) * 0.7f))
-                if (st.shown < total) animating = true
-                val n = st.shown.toInt().coerceAtLeast(1)
+                // Draw all received wet-ink points immediately with zero artificial catch-up delay.
+                st.shown = total.toFloat()
+                val n = total.coerceAtLeast(1)
                 path.rewind()
                 if (n == 1) {
                     path.moveTo(st.pts[0], st.pts[1])
@@ -1045,8 +1091,8 @@ class CollabSession(
             pt[0] = peer.curX; pt[1] = peer.curY
             m.mapPoints(pt)
             if (peer.sx.isNaN() || hypot(pt[0] - peer.sx, pt[1] - peer.sy) > 600f * d) { peer.sx = pt[0]; peer.sy = pt[1] }
-            peer.sx += (pt[0] - peer.sx) * 0.45f
-            peer.sy += (pt[1] - peer.sy) * 0.45f
+            peer.sx += (pt[0] - peer.sx) * 0.8f
+            peer.sy += (pt[1] - peer.sy) * 0.8f
             if (hypot(pt[0] - peer.sx, pt[1] - peer.sy) > 0.5f) animating = true
             // Viewport culling: only draw cursor if it is on-screen
             if (peer.sx >= -margin && peer.sx <= vw + margin && peer.sy >= -margin && peer.sy <= vh + margin) {
@@ -1158,7 +1204,9 @@ class CollabSession(
     }
 
     companion object {
-        const val TICK_MS = 30L
+        const val TICK_MS = 10L
+        /** How long a session stays connected after leaving the app. */
+        const val BACKGROUND_KEEP_MS = 2 * 60 * 60 * 1000L
         /** Realtime messages are limited in size; bigger edits are fetched from the database instead. */
         const val MAX_BROADCAST = 120_000
 
@@ -1189,11 +1237,31 @@ class CollabSession(
 
         fun colorFor(id: String): Int = CollabConfig.PEER_COLORS[(id.hashCode() and 0x7fffffff) % CollabConfig.PEER_COLORS.size]
 
+        /**
+         * Makes sure the board exists on the current backend. If it doesn't (it was shared on a
+         * previous one), it is created again under the same code, so old links keep working, and
+         * everything is marked for upload. Returns true if it had to be created.
+         */
+        private suspend fun ensureBoard(store: CollabStore, title: String): Boolean {
+            if (Supabase.rpc("nt_board", JSONObject().put("p_code", store.code)).trim() != "null") return false
+            Log.i("NoteTaker", "board missing on this backend: uploading it again")
+            // Saved before creating, so an interrupted upload starts over instead of looking finished.
+            store.uploaded = false
+            store.since = null
+            store.pageRows.clear()
+            store.files.clear() // these URLs point at the previous backend
+            store.save()
+            Supabase.rpc("nt_create_board", JSONObject().put("p_code", store.code).put("p_title", title))
+            return true
+        }
+
         /** Creates or retrieves the shared board for a notebook and returns its store (uploading happens on start). */
         suspend fun share(repo: Repository, notebookId: Long, title: String): CollabStore {
             val existing = CollabStore.load(repo.notebookDir(notebookId))
             if (existing != null) {
-                runCatching { Supabase.rpc("nt_rename_board", JSONObject().put("p_code", existing.code).put("p_title", title)) }
+                if (!ensureBoard(existing, title)) {
+                    runCatching { Supabase.rpc("nt_rename_board", JSONObject().put("p_code", existing.code).put("p_title", title)) }
+                }
                 RealtimeSync.broadcastBoardAdded(existing.code, title)
                 return existing
             }

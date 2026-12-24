@@ -10,10 +10,41 @@
 (() => {
   "use strict";
   const CFG = window.NT_CONFIG || {};
-  const API = (CFG.SUPABASE_URL || "").replace(/\/$/, "");
-  const KEY = CFG.SUPABASE_KEY || "";
+  let API = (CFG.SUPABASE_URL || "").replace(/\/$/, "");
+  let KEY = CFG.SUPABASE_KEY || "";
+  let lastConfigFetchAt = 0;
+  let configRefreshPromise = null;
+  async function refreshWebConfig(force = false) {
+    if (configRefreshPromise) return configRefreshPromise;
+    const now = Date.now();
+    if (!force && now - lastConfigFetchAt < 15000) return false;
+    lastConfigFetchAt = now;
+    configRefreshPromise = (async () => {
+      try {
+        const r = await fetch(`./config.js?_t=${now}`, { cache: "no-store" });
+        if (!r.ok) return false;
+        const text = await r.text();
+        const um = text.match(/SUPABASE_URL\s*:\s*"([^"]+)"/);
+        const km = text.match(/SUPABASE_KEY\s*:\s*"([^"]+)"/);
+        const nextApi = (um ? um[1] : "").replace(/\/$/, "");
+        const nextKey = km ? km[1] : "";
+        if (!nextApi || nextKey.length <= 20) return false;
+        const changed = nextApi !== API || nextKey !== KEY;
+        API = nextApi;
+        KEY = nextKey;
+        CFG.SUPABASE_URL = nextApi;
+        CFG.SUPABASE_KEY = nextKey;
+        return changed;
+      } catch {
+        return false;
+      } finally {
+        configRefreshPromise = null;
+      }
+    })();
+    return configRefreshPromise;
+  }
   const BUCKET = "nt-files";
-  const GAP = 36, TILE = 512, TILE_W = 512, MAX_SCALE = 2.5, TICK_MS = 25, GROW_MARGIN = 900, GROW_STEP = 600;
+  const GAP = 36, TILE = 512, TILE_W = 512, MAX_SCALE = 2.5, TICK_MS = 10, GROW_MARGIN = 900, GROW_STEP = 600;
   // Tile pixels kept in memory; past this, off-screen tiles are dropped first (keeps the GPU from losing canvases).
   const TILE_BUDGET_PX = 48e6;
   const K = { FOUNTAIN: 0, BALLPOINT: 1, PENCIL: 2, MARKER: 3, HIGHLIGHTER: 4, DASHED: 5 };
@@ -91,8 +122,14 @@
     },
   };
   const idbObjectUrls = new Map();
+  function rewriteMediaUrl(url) {
+    const s = String(url || "");
+    if (!API) return s;
+    const m = s.match(/^https:\/\/[^/]+\.trycloudflare\.com(\/storage\/v1\/object\/public\/nt-files\/.+)$/);
+    return m ? API + m[1] : s;
+  }
   async function resolveMediaUrl(url) {
-    if (!String(url || "").startsWith("idb://")) return url;
+    if (!String(url || "").startsWith("idb://")) return rewriteMediaUrl(url);
     if (idbObjectUrls.has(url)) return idbObjectUrls.get(url);
     const blob = await idbMedia.get(url);
     if (!blob) throw new Error("Local page media not found");
@@ -206,9 +243,115 @@
       const path = location.pathname === "/index.html" ? "/" : location.pathname;
       return location.origin + path;
     },
+    _useGis() {
+      return !!(CFG.GOOGLE_CLIENT_ID && API && (CFG.AUTH_MODE === "gis" || !API.includes(".supabase.co")));
+    },
+    async _exchangeGoogleIdToken(idToken) {
+      const doPost = () => fetch(`${API}/auth/v1/token?grant_type=id_token`, {
+        method: "POST",
+        headers: { apikey: KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "google", id_token: idToken }),
+      });
+      let r;
+      try {
+        r = await doPost();
+        if (r.status === 502 || r.status === 503 || r.status === 530) {
+          if (await refreshWebConfig(true)) r = await doPost();
+        }
+      } catch (err) {
+        if (await refreshWebConfig(true)) r = await doPost();
+        else throw err;
+      }
+      const text = await r.text();
+      let j = {};
+      try { j = text ? JSON.parse(text) : {}; } catch { }
+      if (!r.ok || !j.access_token) {
+        throw new Error(j.error_description || j.msg || j.message || `Sign-in failed (${r.status})`);
+      }
+      const expAt = Number(j.expires_at) || (Date.now() / 1000 + Number(j.expires_in || 3600));
+      return {
+        access_token: j.access_token,
+        refresh_token: j.refresh_token || "",
+        expires_in: Number(j.expires_in || 3600),
+        expires_at: expAt,
+        token_type: "bearer",
+      };
+    },
+    _loadGisScript() {
+      if (window.google && window.google.accounts && window.google.accounts.id) return Promise.resolve();
+      if (!this._gisPromise) {
+        this._gisPromise = loadScript("https://accounts.google.com/gsi/client").catch(err => {
+          this._gisPromise = null;
+          throw err;
+        });
+      }
+      return this._gisPromise;
+    },
+    _openGisModal(onSession, opts = {}) {
+      const m = $("modal"), card = $("modal-card");
+      card.className = "card";
+      card.innerHTML = `<h3>Sign in with Google</h3><p>${esc(opts.subtitle || "Keep your shared notebooks synced across your tablet and browser.")}</p><div id="gis-btn" style="display:flex;justify-content:center;align-items:center;min-height:48px"><span class="muted">Loading Google Sign-In…</span></div><p id="gis-err" class="error"></p>${opts.hideCancel ? "" : `<div class="row end"><button class="link" id="gis-cancel">Cancel</button></div>`}`;
+      m.classList.remove("hidden");
+      const close = () => { m.classList.add("hidden"); card.innerHTML = ""; m.onclick = null; };
+      if (!opts.hideCancel) {
+        $("gis-cancel").onclick = close;
+        m.onclick = e => { if (e.target === m) close(); };
+      } else {
+        m.onclick = null;
+      }
+      this._loadGisScript().then(() => {
+        const box = $("gis-btn");
+        if (!box) return;
+        box.innerHTML = "";
+        this._gisCallback = async res => {
+          const errEl = $("gis-err");
+          if (errEl) errEl.textContent = "";
+          box.innerHTML = `<span class="muted">Signing in…</span>`;
+          try {
+            const sess = await this._exchangeGoogleIdToken(res.credential);
+            if (!opts.keepOpen) close();
+            onSession(sess);
+          } catch (e) {
+            const msg = e && e.message ? e.message : "Google sign-in failed";
+            if (errEl) errEl.textContent = msg;
+            toast("Sign-in failed: " + msg, 4000);
+            google.accounts.id.renderButton(box, { theme: "outline", size: "large", shape: "pill", width: 260 });
+          }
+        };
+        if (!this._gisInited) {
+          this._gisInited = true;
+          google.accounts.id.initialize({
+            client_id: CFG.GOOGLE_CLIENT_ID,
+            ux_mode: "popup",
+            callback: res => { if (this._gisCallback) this._gisCallback(res); },
+          });
+        }
+        google.accounts.id.renderButton(box, { theme: "outline", size: "large", shape: "pill", width: 260 });
+      }).catch(err => {
+        const box = $("gis-btn"), errEl = $("gis-err");
+        if (box) box.innerHTML = "";
+        if (errEl) errEl.textContent = err.message || "Could not load Google Sign-In";
+      });
+    },
     signIn() {
       if (!API || !KEY) { toast("Backend not connected in web/config.js", 3000); return; }
       store.del("nt.appAuth");
+      if (this._useGis()) {
+        this._openGisModal(sess => {
+          this.save(sess);
+          refreshMe();
+          initUserChannel();
+          toast(`Signed in as ${me.name}`, 2500);
+          if (code) {
+            rpc("nt_join", { p_code: code }).catch(() => { });
+            if (channel) channel.updateToken(sess.access_token);
+            if (userChannel) userChannel.updateToken(sess.access_token);
+          } else {
+            showHome();
+          }
+        });
+        return;
+      }
       const curHash = location.hash.slice(1);
       store.set("nt.afterLogin", /^(access_token|error|error_description)=/.test(curHash) ? "" : curHash);
       location.href = `${API}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(this._baseUrl())}`;
@@ -232,6 +375,27 @@
       }
       if (!hasCallback) {
         if (!API || !KEY) { toast("Backend not connected in web/config.js", 4000); return false; }
+        if (this._useGis()) {
+          $("home").classList.add("hidden");
+          $("editor").classList.add("hidden");
+          this._openGisModal(sess => {
+            history.replaceState(null, "", location.pathname);
+            const out = new URLSearchParams({
+              nt_auth: "1",
+              access_token: sess.access_token,
+              refresh_token: sess.refresh_token || "",
+              expires_in: String(sess.expires_in || 3600),
+              expires_at: String(sess.expires_at || ""),
+              token_type: "bearer",
+            });
+            const deepLink = "notetaker://live/auth#" + out.toString();
+            const card = $("modal-card");
+            card.className = "card";
+            card.innerHTML = `<h3>Signed in to NoteTaker</h3><p>Tap below if the NoteTaker app didn't open automatically.</p><div class="row end"><a class="btn primary" style="text-decoration:none" href="${esc(deepLink)}">Open NoteTaker App</a></div>`;
+            location.replace(deepLink);
+          }, { subtitle: "Sign in to link your NoteTaker tablet app.", hideCancel: true, keepOpen: true });
+          return true;
+        }
         store.set("nt.appAuth", Date.now());
         const back = this._baseUrl() + "?app_auth=1";
         location.replace(`${API}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(back)}`);
@@ -288,9 +452,19 @@
       }
       this._refreshing = (async () => {
         try {
-          const r = await fetch(`${API}/auth/v1/token?grant_type=refresh_token`, {
+          const doRefresh = () => fetch(`${API}/auth/v1/token?grant_type=refresh_token`, {
             method: "POST", headers: { apikey: KEY, "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: s.refresh_token }),
           });
+          let r;
+          try {
+            r = await doRefresh();
+            if (r.status === 502 || r.status === 503 || r.status === 530) {
+              if (await refreshWebConfig(true)) r = await doRefresh();
+            }
+          } catch (err) {
+            if (await refreshWebConfig(true)) r = await doRefresh();
+            else throw err;
+          }
           if (r.status === 400 || r.status === 401) { this.save(null); return; }
           if (!r.ok) return;
           const j = await r.json();
@@ -314,8 +488,19 @@
 
   async function rpc(fn, args) {
     await auth.refresh();
+    let used = API;
+    const moved = async () => (await refreshWebConfig(true)) || API !== used;
     const doFetch = () => fetch(`${API}/rest/v1/rpc/${fn}`, { method: "POST", headers: headers({ "Content-Type": "application/json" }), body: JSON.stringify(args || {}) });
-    let r = await doFetch();
+    let r;
+    try {
+      r = await doFetch();
+      if (r.status === 502 || r.status === 503 || r.status === 530) {
+        if (await moved()) r = await doFetch();
+      }
+    } catch (err) {
+      if (await moved()) r = await doFetch();
+      else throw err;
+    }
     if (r.status === 401 && auth.session) {
       await auth.refresh(true);
       r = await doFetch();
@@ -355,7 +540,10 @@
       // An expired login token makes the server refuse the join, so refresh it first
       // (it expires while the tab sits in the background).
       this.opening = true;
-      try { if (!this.skipToken) await auth.refresh(); } catch { }
+      try {
+        if (this.attempts > 0) await refreshWebConfig(this.attempts >= 2);
+        if (!this.skipToken) await auth.refresh();
+      } catch { }
       this.opening = false;
       if (this.ws || this.closed) return;
       const ws = new WebSocket(API.replace(/^http/, "ws") + `/realtime/v1/websocket?apikey=${encodeURIComponent(KEY)}&vsn=1.0.0`);
@@ -957,7 +1145,7 @@
           render();
         });
       } else {
-        e.img.src = url;
+        e.img.src = rewriteMediaUrl(url);
       }
     }
     if (!e.ok && pageKey) e.waiting.add(pageKey);
@@ -1712,10 +1900,16 @@
   function scheduleFrame() { if (!pending && (code || isEditing())) { pending = true; requestAnimationFrame(draw); } }
   function render() { boardDirty = true; overlayDirty = true; scheduleFrame(); }
   function renderOverlay() { overlayDirty = true; scheduleFrame(); }
-  let minimapRaf = 0;
-  function scheduleMinimap() {
+  let minimapRaf = 0, minimapTimer = 0;
+  function scheduleMinimap(debounce = false) {
     const mmBox = $("minimap");
-    if (!mmBox || mmBox.classList.contains("hidden") || minimapRaf) return;
+    if (!mmBox || mmBox.classList.contains("hidden")) return;
+    if (debounce) {
+      clearTimeout(minimapTimer);
+      minimapTimer = setTimeout(() => { minimapTimer = 0; scheduleMinimap(false); }, 180);
+      return;
+    }
+    if (minimapRaf) return;
     minimapRaf = requestAnimationFrame(() => { minimapRaf = 0; renderMinimap(); });
   }
   const deskColor = () => getComputedStyle(document.documentElement).getPropertyValue("--desk").trim() || "#e9eaed";
@@ -2130,17 +2324,16 @@
       }
       for (const st of peer.strokes.values()) {
         const total = st.pts.length / 2;
-        st.shown = st.ended ? total : Math.min(total, st.shown + Math.max(1.5, (total - st.shown) * 0.45));
-        if (st.shown < total) animating = true;
+        st.shown = total;
         if (isSlotVisible(slotOf(st.pg))) {
-          drawPolyline(st.pg, st.k, st.c, st.sz, st.pts.slice(0, Math.max(1, Math.floor(st.shown)) * 2), octx);
+          drawPolyline(st.pg, st.k, st.c, st.sz, st.pts, octx);
         }
       }
       if (!peer.cur || Date.now() - peer.curAt > 6000) continue;
       const s = slotOf(peer.cur.pg); if (!s || !isSlotVisible(s)) continue;
       const pt = toScreen(s, peer.cur.x, peer.cur.y);
       if (peer.sx == null || Math.hypot(pt.x - peer.sx, pt.y - peer.sy) > 600) { peer.sx = pt.x; peer.sy = pt.y; }
-      peer.sx += (pt.x - peer.sx) * 0.45; peer.sy += (pt.y - peer.sy) * 0.45;
+      peer.sx += (pt.x - peer.sx) * 0.8; peer.sy += (pt.y - peer.sy) * 0.8;
       if (Math.hypot(pt.x - peer.sx, pt.y - peer.sy) > 0.5) animating = true;
       if (peer.sx >= -60 && peer.sx <= W + 60 && peer.sy >= -60 && peer.sy <= H + 60) {
         drawCursor(peer.sx, peer.sy, peer.c, peer.n, octx);
@@ -2412,7 +2605,7 @@
     }
     maybeGrow(key, put);
     schedulePagesPanel();
-    scheduleMinimap();
+    scheduleMinimap(true);
     render();
   }
   /** Infinite canvas: keep GROW_MARGIN of empty paper below and to the right of everything. */
@@ -2481,7 +2674,11 @@
   function scheduleSaveLocal() {
     saveLocalDirty = true;
     clearTimeout(saveLocalTimer);
-    saveLocalTimer = setTimeout(() => { saveLocalTimer = 0; if (saveLocalDirty) saveLocal(); }, 180);
+    saveLocalTimer = setTimeout(() => {
+      saveLocalTimer = 0;
+      if (local) { scheduleSaveLocal(); return; }
+      if (saveLocalDirty) saveLocal();
+    }, 900);
   }
   function flushSaveLocal() {
     if (saveLocalTimer) { clearTimeout(saveLocalTimer); saveLocalTimer = 0; }
@@ -2712,7 +2909,7 @@
       if (p.s.e) st.ended = Date.now();
     }
     if (fresh || changedLook) renderPeople();
-    render();
+    renderOverlay();
   }
   /** A peer's in-progress action: moving/resizing a selection, drawing a shape, typing. */
   function onActivity(peer, a) {
@@ -2792,10 +2989,10 @@
     const isIdle = now - lastWebActivity > 120000;
     if (!force && !strokeNews && !curDirty && !actNews && vpStr === lastVp && now - lastSent < (isIdle ? 15000 : 3000)) return;
     const gap = now - lastSent, ending = out && out.ended;
-    if (!force && !ending && gap < (strokeNews ? 16 : (actNews ? 36 : 70))) return;
+    if (!force && !ending && gap < (strokeNews ? 10 : (actNews ? 20 : 40))) return;
     const msg = { u: me.id, n: me.name, c: me.color };
-    if (me.avatar) msg.a = me.avatar;
-    if (vp) msg.vp = vp;
+    if ((force || now - lastSent > 3000) && me.avatar) msg.a = me.avatar;
+    if (vp && (vpStr !== lastVp || force || now - lastSent > 3000)) msg.vp = vp;
     if (curDirty && cur) msg.cur = cur;
     if (strokeNews) {
       msg.s = { id: out.id, pg: out.pg, k: out.k, c: out.c, sz: out.sz, p: out.p.slice(out.sent), e: out.ended };
@@ -3080,7 +3277,7 @@
     if (channel && channel.joined && out.p.length) tick(true);
     return true;
   }
-  function addPoint(e, exact = false) {
+  function addPoint(e, exact = false, deferSend = false) {
     if (!local) return;
     const pt = toPage(local.slot, e.offsetX, e.offsetY), n = local.p.length;
     const isMouse = e.pointerType === "mouse";
@@ -3131,8 +3328,10 @@
     out.p.push(r1(x), r1(y), Math.round(pr * 100) / 100);
     cur = { pg: local.page, x: r1(x), y: r1(y) };
     curDirty = true;
-    renderOverlay();
-    if (channel && channel.joined && Date.now() - lastSent >= 16) tick(false);
+    if (!deferSend) {
+      renderOverlay();
+      if (channel && channel.joined && Date.now() - lastSent >= TICK_MS) tick(false);
+    }
   }
   function endStroke(cancel) {
     const st = local; local = null;
@@ -4300,10 +4499,13 @@
       const rect = getCanvasRect();
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
       const list = evs.length ? evs : [e];
-      for (const ce of list) {
+      for (let i = 0; i < list.length; i++) {
+        const ce = list[i];
         const cxy = canvasXY(ce, rect);
-        addPoint({ offsetX: cxy.x, offsetY: cxy.y, pressure: ce.pressure, pointerType: ce.pointerType || e.pointerType, timeStamp: ce.timeStamp || e.timeStamp });
+        addPoint({ offsetX: cxy.x, offsetY: cxy.y, pressure: ce.pressure, pointerType: ce.pointerType || e.pointerType, timeStamp: ce.timeStamp || e.timeStamp }, false, true);
       }
+      renderOverlay();
+      if (channel && channel.joined && out && out.p.length > out.sent && Date.now() - lastSent >= TICK_MS) tick(false);
       return;
     }
     if (shapeDraft) { updateShape(e); return; }
@@ -6247,6 +6449,18 @@
     tickTimer = setInterval(tick, TICK_MS);
   }
 
+  /** The link is fine but the server has no such notebook: say so instead of opening a blank page. */
+  async function showMissing() {
+    await showHome();
+    modal(`<h3>Notebook not found</h3>
+      <p>This shared notebook isn't on the live server. Ask the person who shared it to open it in the NoteTaker app, then try again.</p>
+      <div class="row end"><button class="link" data-a="home">Go to my notebooks</button><button class="primary" data-a="retry">Try again</button></div>`,
+    (a, close) => {
+      if (a === "retry") location.reload();
+      else if (a === "home") { close(); history.replaceState(null, "", location.pathname); }
+    });
+  }
+
   async function openEditor(c) {
     let b = null;
     let isLocal = false;
@@ -6264,10 +6478,12 @@
       if (joinErr && !(localData && localData.isLocal)) {
         b = { code: c, title: localData ? localData.title : "Notebook " + c.slice(0, 4) };
       } else if (localData) {
+        if (!localData.isLocal) toast("This notebook isn't on the live server. Showing the copy saved in this browser.", 6000);
         b = { code: c, title: localData.title, isLocal: true };
         isLocal = true;
       } else {
         const rec = (store.get("nt.recent", []) || []).find(r => r.code === c);
+        if (API && KEY && !(rec && rec.isLocal)) { await showMissing(); return; }
         b = { code: c, title: rec ? rec.title : "Notebook " + c.slice(0, 4), isLocal: true };
         isLocal = true;
       }

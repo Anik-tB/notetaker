@@ -7,7 +7,6 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -140,14 +139,13 @@ import com.anik.notetaker.data.Exporter
 import com.anik.notetaker.data.Folder
 import com.anik.notetaker.data.Notebook
 import com.anik.notetaker.data.PaperColors
+import com.anik.notetaker.scan.ScanFlow
 import com.anik.notetaker.ui.Auth
 import com.anik.notetaker.ui.ColorDot
 import com.anik.notetaker.ui.ConfirmDialog
 import com.anik.notetaker.ui.NewNotebookDialog
 import com.anik.notetaker.ui.TextPromptDialog
 import com.anik.notetaker.ui.relativeTime
-import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
-import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -244,6 +242,7 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     var progress by remember { mutableStateOf<String?>(null) }
     var hits by remember { mutableStateOf<List<HitRow>>(emptyList()) }
     var scanned by remember { mutableStateOf<List<android.net.Uri>?>(null) }
+    var scannedAutoCrop by remember { mutableStateOf(false) }
     var listView by remember { mutableStateOf(app.prefs.libraryList) }
     val pageCounts by repo.pageCounts().collectAsState(initial = emptyList()).let { st ->
         androidx.compose.runtime.derivedStateOf { st.value.associate { it.notebookId to it.count } }
@@ -400,20 +399,23 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     val scanLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         val result = GmsDocumentScanningResult.fromActivityResultIntent(res.data)
         val uris = result?.pages?.map { it.imageUri }.orEmpty()
-        if (uris.isNotEmpty()) scanned = uris
+        if (uris.isNotEmpty()) {
+            scannedAutoCrop = false
+            scanned = uris
+        }
+    }
+    val scanPhotoFallback = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100)) { uris ->
+        if (uris.isNotEmpty()) {
+            scannedAutoCrop = true
+            scanned = uris
+        }
     }
 
     fun startScan() {
         val act = activity ?: return
-        val options = GmsDocumentScannerOptions.Builder()
-            .setGalleryImportAllowed(true)
-            .setPageLimit(100)
-            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
-            .build()
-        GmsDocumentScanning.getClient(options).getStartScanIntent(act)
-            .addOnSuccessListener { scanLauncher.launch(IntentSenderRequest.Builder(it).build()) }
-            .addOnFailureListener { Toast.makeText(context, "Scanner unavailable: ${it.message}", Toast.LENGTH_LONG).show() }
+        ScanFlow.launch(act, scanLauncher) {
+            scanPhotoFallback.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
     }
 
     LaunchedEffect(query) {
@@ -872,7 +874,13 @@ fun LibraryScreen(onOpen: (Long, Long?) -> Unit, onSettings: () -> Unit) {
     }
 
     scanned?.let { uris ->
-        com.anik.notetaker.ui.ScanReviewDialog(uris, saveLabel = "Save as notebook", allowPdf = true, onDismiss = { scanned = null }) { pages, pdf ->
+        com.anik.notetaker.ui.ScanReviewDialog(
+            uris = uris,
+            saveLabel = "Save as notebook",
+            allowPdf = true,
+            autoDetectQuad = scannedAutoCrop,
+            onDismiss = { scanned = null },
+        ) { pages, pdf ->
             scanned = null
             progress = "Saving scan…"
             scope.launch {

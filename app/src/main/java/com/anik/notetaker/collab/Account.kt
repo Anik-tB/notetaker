@@ -76,20 +76,13 @@ object Account {
         return SignInResult.OPENED_BROWSER
     }
 
-    /** Launches Google OAuth via Supabase in an external web browser (works on any device). */
+    /** Launches Google OAuth via the hosted web app in an external web browser (works on any device). */
     fun openBrowserSignIn(activity: Activity) {
         val webBase = CollabConfig.WEB_URL.trimEnd('/')
         val browserPkg = findBrowserPackage(activity)
-        val intent = if (browserPkg != null) {
-            Intent(Intent.ACTION_VIEW, Uri.parse("$webBase/?app_auth=1"))
-                .addCategory(Intent.CATEGORY_BROWSABLE)
-                .setPackage(browserPkg)
-        } else {
-            val authUrl = "${CollabConfig.SUPABASE_URL.trimEnd('/')}/auth/v1/authorize" +
-                "?provider=google&redirect_to=${Uri.encode("$webBase/?app_auth=1")}"
-            Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))
-                .addCategory(Intent.CATEGORY_BROWSABLE)
-        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("$webBase/?app_auth=1"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+            .apply { if (browserPkg != null) setPackage(browserPkg) }
         activity.startActivity(intent)
     }
 
@@ -175,14 +168,15 @@ object Account {
         }
     }
 
-    private fun fetchUser(accessToken: String): JSONObject {
-        val req = Request.Builder()
-            .url("${CollabConfig.SUPABASE_URL.trimEnd('/')}/auth/v1/user")
-            .header("apikey", CollabConfig.SUPABASE_KEY)
-            .header("Authorization", "Bearer $accessToken")
-            .get()
-            .build()
-        Supabase.http.newCall(req).execute().use { r ->
+    private suspend fun fetchUser(accessToken: String): JSONObject {
+        Supabase.callWithRemoteRefresh { base ->
+            Request.Builder()
+                .url("$base/auth/v1/user")
+                .header("apikey", CollabConfig.SUPABASE_KEY)
+                .header("Authorization", "Bearer $accessToken")
+                .get()
+                .build()
+        }.use { r ->
             val text = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}: $text")
             return JSONObject(text)
@@ -213,12 +207,14 @@ object Account {
     }
 
     private suspend fun token(grant: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("${CollabConfig.SUPABASE_URL.trimEnd('/')}/auth/v1/token?grant_type=$grant")
-            .header("apikey", CollabConfig.SUPABASE_KEY)
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-        Supabase.http.newCall(req).execute().use { r ->
+        val payload = body.toString()
+        Supabase.callWithRemoteRefresh { base ->
+            Request.Builder()
+                .url("$base/auth/v1/token?grant_type=$grant")
+                .header("apikey", CollabConfig.SUPABASE_KEY)
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .build()
+        }.use { r ->
             val text = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}: " + (runCatching { JSONObject(text).optString("msg", JSONObject(text).optString("error_description", text)) }.getOrDefault(text)))
             JSONObject(text)

@@ -50,6 +50,11 @@ object RealtimeSync {
         }
     }
 
+    fun reconnect() {
+        val uid = currentUserId ?: return
+        scope.launch { startChannel(uid) }
+    }
+
     private fun startChannel(userId: String) {
         channel?.close()
         val topic = "user-$userId"
