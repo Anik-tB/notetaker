@@ -4,6 +4,8 @@ import { UserError, randomHex } from "./http.js";
 
 const SECOND = 1e6, HOUR = 3600 * SECOND, DAY = 24 * HOUR, KEEP = 30 * DAY, BIN = 300 * SECOND;
 
+// WITHOUT ROWID saves a write for every row: the free plan allows 100,000 a day, indexes included.
+// A new stroke costs 2, a changed or erased one 3.
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS boards (
   code TEXT PRIMARY KEY, title TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, view_code TEXT UNIQUE
@@ -16,7 +18,7 @@ CREATE TABLE IF NOT EXISTS board_pages (
 CREATE TABLE IF NOT EXISTS board_items (
   code TEXT NOT NULL, id TEXT NOT NULL, page TEXT NOT NULL, data TEXT NOT NULL,
   deleted INTEGER NOT NULL, updated_at INTEGER NOT NULL, changed_at INTEGER NOT NULL, PRIMARY KEY (code, id)
-);
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS board_items_since ON board_items (code, updated_at);
 CREATE TABLE IF NOT EXISTS board_members (
   code TEXT NOT NULL, uid TEXT NOT NULL, name TEXT, avatar TEXT, last_open INTEGER NOT NULL, PRIMARY KEY (code, uid)
@@ -24,13 +26,13 @@ CREATE TABLE IF NOT EXISTS board_members (
 CREATE INDEX IF NOT EXISTS board_members_uid ON board_members (uid);
 -- What was there before each change, valid in [at, until).
 CREATE TABLE IF NOT EXISTS item_history (
-  code TEXT NOT NULL, id TEXT NOT NULL, page TEXT NOT NULL, data TEXT NOT NULL, deleted INTEGER NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS item_history_code ON item_history (code, until);
+  code TEXT NOT NULL, id TEXT NOT NULL, page TEXT NOT NULL, data TEXT NOT NULL, deleted INTEGER NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL,
+  PRIMARY KEY (code, until, id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS page_history (
-  code TEXT NOT NULL, key TEXT NOT NULL, data TEXT NOT NULL, deleted INTEGER NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS page_history_code ON page_history (code, until);
+  code TEXT NOT NULL, key TEXT NOT NULL, data TEXT NOT NULL, deleted INTEGER NOT NULL, at INTEGER NOT NULL, until INTEGER NOT NULL,
+  PRIMARY KEY (code, until, key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS history_start (at INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS card_reviews (
   code TEXT NOT NULL, uid TEXT NOT NULL, card TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY (code, uid, card)
@@ -146,16 +148,26 @@ export class Boards {
 
   leave(code, user) { if (user) this.sql.exec("DELETE FROM board_members WHERE code = ? AND uid = ?", code, user.sub); }
 
-  /** As JSON text: the items are stored as text, so a big notebook costs hardly any CPU time. */
-  state(code, since) {
+  /**
+   * As JSON text, in pieces: the items are stored as text, so a big notebook costs hardly any CPU time,
+   * and only a piece of it is in memory at once. What changes while the pieces go out has a later time
+   * than "now", so the client gets it with its next sync.
+   */
+  *state(code, since) {
     const b = this.board(code);
-    if (!b) return "null";
+    if (!b) { yield "null"; return; }
     const where = since == null ? "deleted = 0" : "updated_at > ?", args = since == null ? [code] : [code, since];
     const pages = this.all(`SELECT * FROM board_pages WHERE code = ? AND ${where} ORDER BY pos`, ...args).map(pageJSON);
-    const items = [];
-    for (const i of this.sql.exec(`SELECT id, page, data, deleted FROM board_items WHERE code = ? AND ${where}`, ...args))
-      items.push(itemJSON(i, i.deleted ? ',"del":true' : ',"del":false'));
-    return `{"now":"${formatTime(this.now)}","title":${JSON.stringify(b.title)},"pages":[${pages.join()}],"items":[${items.join()}]}`;
+    const text = rows => rows.map(i => itemJSON(i, i.deleted ? ',"del":true' : ',"del":false')).join();
+    yield `{"now":"${formatTime(this.now)}","title":${JSON.stringify(b.title)},"pages":[${pages.join()}],"items":[`;
+    if (since != null) yield text(this.all("SELECT id, page, data, deleted FROM board_items WHERE code = ? AND updated_at > ?", ...args));
+    else for (let after = "", first = true; ;) {
+      const rows = this.all("SELECT id, page, data, deleted FROM board_items WHERE code = ? AND id > ? AND deleted = 0 ORDER BY id LIMIT 250", code, after);
+      if (rows.length) yield (first ? "" : ",") + text(rows);
+      if (rows.length < 250) break;
+      after = rows[rows.length - 1].id; first = false;
+    }
+    yield "]}";
   }
 
   // ---------------------------------------------------------------- changes

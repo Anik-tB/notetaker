@@ -113,7 +113,12 @@ export class Store extends DurableObject {
       nt_reviews: () => b.reviews(code, user),
       nt_review: () => b.review(code, args.p_reviews, user),
     };
-    const text = { nt_state: () => b.state(code, parseTime(args.p_since)), nt_version: () => b.version(code, parseTime(args.p_at)) };
+    const text = { nt_version: () => b.version(code, parseTime(args.p_at)) };
+    if (fn === "nt_state") {
+      const since = parseTime(args.p_since);
+      b.tick();
+      return inPieces(b.state(code, since), part => view ? hideCode(part, code, view) : part);
+    }
     if (!Object.hasOwn(run, fn) && !Object.hasOwn(text, fn)) return fail(404, "unknown rpc: " + fn);
 
     b.tick();
@@ -185,6 +190,20 @@ export class Store extends DurableObject {
     });
     return json({ rows: rows.length });
   }
+}
+
+/** An answer made while it is being sent. */
+function inPieces(parts, change) {
+  const utf8 = new TextEncoder();
+  const body = new ReadableStream({
+    type: "bytes",
+    pull(out) {
+      const { value, done } = parts.next();
+      if (done) { out.close(); out.byobRequest?.respond(0); } else if (value) out.enqueue(utf8.encode(change(value))); else return this.pull(out);
+    },
+    cancel() { parts.return(); },
+  });
+  return new Response(body, { headers: { "Content-Type": "application/json" } });
 }
 
 export const TABLES = {
