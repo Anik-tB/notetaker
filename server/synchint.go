@@ -154,9 +154,11 @@ func (h *Hub) hintedJustNow(topic string) bool {
 	return t != nil && (t.pending != nil || time.Since(t.lastHint) < hintCovers)
 }
 
-func syncFrame(topic, from string) []byte {
+func syncFrame(topic, from string) []byte { return eventFrame(topic, "sync", from) }
+
+func eventFrame(topic, event, from string) []byte {
 	inner, _ := json.Marshal(map[string]string{"u": from})
-	payload, _ := json.Marshal(broadcastPayload{Type: "broadcast", Event: "sync", Payload: inner})
+	payload, _ := json.Marshal(broadcastPayload{Type: "broadcast", Event: event, Payload: inner})
 	out, _ := json.Marshal(phxMessage{Topic: topic, Event: "broadcast", Payload: payload})
 	return out
 }
@@ -182,7 +184,11 @@ func (s *Server) announceSaved(fn string, args map[string]json.RawMessage, from 
 		if !s.hub.allRelayed(topic, ops) {
 			s.hub.hintSync(topic, from)
 		}
-	case "nt_pages", "nt_rename_board", "nt_restore":
+	case "nt_restore":
+		// Tells clients that the database is now newer than anything they got live before this.
+		s.hub.broadcast(topic, nil, eventFrame(topic, "restored", from))
+		s.hub.hintSync(topic, from)
+	case "nt_pages", "nt_rename_board":
 		s.hub.hintSync(topic, from)
 	}
 }

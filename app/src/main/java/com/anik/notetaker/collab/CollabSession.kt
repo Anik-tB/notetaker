@@ -850,6 +850,8 @@ class CollabSession(
                 scope.launch { applyLock.withLock { applyItems(rows, isBroadcast = true) } }
             }
             "sync" -> requestSync()
+            // An older version was brought back: it also replaces what was written live just before.
+            "restored" -> { liveEdits.clear(); requestSync() }
             "live" -> onLive(u, p)
             "bye" -> { peerMap.remove(u)?.let { onActivity(it, null) }; publishPeers(); view.redrawOverlay() }
             "react" -> {
