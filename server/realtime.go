@@ -15,11 +15,13 @@ import (
 type Hub struct {
 	mu     sync.RWMutex
 	topics map[string]map[*wsClient]struct{}
+	syncs  map[string]*topicSync
 }
 
 func newHub() *Hub {
 	return &Hub{
 		topics: make(map[string]map[*wsClient]struct{}),
+		syncs:  make(map[string]*topicSync),
 	}
 }
 
@@ -30,7 +32,9 @@ func (h *Hub) join(topic string, c *wsClient) {
 	if peers == nil {
 		peers = make(map[*wsClient]struct{})
 		h.topics[topic] = peers
+		h.syncs[topic] = &topicSync{relayed: make(map[string][]relayedEdit)}
 	}
+	h.syncs[topic].lastJoin = time.Now()
 	peers[c] = struct{}{}
 	c.joined[topic] = struct{}{}
 }
@@ -43,6 +47,7 @@ func (h *Hub) leave(topic string, c *wsClient) {
 		delete(peers, c)
 		if len(peers) == 0 {
 			delete(h.topics, topic)
+			delete(h.syncs, topic)
 		}
 	}
 }
@@ -55,6 +60,7 @@ func (h *Hub) leaveAll(c *wsClient) {
 			delete(peers, c)
 			if len(peers) == 0 {
 				delete(h.topics, topic)
+				delete(h.syncs, topic)
 			}
 		}
 	}
@@ -62,7 +68,14 @@ func (h *Hub) leaveAll(c *wsClient) {
 }
 
 func (h *Hub) broadcast(topic string, sender *wsClient, msg []byte) {
+	for _, p := range h.others(topic, sender) {
+		p.tryEnqueue(msg)
+	}
+}
+
+func (h *Hub) others(topic string, sender *wsClient) []*wsClient {
 	h.mu.RLock()
+	defer h.mu.RUnlock()
 	peers := h.topics[topic]
 	targets := make([]*wsClient, 0, len(peers))
 	for p := range peers {
@@ -70,42 +83,18 @@ func (h *Hub) broadcast(topic string, sender *wsClient, msg []byte) {
 			targets = append(targets, p)
 		}
 	}
-	h.mu.RUnlock()
-
-	for _, p := range targets {
-		p.tryEnqueue(msg)
-	}
+	return targets
 }
 
 type wsClient struct {
 	conn   *websocket.Conn
-	send   chan []byte
+	wake   chan struct{}
 	joined map[string]struct{}
 	uid    string
-	mu     sync.RWMutex
+	mu     sync.Mutex
+	queue  []outMsg
+	queued int // bytes waiting in queue
 	closed bool
-}
-
-func (c *wsClient) tryEnqueue(msg []byte) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.closed {
-		return
-	}
-	select {
-	case c.send <- msg:
-	default:
-		// Drop packet for a stalled slow client instead of blocking active drawers.
-	}
-}
-
-func (c *wsClient) close() {
-	c.mu.Lock()
-	if !c.closed {
-		c.closed = true
-		close(c.send)
-	}
-	c.mu.Unlock()
 }
 
 type phxMessage struct {
@@ -136,24 +125,17 @@ func (s *Server) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 	}
 	if tc, ok := conn.UnderlyingConn().(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
+		// A small buffer keeps waiting ink in our queue, where it can still be merged.
+		_ = tc.SetWriteBuffer(64 * 1024)
 	}
 
-	client := &wsClient{
-		conn:   conn,
-		send:   make(chan []byte, 128),
-		joined: make(map[string]struct{}),
-	}
+	client := newWSClient(conn)
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer conn.Close()
-		for msg := range client.send {
-			_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-			if err := conn.WriteMessage(websocket.TextMessage, msg); err != nil {
-				return
-			}
-		}
+		client.writeLoop()
 	}()
 
 	defer func() {
@@ -162,7 +144,7 @@ func (s *Server) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 		<-done
 	}()
 
-	conn.SetReadLimit(512 * 1024)
+	conn.SetReadLimit(1024 * 1024)
 	_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 
 	for {
@@ -221,13 +203,40 @@ func (s *Server) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 				log.Printf("broadcast marshal error: %v", err)
 				continue
 			}
-			s.hub.broadcast(msg.Topic, client, out)
+			s.relay(client, msg, out)
 
 		case "phx_leave":
 			s.hub.leave(msg.Topic, client)
 			if msg.Ref != "" {
 				client.tryEnqueue(phxReply(msg.Topic, msg.Ref, msg.JoinRef, "ok", json.RawMessage(`{}`)))
 			}
+		}
+	}
+}
+
+// relay passes a broadcast on to everyone else in the topic.
+func (s *Server) relay(client *wsClient, msg phxMessage, frame []byte) {
+	var b broadcastPayload
+	if json.Unmarshal(msg.Payload, &b) != nil || !strings.HasPrefix(msg.Topic, "realtime:nt-") {
+		s.hub.broadcast(msg.Topic, client, frame)
+		return
+	}
+	switch b.Event {
+	case "live":
+		for _, p := range s.hub.others(msg.Topic, client) {
+			p.enqueueLive(msg.Topic, b.Payload, frame)
+		}
+		return
+	case "sync":
+		if s.hub.hintedJustNow(msg.Topic) {
+			return
+		}
+	}
+	s.hub.broadcast(msg.Topic, client, frame)
+	if b.Event == "ops" {
+		var ops opsPayload
+		if json.Unmarshal(b.Payload, &ops) == nil {
+			s.hub.noteRelayed(msg.Topic, ops)
 		}
 	}
 }

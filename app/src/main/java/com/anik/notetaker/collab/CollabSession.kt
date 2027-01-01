@@ -30,6 +30,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +38,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.OffsetDateTime
@@ -51,7 +54,7 @@ import kotlin.math.max
  * - Every local edit is broadcast at once (others see it in ~100 ms) and saved to Supabase
  *   through an outbox that survives going offline and app restarts.
  * - The pen is streamed while writing ("wet ink") together with the cursor and the viewport
- *   (for follow mode), about 16 times a second and only while something changes.
+ *   (for follow mode), up to 50 times a second and only while something changes.
  * - On connect / reconnect everything changed since the last sync is fetched, so nothing is lost
  *   if a broadcast was missed.
  */
@@ -88,7 +91,14 @@ class CollabSession(
     private val syncLock = Mutex()
     private val flushLock = Mutex()
     private val pagesLock = Mutex()
+    private val backgroundsLock = Mutex()
+    /** Live edits are applied one at a time, in the order they arrived (an undo must not overtake its stroke). */
+    private val applyLock = Mutex()
+    /** Same on the way out: encoding runs in the background, but in order. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val encoder = Dispatchers.Default.limitedParallelism(1)
     private var syncQueued = false
+    private var fullSyncQueued = false
     private var flushQueued = false
     private var applyingPages = false
     @Volatile private var closed = false
@@ -98,6 +108,17 @@ class CollabSession(
     private val pushedIds = object : LinkedHashMap<Long, Boolean>(512, 0.75f, false) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Boolean>?) = size > 5000
     }
+    /**
+     * Items a collaborator changed live, and when. Database rows read in the next moments may still be
+     * older than that edit, so they don't overwrite it. Main thread only.
+     */
+    private val liveEdits = object : LinkedHashMap<Long, Long>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Long>?) = size > 4000
+    }
+    private fun isLiveEdit(id: Long) = System.currentTimeMillis() - (liveEdits[id] ?: 0L) < OPS_GUARD_MS
+    private val recheckSync = Runnable { requestSync() }
+    /** Newest live change of images that are still downloading. */
+    private val loadingImages = HashMap<Long, JSONObject>()
     /** Remote changes for pages we don't have yet (the page row arrives later). */
     private val waiting = HashMap<String, MutableList<JSONObject>>()
     private val remotePos = HashMap<String, Double>()
@@ -188,16 +209,20 @@ class CollabSession(
     }
 
     fun requestSync(forceFull: Boolean = false) {
-        if (syncQueued || closed) return
+        if (closed) return
+        if (forceFull) fullSyncQueued = true
+        if (syncQueued) return
         syncQueued = true
         scope.launch {
             syncLock.withLock {
                 syncQueued = false
+                val full = fullSyncQueued
+                fullSyncQueued = false
                 try {
-                    sync(forceFull)
+                    sync(full)
                 } catch (e: Exception) {
                     Log.w("NoteTaker", "collab sync failed", e)
-                    if (!closed) main.postDelayed({ requestSync() }, 5000)
+                    if (!closed) main.postDelayed({ requestSync(full) }, 3000)
                 }
             }
         }
@@ -215,7 +240,10 @@ class CollabSession(
         }
         // Signed in: remember this notebook under the Google account ("My notebooks" on web and pad).
         if (!joinedAccount && Account.user.value != null) {
-            runCatching { Supabase.rpc("nt_join", JSONObject().put("p_code", store.code)) }.onSuccess { joinedAccount = true }
+            joinedAccount = true
+            scope.launch { // nothing below waits for it
+                runCatching { Supabase.rpc("nt_join", JSONObject().put("p_code", store.code)) }.onFailure { joinedAccount = false }
+            }
         }
         if (!store.uploaded) uploadEverything()
         val isFull = forceFull || !firstSyncDone
@@ -244,33 +272,46 @@ class CollabSession(
         session.saveNow()
     }
 
-    /** First share from this device: upload all pages and everything on them. */
+    /**
+     * First share from this device: upload all pages and everything on them. Someone who opens the link
+     * right away sees the notebook fill in: empty pages first, then the writing (the page on screen
+     * first), then images; PDF and scan backgrounds follow on their own (see [uploadBackgrounds]).
+     */
     private suspend fun uploadEverything() {
-        pushPages(force = true)
-        val pages = session.pages
-        var uploadedItems = 0
-        pages.forEachIndexed { i, p ->
-            _progress.value = "Uploading page ${i + 1} of ${pages.size}…"
-            val key = store.keyOf(p.id) ?: return@forEachIndexed
-            val items = (session.content(p.id)?.snapshot() ?: repo.loadContent(notebookId, p.id).snapshot()).filter(Wire::syncable)
-            items.filterIsInstance<ImageItem>().forEach { ensureImageUrl(it) } // a failed upload retries the whole sync, so no image is left out
-            for (chunk in items.chunked(120)) {
-                val put = JSONArray()
-                chunk.forEach { item -> Wire.encode(item, imgUrl)?.let { put.put(JSONObject().put("id", item.id.toString()).put("page", key).put("data", it)) } }
-                if (put.length() > 0) {
-                    Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", put).put("p_del", JSONArray()))
-                    uploadedItems += put.length()
+        pushPageRows(force = true)
+        val current = view.viewport()?.first
+        val pages = session.pages.sortedByDescending { it.id == current }
+        val sending = Semaphore(3)
+        try {
+            pages.forEachIndexed { i, p ->
+                _progress.value = "Uploading page ${i + 1} of ${pages.size}…"
+                val key = store.keyOf(p.id) ?: return@forEachIndexed
+                val items = (session.content(p.id)?.snapshot() ?: repo.loadContent(notebookId, p.id).snapshot()).filter(Wire::syncable)
+                val (images, others) = items.partition { it is ImageItem }
+                coroutineScope {
+                    for (chunk in others.chunked(120)) launch { sending.withPermit { uploadItems(key, chunk) } }
                 }
-                chunk.forEach { pushedIds[it.id] = true }
+                // A failed upload retries the whole sync, so no image is left out.
+                images.forEach { ensureImageUrl(it as ImageItem) }
+                images.chunked(120).forEach { uploadItems(key, it) }
             }
+        } finally {
+            _progress.value = null
         }
         store.uploaded = true
         store.save()
-        _progress.value = null
-        if (uploadedItems > 0) {
-            notifyPeersSync()
-            scheduleBoardSync()
+        scheduleBoardSync()
+    }
+
+    private suspend fun uploadItems(key: String, items: List<PageItem>) {
+        val put = withContext(Dispatchers.Default) {
+            JSONArray().also { arr ->
+                items.forEach { item -> Wire.encode(item, imgUrl)?.let { arr.put(JSONObject().put("id", item.id.toString()).put("page", key).put("data", it)) } }
+            }
         }
+        if (put.length() > 0) send(put, JSONArray())
+        items.forEach { pushedIds[it.id] = true }
+        notifyPeersSync()
     }
 
     // ---------------------------------------------------------------- pages
@@ -356,22 +397,45 @@ class CollabSession(
         return fresh
     }
 
-    private suspend fun pushPages(force: Boolean = false) = pagesLock.withLock {
+    private suspend fun pushPages() {
+        pushPageRows()
+        // Can take long: nothing waits for it.
+        scope.launch { runCatching { uploadBackgrounds() }.onFailure { Log.w("NoteTaker", "backgrounds", it) } }
+    }
+
+    /** Uploads missing PDF/scan backgrounds, a few at a time; each batch shows up for the others when it's ready. */
+    private suspend fun uploadBackgrounds() {
+        if (applyingPages || backgroundsLock.isLocked) return
+        backgroundsLock.withLock {
+            val tried = HashSet<Long>()
+            while (true) { // looks again each time: pages can be added, and the page on screen can change
+                val current = view.viewport()?.first
+                val batch = repo.pages(notebookId)
+                    .filter { (it.pdfFile != null || it.imageFile != null) && bgCached(it) == null && it.id !in tried }
+                    .sortedByDescending { it.id == current }.take(3)
+                if (batch.isEmpty()) break
+                batch.forEach { tried += it.id }
+                coroutineScope {
+                    batch.map { p -> async { runCatching { ensureBgUrl(p) }.onFailure { Log.w("NoteTaker", "background upload", it) } } }.awaitAll()
+                }
+                runCatching { pushPageRows() }.onFailure { Log.w("NoteTaker", "push pages", it) }
+            }
+        }
+    }
+
+    private suspend fun pushPageRows(force: Boolean = false) = pagesLock.withLock {
         if (applyingPages) return@withLock
         val pages = repo.pages(notebookId)
         for (p in pages) if (store.keyOf(p.id) == null) store.pageKeys.putIfAbsent(p.id, CollabStore.randomKey(10))
         val live = pages.mapTo(HashSet()) { it.id }
         store.pageKeys.keys.retainAll(live)
-        for (p in pages) if ((p.pdfFile != null || p.imageFile != null) && bgCached(p) == null) {
-            runCatching { ensureBgUrl(p) }.onFailure { Log.w("NoteTaker", "background upload", it) }
-        }
         val rows = pages.mapIndexed { i, p -> rowOf(p, i) }
         val changed = rows.filter { force || store.pageRows[it.getString("key")] != it.toString() }
         val keys = rows.mapTo(HashSet()) { it.getString("key") }
         val removed = store.pageRows.keys.filter { it !in keys }
         if (changed.isEmpty() && removed.isEmpty()) return@withLock
         Supabase.rpc("nt_pages", JSONObject().put("p_code", store.code)
-            .put("p_put", JSONArray(changed)).put("p_del", JSONArray(removed)))
+            .put("p_put", JSONArray(changed)).put("p_del", JSONArray(removed)), me.id)
         changed.forEach { store.pageRows[it.getString("key")] = it.toString() }
         removed.forEach { store.pageRows.remove(it) }
         store.save()
@@ -442,7 +506,16 @@ class CollabSession(
                 dao.updatePages(ordered.mapIndexed { i, p -> p.copy(position = i) })
             }
             val fresh = dao.pages(notebookId)
-            fresh.forEachIndexed { i, p -> store.keyOf(p.id)?.let { k -> store.pageRows[k] = rowOf(p, i).toString() } }
+            val received = HashMap<String, JSONObject>()
+            for (i in 0 until rows.length()) rows.getJSONObject(i).let { received[it.getString("key")] = it }
+            fresh.forEachIndexed { i, p ->
+                val k = store.keyOf(p.id) ?: return@forEachIndexed
+                val sharedHasBg = received[k]?.optString("bg")?.startsWith("http")
+                    ?: (store.pageRows[k]?.contains("\"bg\":\"http") == true)
+                // A background uploaded a moment ago still has to be pushed.
+                if (bgCached(p) != null && !sharedHasBg) store.pageRows.remove(k)
+                else store.pageRows[k] = rowOf(p, i).toString()
+            }
             store.save()
             if (structural) {
                 withContext(Dispatchers.Main) {
@@ -528,38 +601,70 @@ class CollabSession(
             if (pageId == null) { waiting.getOrPut(key) { ArrayList() } += list; continue }
             val remove = HashSet<Long>()
             val files = HashMap<String, String>()
+            val rowsNow = ArrayList<JSONObject>(list.size)
             for (r in list) {
-                val d = r.optJSONObject("data") ?: continue
-                if (d.optString("t") == "img" && !r.optBoolean("del")) {
-                    val url = d.optString("u")
+                val d = r.optJSONObject("data")
+                val isImage = d != null && d.optString("t") == "img" && !r.optBoolean("del")
+                if (isBroadcast) {
+                    val id = r.optString("id").toLongOrNull() ?: continue
+                    loadingImages.remove(id) // this change is newer than the one being downloaded
+                    if (isImage && store.sourceOf(d!!.optString("u")) == null) {
+                        // Don't hold up the strokes behind it while the picture downloads.
+                        loadingImages[id] = r
+                        scope.launch {
+                            val file = localFileFor(d.optString("u"), "img")
+                            applyLock.withLock {
+                                if (loadingImages[id] !== r) return@withLock
+                                loadingImages.remove(id)
+                                if (file != null) applyItems(JSONArray().put(r), isBroadcast = true)
+                                else main.postDelayed({ requestSync() }, 3000) // try again from the database
+                            }
+                        }
+                        continue
+                    }
+                }
+                if (isImage) {
+                    val url = d!!.optString("u")
                     if (url.startsWith("http") && url !in files) localFileFor(url, "img")?.let { files[url] = it }
                 }
+                rowsNow += r
             }
             // Decode items off the UI thread so complex stroke tessellation doesn't stall pen input
-            val existingItems = if (!isBroadcast) session.content(pageId)?.items?.associateBy { it.id } ?: emptyMap() else emptyMap()
-            val put = withContext(Dispatchers.Default) {
+            val ours = if (isBroadcast) emptySet() else HashSet(pushedIds.keys)
+            val live = if (isBroadcast) emptySet() else HashSet(liveEdits.keys)
+            val existingItems = if (!isBroadcast) session.content(pageId)?.snapshot()?.associateBy { it.id } ?: emptyMap() else emptyMap()
+            val decoded = withContext(Dispatchers.Default) {
                 val putList = ArrayList<PageItem>()
-                for (r in list) {
+                for (r in rowsNow) {
                     val id = r.optString("id").toLongOrNull() ?: continue
-                    if (store.outbox.containsKey(id)) { recheck = true; continue } // ours is newer here; confirm after saving
                     if (r.optBoolean("del")) { remove += id; continue }
                     val data = r.optJSONObject("data") ?: continue
-                    if (!isBroadcast && pushedIds.containsKey(id)) {
-                        val ex = existingItems[id]
-                        if (ex != null && isEcho(ex, data)) continue // our own echo
-                    }
-                    pushedIds.remove(id)
+                    val ex = existingItems[id]
+                    if (ex != null && (id in ours || (id in live && ex is InkItem)) && isEcho(ex, data)) continue // we already have it
                     Wire.decode(id, data) { files[it] }?.let { putList += it }
                 }
                 putList
             }
-            for (peer in peerMap.values) {
-                if (peer.mvPage == pageId && (peer.mvIds.isEmpty() || put.any { it.id in peer.mvIds } || remove.any { it in peer.mvIds })) {
-                    onActivity(peer, null)
-                }
-            }
-            withContext(Dispatchers.IO) { put.filterIsInstance<ImageItem>().forEach { repo.loadImageBitmap(notebookId, it) } }
+            withContext(Dispatchers.IO) { decoded.filterIsInstance<ImageItem>().forEach { repo.loadImageBitmap(notebookId, it) } }
             withContext(Dispatchers.Main) {
+                // Checked last, because either side may have gone on editing while this was decoding.
+                val now = System.currentTimeMillis()
+                fun accept(id: Long): Boolean {
+                    if (store.outbox.containsKey(id)) { recheck = true; return false } // ours is newer here; confirm after saving
+                    if (isBroadcast) { liveEdits.remove(id); liveEdits[id] = now; return true }
+                    if (!isLiveEdit(id)) return true
+                    // Not saved yet when this was read: look again once it must be.
+                    if (!main.hasCallbacks(recheckSync)) main.postDelayed(recheckSync, OPS_GUARD_MS + 500)
+                    return false
+                }
+                val put = decoded.filter { accept(it.id) }
+                remove.retainAll { accept(it) }
+                for (item in put) pushedIds.remove(item.id)
+                for (peer in peerMap.values) {
+                    if (peer.mvPage == pageId && (peer.mvIds.isEmpty() || put.any { it.id in peer.mvIds } || remove.any { it in peer.mvIds })) {
+                        onActivity(peer, null)
+                    }
+                }
                 session.applyRemote(pageId, remove, put)
                 for (item in put) liveDone(item.id)
                 for (id in remove) liveDone(id)
@@ -581,7 +686,7 @@ class CollabSession(
         }
 
         // Encode and broadcast in background so local stroke handoff has 0ms UI delay
-        scope.launch(Dispatchers.Default) {
+        scope.launch(encoder) {
             val putArr = JSONArray()
             var unsent = false
             put.forEach { item ->
@@ -630,16 +735,20 @@ class CollabSession(
         return sent
     }
 
+    private var flushWaits = 0
+
     private fun scheduleFlush(hint: Boolean = false, delayMs: Long = 650) {
         if (hint) hintAfterFlush = true
         if (flushQueued || closed) return
         flushQueued = true
         main.postDelayed({
             flushQueued = false
-            if (out != null && !closed) {
+            // Wait for the pen to lift, but not for long: the save is the others' safety net.
+            if (out != null && !closed && ++flushWaits <= 4) {
                 scheduleFlush(delayMs = 350)
                 return@postDelayed
             }
+            flushWaits = 0
             scope.launch {
                 try {
                     flush()
@@ -664,12 +773,16 @@ class CollabSession(
             val pageId = store.pageOf(key)
             val items: Map<Long, PageItem> = if (pageId == null) emptyMap() else
                 (session.content(pageId)?.items ?: repo.loadContent(notebookId, pageId).items).associateBy { it.id }
+            for ((id, v) in entries) if (!v.second) (items[id] as? ImageItem)?.let { ensureImageUrl(it) }
+            // Off the main thread: this runs while the pen may be writing.
+            val encoded = withContext(Dispatchers.Default) {
+                entries.associate { (id, v) -> id to if (v.second) null else items[id]?.let { Wire.encode(it, imgUrl) } }
+            }
             var put = JSONArray()
             var del = JSONArray()
             for ((id, v) in entries) {
-                val item = items[id]
-                if (!v.second && item is ImageItem) ensureImageUrl(item)
-                val data = if (!v.second && item != null) Wire.encode(item, imgUrl) ?: continue else null
+                val data = encoded[id]
+                if (data == null && !v.second && items[id] != null) continue
                 if (data != null) {
                     put.put(JSONObject().put("id", id.toString()).put("page", key).put("data", data))
                     pushedIds[id] = true
@@ -682,9 +795,9 @@ class CollabSession(
             }
             send(put, del)
         }
-        // Drop what was sent, unless it changed again meanwhile.
+        // Drop what was sent, unless it changed again meanwhile (a new entry then, even if it looks the same).
         synchronized(store.outbox) {
-            for ((id, v) in snapshot) if (store.outbox[id] == v) store.outbox.remove(id)
+            for ((id, v) in snapshot) if (store.outbox[id] === v) store.outbox.remove(id)
         }
         store.save()
         if (hintAfterFlush) {
@@ -701,7 +814,7 @@ class CollabSession(
 
     private suspend fun send(put: JSONArray, del: JSONArray) {
         if (put.length() == 0 && del.length() == 0) return
-        Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", put).put("p_del", del))
+        Supabase.rpc("nt_apply", JSONObject().put("p_code", store.code).put("p_put", put).put("p_del", del), me.id)
     }
 
     // ================================================================ realtime
@@ -732,7 +845,7 @@ class CollabSession(
                 p.optJSONArray("del")?.let { a ->
                     for (i in 0 until a.length()) rows.put(JSONObject().put("id", a.optString(i)).put("page", key).put("del", true))
                 }
-                scope.launch { applyItems(rows, isBroadcast = true) }
+                scope.launch { applyLock.withLock { applyItems(rows, isBroadcast = true) } }
             }
             "sync" -> requestSync()
             "live" -> onLive(u, p)
@@ -913,7 +1026,7 @@ class CollabSession(
                 s.lastX = x; s.lastY = y
                 s.pts += r1(x); s.pts += r1(y); s.pts += (pressure.coerceIn(0f, 1f) * 100f).toInt() / 100f
             }
-            if (flush && s.pts.size > s.sent && (s.sent == 0 || now - lastSent >= TICK_MS)) {
+            if (flush && s.pts.size > s.sent && (s.sent == 0 || now - lastSent >= LIVE_MS)) {
                 sendLive(force = s.sent == 0)
             }
         }
@@ -940,6 +1053,9 @@ class CollabSession(
     }
 
     private fun r1(v: Float) = Math.round(v * 10f) / 10f
+
+    /** 100.1f.toDouble() is written as 100.0999984741211: round as a double to keep messages small. */
+    private fun short(v: Float, scale: Int): Double = Math.round(v * scale) / scale.toDouble()
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -968,21 +1084,21 @@ class CollabSession(
         val s = out
         val strokeNews = s != null && (s.pts.size > s.sent || s.ended)
         val isIdle = now - lastActivity > 120_000L
-        val keepAlive = now - lastSent > (if (isIdle) 15_000L else 3000L)
+        val keepAlive = now - lastSent > (if (isIdle) 8_000L else 3000L)
         if (!force && !strokeNews && !curDirty && !vpChanged && !keepAlive) return
-        // Stream wet ink up to ~60 messages/s while writing; cursor-only up to ~22/s.
-        if (!force && s?.ended != true && now - lastSent < (if (strokeNews) TICK_MS else 45L)) return
+        // Stream wet ink up to 50 messages/s while writing; cursor-only up to ~22/s.
+        if (!force && s?.ended != true && (now - lastSent < (if (strokeNews) LIVE_MS else 45L) || channel.isBusy)) return
         val msg = JSONObject().put("u", me.id).put("n", displayName).put("c", me.color)
         if ((force || keepAlive) && me.avatar.isNotBlank()) msg.put("a", me.avatar)
         if (vpKey != null && (vpChanged || force || keepAlive)) {
             msg.put("vp", JSONObject().put("pg", vpKey).put("y", vpY).put("x", vpX))
         }
-        if (curDirty && curKey != null) msg.put("cur", JSONObject().put("pg", curKey).put("x", curX.toDouble()).put("y", curY.toDouble()))
+        if (curDirty && curKey != null) msg.put("cur", JSONObject().put("pg", curKey).put("x", short(curX, 10)).put("y", short(curY, 10)))
         if (s != null && strokeNews) {
             val arr = JSONArray()
-            for (i in s.sent until s.pts.size) arr.put(s.pts[i].toDouble())
+            for (i in s.sent until s.pts.size) arr.put(short(s.pts[i], if (i % 3 == 2) 100 else 10))
             msg.put("s", JSONObject().put("id", s.id.toString()).put("pg", s.pageKey).put("k", s.kind.ordinal)
-                .put("c", s.color).put("sz", s.size.toDouble()).put("p", arr).put("e", s.ended))
+                .put("c", s.color).put("sz", short(s.size, 100)).put("p", arr).put("e", s.ended))
             s.sent = s.pts.size
             if (s.ended) out = null
         }
@@ -1209,6 +1325,11 @@ class CollabSession(
         const val BACKGROUND_KEEP_MS = 2 * 60 * 60 * 1000L
         /** Realtime messages are limited in size; bigger edits are fetched from the database instead. */
         const val MAX_BROADCAST = 120_000
+
+        /** Wet ink goes out at most this often. Faster floods the connection and arrives later, in bursts. */
+        const val LIVE_MS = 20L
+        /** An edit received live beats older database rows for this long (the server hints if it's saved later than 4 s). */
+        const val OPS_GUARD_MS = 6_000L
 
         private val joinMutex = Mutex()
         private val joiningMap = ConcurrentHashMap<String, Deferred<Long>>()

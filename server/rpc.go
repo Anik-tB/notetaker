@@ -111,6 +111,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "commit failed")
 		return
 	}
+	s.announceSaved(fn, args, clientID(r))
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

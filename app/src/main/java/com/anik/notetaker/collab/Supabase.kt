@@ -124,13 +124,17 @@ object Supabase {
         }
     }
 
-    /** Calls a database function; returns its JSON result as text ("null" when it returned nothing). */
-    suspend fun rpc(fn: String, args: JSONObject): String = withContext(Dispatchers.IO) {
+    /**
+     * Calls a database function; returns its JSON result as text ("null" when it returned nothing).
+     * [clientId] is our collaborator id: the server tells the others about the change, but not us.
+     */
+    suspend fun rpc(fn: String, args: JSONObject, clientId: String? = null): String = withContext(Dispatchers.IO) {
         val payload = args.toString()
         val (code, body) = executeWithAuthRetry { base, t ->
             // Signed in: user's token; new "sb_publishable_…" keys go only in `apikey`.
             Request.Builder().url("$base/rest/v1/rpc/$fn")
                 .header("apikey", CollabConfig.SUPABASE_KEY)
+                .apply { if (clientId != null) header("x-client-info", "nt/$clientId") }
                 .apply { if (t != null) header("Authorization", "Bearer $t") }
                 .post(payload.toRequestBody(JSON))
                 .build()
@@ -164,6 +168,9 @@ class RealtimeChannel(
     private val fullTopic get() = "realtime:$topic"
 
     val isConnected get() = joined
+
+    /** Too much still waiting to go out: live updates should wait and be sent together. */
+    val isBusy get() = (ws?.queueSize() ?: 0L) > LIVE_BACKLOG
 
     fun connect() {
         if (closed || ws != null || opening) return
@@ -225,18 +232,24 @@ class RealtimeChannel(
         main.removeCallbacks(joinTimeout)
         main.postDelayed(joinTimeout, 10_000L)
         main.removeCallbacks(heartbeat)
+        beatAt = 0L
         main.postDelayed(heartbeat, HEARTBEAT_MS)
     }
 
+    private var beatAt = 0L
+
+    /** A beat without an answer by the next one means the socket is dead (it can look open for minutes). */
     private val heartbeat = object : Runnable {
         override fun run() {
             if (ws == null) return
-            if (System.currentTimeMillis() - lastReply > HEARTBEAT_MS * 2 + 5000) {
+            val now = System.currentTimeMillis()
+            if (beatAt > 0 && lastReply < beatAt && now - beatAt > 8_000) {
                 Log.w("NoteTaker", "realtime: heartbeat timeout")
                 ws?.cancel()
                 dropped()
                 return
             }
+            beatAt = now
             rawSend("phoenix", "heartbeat", JSONObject(), null)
             main.postDelayed(this, HEARTBEAT_MS)
         }
@@ -312,7 +325,7 @@ class RealtimeChannel(
         if (was) onStatus(false)
         if (closed) return
         attempts++
-        val delay = minOf(15_000L, 500L * (1L shl minOf(attempts, 5)))
+        val delay = minOf(8_000L, 300L * (1L shl minOf(attempts - 1, 5)))
         main.postDelayed({ connect() }, delay)
     }
 
@@ -365,6 +378,7 @@ class RealtimeChannel(
     fun nudge() = check()
 
     companion object {
-        const val HEARTBEAT_MS = 25_000L
+        const val HEARTBEAT_MS = 10_000L
+        const val LIVE_BACKLOG = 8_192L
     }
 }

@@ -44,7 +44,11 @@
     return configRefreshPromise;
   }
   const BUCKET = "nt-files";
-  const GAP = 36, TILE = 512, TILE_W = 512, MAX_SCALE = 2.5, TICK_MS = 10, GROW_MARGIN = 900, GROW_STEP = 600;
+  const GAP = 36, TILE = 512, TILE_W = 512, MAX_SCALE = 2.5, TICK_MS = 10, LIVE_MS = 20, GROW_MARGIN = 900, GROW_STEP = 600;
+  // LIVE_MS: wet ink goes out at most this often. Faster floods the connection and arrives later, in bursts.
+  // LIVE_BACKLOG: with this many bytes still waiting to be sent, live updates wait and go out together.
+  // OPS_GUARD_MS: an edit received live beats older database rows for this long (it is saved a moment later).
+  const LIVE_BACKLOG = 8192, OPS_GUARD_MS = 6000;
   // Tile pixels kept in memory; past this, off-screen tiles are dropped first (keeps the GPU from losing canvases).
   const TILE_BUDGET_PX = 48e6;
   const K = { FOUNTAIN: 0, BALLPOINT: 1, PENCIL: 2, MARKER: 3, HIGHLIGHTER: 4, DASHED: 5 };
@@ -479,7 +483,8 @@
   };
 
   function headers(extra) {
-    const h = Object.assign({ apikey: KEY }, extra || {});
+    // The client id lets the server tell the others about a save without telling this tab.
+    const h = Object.assign({ apikey: KEY, "x-client-info": "nt/" + me.id }, extra || {});
     const t = auth.token();
     if (t) h.Authorization = "Bearer " + t;
     else if (KEY.startsWith("eyJ")) h.Authorization = "Bearer " + KEY;
@@ -560,10 +565,14 @@
         clearTimeout(this.joinTimeout);
         this.joinTimeout = setTimeout(() => { if (ws === this.ws && !this.joined) this.restart(); }, 10000);
         clearInterval(this.hb);
+        // A beat that got no answer by the next one means the socket is dead (it can look open for minutes).
+        // Compared with the time of the beat itself, so slowed-down timers in a hidden tab don't matter.
+        let beatAt = 0;
         this.hb = setInterval(() => {
-          if (Date.now() - this.lastReply > 60000) { ws.close(); return; }
+          if (beatAt && this.lastReply < beatAt && Date.now() - beatAt > 8000) { this.restart(); return; }
+          beatAt = Date.now();
           this.raw("phoenix", "heartbeat", {}, null);
-        }, 25000);
+        }, 10000);
       };
       ws.onmessage = ev => {
         if (ws !== this.ws) return;
@@ -614,7 +623,7 @@
       if (was) this.onStatus(false);
       this.attempts++;
       clearTimeout(this.retry);
-      this.retry = setTimeout(() => this.connect(), Math.min(15000, 500 * 2 ** Math.min(this.attempts, 5)));
+      this.retry = setTimeout(() => this.connect(), Math.min(8000, 300 * 2 ** Math.min(this.attempts - 1, 5)));
     }
     raw(topic, event, payload, joinRef, ref) {
       if (!this.ws || this.ws.readyState !== 1) return false;
@@ -622,6 +631,8 @@
       if (joinRef) m.join_ref = joinRef;
       try { this.ws.send(JSON.stringify(m)); return true; } catch { return false; }
     }
+    /** Too much still waiting to go out: live updates should wait and be sent together. */
+    get busy() { return !!this.ws && this.ws.bufferedAmount > LIVE_BACKLOG; }
     send(event, payload) { return this.joined && this.raw(this.topic, "broadcast", { type: "broadcast", event, payload }, this.joinRef); }
     updateToken(t) { this.skipToken = false; if (this.joined) this.raw(this.topic, "access_token", { access_token: t }, this.joinRef); }
   }
@@ -1118,7 +1129,6 @@
   let pages = [];                 // [{key,pos,w,h,tpl,paper,inf,bg}] in order
   const items = new Map();        // pageKey -> Map(id -> item)
   let outbox = new Map();         // id -> {page, del}
-  const pushed = new Set();
   const waiting = new Map();
   const undoStack = [], redoStack = [];
 
@@ -2623,7 +2633,25 @@
     if (!grew) return;
     relayout(); pushPages([page]);
   }
-  function applyRows(rows) {
+  /** Same JSON value, whatever the key order (the database returns keys in its own order). */
+  function sameData(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
+    if (Array.isArray(a)) return a.length === b.length && a.every((v, i) => sameData(v, b[i]));
+    const ka = Object.keys(a);
+    return ka.length === Object.keys(b).length && ka.every(k => sameData(a[k], b[k]));
+  }
+  /** Items changed by a live edit: id → when. */
+  const liveEdits = new Map();
+  let recheckTimer = 0;
+  function noteLiveEdits(ids) {
+    const now = Date.now();
+    for (const id of ids) { liveEdits.delete(id); liveEdits.set(id, now); }
+    for (const [id, t] of liveEdits) { if (now - t <= OPS_GUARD_MS) break; liveEdits.delete(id); }
+  }
+  const isLiveEdit = id => Date.now() - (liveEdits.get(id) || 0) < OPS_GUARD_MS;
+  /** [live]: rows from a collaborator's broadcast; otherwise from the database, which can be a moment behind. */
+  function applyRows(rows, live = false) {
     const byPage = new Map();
     for (const r of rows) { if (!byPage.has(r.page)) byPage.set(r.page, []); byPage.get(r.page).push(r); }
     for (const [key, list] of byPage) {
@@ -2632,8 +2660,14 @@
       for (const r of list) {
         const id = String(r.id);
         if (outbox.has(id)) { recheck = true; continue; } // ours is newer here; confirm with the server after saving
+        const have = m.get(id);
+        if (r.del ? !have : have && sameData(have.data, r.data)) { if (live) noteLiveEdits([id]); dropLive(id); continue; } // nothing new
+        if (live) noteLiveEdits([id]);
+        else if (isLiveEdit(id)) { // not saved yet when this was read: look again once it must be
+          if (!recheckTimer) recheckTimer = setTimeout(() => { recheckTimer = 0; if (code) sync(); }, OPS_GUARD_MS + 500);
+          continue;
+        }
         if (r.del) { rem.push(id); continue; }
-        if (pushed.has(id) && m.has(id) && JSON.stringify(m.get(id).data) === JSON.stringify(r.data)) continue; // our own echo
         if (!r.data) continue;
         try {
           put.push(makeItem(id, key, r.data));
@@ -2641,12 +2675,16 @@
           console.warn("Skipped malformed item", id, err);
           continue;
         }
-        for (const p of peers.values()) {
-          p.strokes.delete(id);
-          if (p.mv && p.mv.ids.has(id)) { const k = p.mv.pg; p.mv = null; invalidate(k, -1e9, 1e9); }
-        }
+        dropLive(id);
       }
       applyChange(key, rem, put);
+    }
+  }
+  /** The real item is here: stop drawing its live preview. */
+  function dropLive(id) {
+    for (const p of peers.values()) {
+      if (p.strokes.delete(id)) renderOverlay();
+      if (p.mv && p.mv.ids.has(id)) { const k = p.mv.pg; p.mv = null; invalidate(k, -1e9, 1e9); render(); }
     }
   }
   function applyPageRows(rows) {
@@ -2767,7 +2805,7 @@
       for (const [id, v] of snap) {
         const it = !v.del && pageItems(v.page).get(id);
         if (it && isLocalImg(it)) continue; // goes out once uploaded
-        if (it) { put.push({ id, page: v.page, data: it.data }); pushed.add(id); } else del.push(id);
+        if (it) { put.push({ id, page: v.page, data: it.data }); } else del.push(id);
         if (put.length + del.length >= 150) await send();
       }
       await send();
@@ -2846,7 +2884,7 @@
         const liveIds = new Set(serverItems.map(r => String(r.id)));
         for (const [pk, pm] of items) {
           const remIds = [];
-          for (const id of pm.keys()) if (!liveIds.has(id) && !outbox.has(id)) remIds.push(id);
+          for (const id of pm.keys()) if (!liveIds.has(id) && !outbox.has(id) && !isLiveEdit(id)) remIds.push(id);
           if (remIds.length) applyChange(pk, remIds, []);
         }
       }
@@ -2880,7 +2918,7 @@
   function onBroadcast(event, p) {
     if (!p || p.u === me.id) return;
     if (event === "ops") {
-      applyRows((p.put || []).map(o => ({ id: o.id, page: p.pg, data: o.data })).concat((p.del || []).map(id => ({ id, page: p.pg, del: true }))));
+      applyRows((p.put || []).map(o => ({ id: o.id, page: p.pg, data: o.data })).concat((p.del || []).map(id => ({ id, page: p.pg, del: true }))), true);
     } else if (event === "sync") sync();
     else if (event === "bye") { peers.delete(p.u); renderPeople(); render(); }
     else if (event === "react" && p.e) { floats.push(Object.assign({ t0: performance.now() }, p)); render(); }
@@ -2987,9 +3025,9 @@
     const actNews = actStr !== lastAct || (act && now - lastActAt > 1000);
     if (actNews && act) lastWebActivity = now;
     const isIdle = now - lastWebActivity > 120000;
-    if (!force && !strokeNews && !curDirty && !actNews && vpStr === lastVp && now - lastSent < (isIdle ? 15000 : 3000)) return;
+    if (!force && !strokeNews && !curDirty && !actNews && vpStr === lastVp && now - lastSent < (isIdle ? 8000 : 3000)) return;
     const gap = now - lastSent, ending = out && out.ended;
-    if (!force && !ending && gap < (strokeNews ? 10 : (actNews ? 20 : 40))) return;
+    if (!force && !ending && (gap < (strokeNews || actNews ? LIVE_MS : 40) || channel.busy)) return;
     const msg = { u: me.id, n: me.name, c: me.color };
     if ((force || now - lastSent > 3000) && me.avatar) msg.a = me.avatar;
     if (vp && (vpStr !== lastVp || force || now - lastSent > 3000)) msg.vp = vp;
@@ -3330,7 +3368,7 @@
     curDirty = true;
     if (!deferSend) {
       renderOverlay();
-      if (channel && channel.joined && Date.now() - lastSent >= TICK_MS) tick(false);
+      if (channel && channel.joined && Date.now() - lastSent >= LIVE_MS) tick(false);
     }
   }
   function endStroke(cancel) {
@@ -4505,7 +4543,7 @@
         addPoint({ offsetX: cxy.x, offsetY: cxy.y, pressure: ce.pressure, pointerType: ce.pointerType || e.pointerType, timeStamp: ce.timeStamp || e.timeStamp }, false, true);
       }
       renderOverlay();
-      if (channel && channel.joined && out && out.p.length > out.sent && Date.now() - lastSent >= TICK_MS) tick(false);
+      if (channel && channel.joined && out && out.p.length > out.sent && Date.now() - lastSent >= LIVE_MS) tick(false);
       return;
     }
     if (shapeDraft) { updateShape(e); return; }
@@ -6278,7 +6316,6 @@
       for (const [pk, pm] of items) for (const [id, it] of pm) {
         if (isLocalImg(it)) continue;
         put.push({ id, page: pk, data: it.data });
-        pushed.add(id);
         if (put.length >= 150) { await rpc("nt_apply", { p_code: c, p_put: put, p_del: [] }); put = []; }
       }
       if (put.length) await rpc("nt_apply", { p_code: c, p_put: put, p_del: [] });
@@ -6520,14 +6557,13 @@
 
     if (!isLocal) {
       if (!pages.length) $("loading").classList.remove("hidden");
-      let initialSynced = false;
       channel = new Channel("nt-" + code, onBroadcast, ok => {
         setStatus(ok ? "live" : "offline");
-        if (ok && initialSynced) { sync(); lastSent = 0; }
+        // Also on the first join: an edit made between our first read and joining would be missed otherwise.
+        if (ok) { sync(); lastSent = 0; }
       });
       channel.connect();
       await sync();
-      initialSynced = true;
       $("loading").classList.add("hidden");
     }
 

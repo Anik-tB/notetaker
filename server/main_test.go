@@ -290,3 +290,149 @@ func TestLiveSessionNeedsTwoClientsOnANotebook(t *testing.T) {
 		t.Fatal("session should end when a client leaves")
 	}
 }
+
+func queuedFrames(c *wsClient) []string {
+	c.mu.Lock()
+	n := len(c.queue)
+	c.mu.Unlock()
+	var out []string
+	for ; n > 0; n-- {
+		f, _ := c.next()
+		out = append(out, string(f))
+	}
+	return out
+}
+
+func TestSlowClientGetsMergedInkAndEveryEdit(t *testing.T) {
+	const topic = "realtime:nt-abcdefgh1234"
+	c := newWSClient(nil)
+	live := func(payload string) {
+		frame := `{"topic":"` + topic + `","event":"broadcast","payload":{"type":"broadcast","event":"live","payload":` + payload + `}}`
+		c.enqueueLive(topic, json.RawMessage(payload), []byte(frame))
+	}
+	for i := 0; i < 500; i++ {
+		live(`{"u":"a","s":{"id":"1","p":[1,2,0.5],"e":false}}`)
+	}
+	live(`{"u":"b","cur":{"x":1}}`)
+	live(`{"u":"a","s":{"id":"1","p":[3,4,0.5],"e":true}}`)
+	for i := 0; i < 500; i++ {
+		c.tryEnqueue([]byte(`ops`)) // far more than the old 128-message limit
+	}
+	live(`{"u":"a","s":{"id":"2","p":[5,6,0.5],"e":false}}`)
+
+	frames := queuedFrames(c)
+	if len(frames) != 503 {
+		t.Fatalf("want 2 merged live frames, 500 edits and 1 new stroke, got %d frames", len(frames))
+	}
+	var m struct {
+		Topic, Event string
+		Payload      struct {
+			Event   string
+			Payload struct {
+				U string
+				S struct {
+					ID string
+					P  []float64
+					E  bool
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(frames[0]), &m); err != nil {
+		t.Fatal(err)
+	}
+	s := m.Payload.Payload.S
+	if m.Topic != topic || m.Payload.Event != "live" || m.Payload.Payload.U != "a" || s.ID != "1" || len(s.P) != 501*3 || !s.E || s.P[1500] != 3 {
+		t.Fatalf("ink was lost while merging: %d numbers, ended=%v", len(s.P), s.E)
+	}
+	if c.queued != 0 {
+		t.Fatalf("queued bytes should be back to 0, got %d", c.queued)
+	}
+}
+
+func TestMergeLiveRules(t *testing.T) {
+	parse := func(s string) map[string]json.RawMessage {
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(s), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	a := parse(`{"u":"a","s":{"id":"1","p":[1]}}`)
+	if mergeLive(a, parse(`{"u":"a","s":{"id":"2","p":[2]}}`)) {
+		t.Fatal("two strokes must not be merged")
+	}
+	if string(a["s"]) != `{"id":"1","p":[1]}` {
+		t.Fatalf("refused merge changed the message: %s", a["s"])
+	}
+	if !mergeLive(a, parse(`{"u":"a","cur":{"x":2}}`)) || a["s"] == nil || a["cur"] == nil {
+		t.Fatal("a cursor update must keep the waiting ink")
+	}
+	b := parse(`{"u":"a","act":{"k":"mv","ids":["7"],"m":{"dx":1}}}`)
+	if !mergeLive(b, parse(`{"u":"a","act":{"k":"mv","m":{"dx":9}}}`)) || !strings.Contains(string(b["act"]), `"ids":["7"]`) || !strings.Contains(string(b["act"]), `"dx":9`) {
+		t.Fatalf("moved ids lost: %s", b["act"])
+	}
+	if !mergeLive(b, parse(`{"u":"a","act":null}`)) || string(b["act"]) != "null" {
+		t.Fatalf("the end of a move must win: %s", b["act"])
+	}
+}
+
+func TestClientTooFarBehindIsClosed(t *testing.T) {
+	c := newWSClient(nil)
+	for i := 0; i < 5; i++ {
+		c.tryEnqueue(make([]byte, 1024*1024))
+	}
+	if _, ok := c.next(); ok || !c.closed {
+		t.Fatal("a client with more than 4 MB waiting must be closed so it reconnects and syncs")
+	}
+}
+
+func TestSavedEditsNotRelayedAreHinted(t *testing.T) {
+	const code = "abcdefgh1234"
+	const topic = "realtime:nt-" + code
+	s := testServer(t)
+	a, b := newWSClient(nil), newWSClient(nil)
+	s.hub.join(topic, a)
+	s.hub.join(topic, b)
+	save := func(data string) {
+		s.announceSaved("nt_apply", map[string]json.RawMessage{
+			"p_code": json.RawMessage(`"` + code + `"`),
+			"p_put":  json.RawMessage(`[{"id":"1","page":"p","data":` + data + `}]`),
+			"p_del":  json.RawMessage(`["2"]`),
+		}, "devA")
+	}
+	relay := func(data string) {
+		payload := `{"type":"broadcast","event":"ops","payload":{"u":"devA","pg":"p","put":[{"id":"1","data":` + data + `}],"del":["2"]}}`
+		s.relay(a, phxMessage{Topic: topic, Payload: json.RawMessage(payload)}, []byte("ops"))
+	}
+
+	relay(`{"x":1}`)
+	relay(`{"x":2}`)
+	save(`{"x":1}`)
+	save(`{"x":2}`)
+	if got := queuedFrames(b); len(got) != 2 {
+		t.Fatalf("edits that were relayed need no hint, got %q", got)
+	}
+
+	save(`{"x":3}`) // never relayed: the sender's socket was dead
+	got := queuedFrames(b)
+	if len(got) != 1 || !strings.Contains(got[0], `"event":"sync"`) || !strings.Contains(got[0], `"u":"devA"`) {
+		t.Fatalf("want one sync hint, got %q", got)
+	}
+
+	time.Sleep(hintEvery + 50*time.Millisecond)
+	relay(`{"x":4}`)
+	late := newWSClient(nil)
+	s.hub.join(topic, late) // joined after the relay, before the save
+	save(`{"x":4}`)
+	if got := queuedFrames(late); len(got) != 1 {
+		t.Fatalf("someone who joined in between must be told to sync, got %q", got)
+	}
+
+	save(`{"x":5}`)
+	save(`{"x":6}`)
+	time.Sleep(hintEvery + 150*time.Millisecond)
+	if got := queuedFrames(late); len(got) != 1 {
+		t.Fatalf("a burst of saves should give one more hint, got %q", got)
+	}
+}

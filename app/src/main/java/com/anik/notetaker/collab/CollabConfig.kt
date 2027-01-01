@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
  * Keep defaults in sync with web/config.js.
  */
 object CollabConfig {
-    private const val DEFAULT_SUPABASE_URL = "https://activities-quantity-launched-berlin.trycloudflare.com"
+    private const val DEFAULT_SUPABASE_URL = "https://scanners-inspiration-explained-unity.trycloudflare.com"
     private const val DEFAULT_SUPABASE_KEY = "nt_pub_15a2ad56b98a7af32d308d6115204cfb"
 
     @Volatile
