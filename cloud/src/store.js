@@ -166,7 +166,7 @@ export class Store extends DurableObject {
     this.sql.exec("INSERT INTO image_bytes VALUES (?1, ?2) ON CONFLICT (code) DO UPDATE SET bytes = bytes + ?2", board, bytes);
   }
 
-  // ---------------------------------------------------------------- moving data in and out
+  // ---------------------------------------------------------------- backups, and moving data in and out
   // Off unless the secret ADMIN_TOKEN is set. Used by ../data.mjs.
 
   async admin(request, what, url) {
@@ -176,11 +176,19 @@ export class Store extends DurableObject {
       const code = url.searchParams.get("board") || "";
       return json(this.boards.exists(code) ? await this.env.FILES.get(this.env.FILES.idFromName(code)).list() : []);
     }
-    const table = url.searchParams.get("table") || "", columns = TABLES[table];
+    const table = url.searchParams.get("table") || "", { key, columns } = TABLES[table] || {};
     if (!columns) return fail(400, "unknown table");
     if (what === "export") {
-      const after = Number(url.searchParams.get("after") || 0), key = `SELECT ${columns.join()} FROM ${table} ORDER BY ${columns.slice(0, 3).join()} LIMIT 500 OFFSET ?`;
-      return json(this.sql.exec(key, after).toArray().map(r => columns.map(c => r[c])));
+      // Page by page, each continuing after the last key of the one before.
+      const after = JSON.parse(url.searchParams.get("after") || "null"), keys = columns.slice(0, key).join();
+      const rows = [], from = after ? `WHERE (${keys}) > (${after.map(() => "?").join()})` : "";
+      let size = 0, more = false;
+      for (const r of this.sql.exec(`SELECT ${columns.join()} FROM ${table} ${from} ORDER BY ${keys} LIMIT 1000`, ...(after || []))) {
+        rows.push(columns.map(c => r[c]));
+        size += r.data ? r.data.length : 100;
+        if ((more = rows.length === 1000 || size > 4e6)) break;
+      }
+      return json({ rows, more });
     }
     if (what !== "import" || request.method !== "POST") return fail(404, "not found");
     const rows = await request.json(), put = `INSERT OR REPLACE INTO ${table} (${columns.join()}) VALUES (${columns.map(() => "?").join()})`;
@@ -206,16 +214,16 @@ function inPieces(parts, change) {
   return new Response(body, { headers: { "Content-Type": "application/json" } });
 }
 
+/** What backups contain. The first [key] columns are the primary key. */
 export const TABLES = {
-  users: ["id", "google_sub", "email", "name", "avatar", "created_at", "updated_at"],
-  refresh_tokens: ["token_hash", "user_id", "expires_at", "created_at"],
-  boards: ["code", "title", "created_at", "updated_at", "view_code"],
-  board_pages: ["code", "key", "pos", "width", "height", "template", "paper", "infinite", "bg", "deleted", "updated_at", "changed_at"],
-  board_items: ["code", "id", "page", "data", "deleted", "updated_at", "changed_at"],
-  board_members: ["code", "uid", "name", "avatar", "last_open"],
-  item_history: ["code", "id", "until", "page", "data", "deleted", "at"],
-  page_history: ["code", "key", "until", "data", "deleted", "at"],
-  history_start: ["at"],
-  card_reviews: ["code", "uid", "card", "state"],
-  image_bytes: ["code", "bytes"],
+  users: { key: 1, columns: ["id", "google_sub", "email", "name", "avatar", "created_at", "updated_at"] },
+  refresh_tokens: { key: 1, columns: ["token_hash", "user_id", "expires_at", "created_at"] },
+  boards: { key: 1, columns: ["code", "title", "created_at", "updated_at", "view_code"] },
+  board_pages: { key: 2, columns: ["code", "key", "pos", "width", "height", "template", "paper", "infinite", "bg", "deleted", "updated_at", "changed_at"] },
+  board_items: { key: 2, columns: ["code", "id", "page", "data", "deleted", "updated_at", "changed_at"] },
+  board_members: { key: 2, columns: ["code", "uid", "name", "avatar", "last_open"] },
+  item_history: { key: 3, columns: ["code", "until", "id", "page", "data", "deleted", "at"] },
+  page_history: { key: 3, columns: ["code", "until", "key", "data", "deleted", "at"] },
+  history_start: { key: 1, columns: ["at"] },
+  card_reviews: { key: 3, columns: ["code", "uid", "card", "state"] },
 };

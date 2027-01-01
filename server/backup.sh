@@ -36,13 +36,25 @@ finish() {
 }
 trap finish EXIT
 
+mapfile -t OLD < <(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -E "$NAME_RE" | sort)
+if [ -n "${CLOUD_URL:-}" ]; then
+  # The server is on Cloudflare (see ../cloud): fetch everything from there. Any error stops the script here.
+  for _ in $(seq 1 60); do
+    curl -sf -m 10 "$CLOUD_URL/healthz" >/dev/null && break
+    sleep 5 # after waking up the network may still be connecting
+  done
+  PREVIOUS=()
+  [ ${#OLD[@]} -eq 0 ] || PREVIOUS=("$BACKUP_DIR/${OLD[-1]}")
+  PATH="$HOME/.local/share/mise/installs/node/latest/bin:$HOME/.local/share/mise/shims:$PATH" \
+    node "$SCRIPT_DIR/../cloud/data.mjs" pull "$CLOUD_URL" "$WORK" "${PREVIOUS[@]}"
+  [ -s "$WORK/board_items.jsonl.gz" ]
+else
 # After a restart PostgreSQL may still be starting.
 for _ in $(seq 1 30); do
   pg_isready -q -d "$DATABASE_URL" && break
   sleep 1
 done
 
-mapfile -t OLD < <(find "$BACKUP_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | grep -E "$NAME_RE" | sort)
 mkdir "$WORK"
 pg_dump --format=custom --no-owner --no-privileges --file="$WORK/db.dump" "$DATABASE_URL"
 # Unreadable or incomplete dumps fail here, before any old backup is removed.
@@ -56,6 +68,7 @@ if [ ${#OLD[@]} -gt 0 ] && [ -d "$BACKUP_DIR/${OLD[-1]}/uploads" ]; then
 fi
 mkdir -p "$DATA_DIR/uploads"
 rsync -a --exclude='.up-*' "${LINK[@]}" "$DATA_DIR/uploads/" "$WORK/uploads/"
+fi
 mv "$WORK" "$NEW"
 
 OLD+=("$(basename "$NEW")")

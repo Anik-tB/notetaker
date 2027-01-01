@@ -21,6 +21,11 @@ set -a
 source "$ENV_FILE"
 set +a
 
+if [ -n "${CLOUD_URL:-}" ]; then
+  echo "The server moved to $CLOUD_URL: no tunnel needed, and this must not redeploy the old site."
+  exit 0
+fi
+
 CF_PID=""
 STOP_REQUESTED=0
 # shellcheck disable=SC2329

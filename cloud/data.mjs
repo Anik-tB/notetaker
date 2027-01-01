@@ -1,16 +1,18 @@
 // Moves NoteTaker's data between the PostgreSQL server on this computer and the one on Cloudflare.
 //   node data.mjs push <url>         copy everything from here to there, then compare
 //   node data.mjs compare <url>      only compare
-//   node data.mjs pull <url> <dir>   save everything from there as files (a backup)
+//   node data.mjs pull <url> <dir> [previous]   save everything from there as files (a backup);
+//                                    images the previous backup already has become hard links
+//   node data.mjs load <url> <dir>   put such a backup back, replacing everything that is there
 // Needs ADMIN_TOKEN (the same secret as on the server), API_KEY, and for push/compare DATABASE_URL
 // and UPLOADS (the folder with the images).
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync, linkSync, statSync } from "node:fs";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { canon } from "./src/boards.js";
-const [what, url, dir] = process.argv.slice(2);
+const [what, url, dir, previous] = process.argv.slice(2);
 const { ADMIN_TOKEN, API_KEY, DATABASE_URL, UPLOADS } = process.env;
-if (!["push", "compare", "pull"].includes(what) || !url || !ADMIN_TOKEN || !API_KEY) { console.error("usage: see the top of data.mjs"); process.exit(2); }
+if (!["push", "compare", "pull", "load"].includes(what) || !url || !ADMIN_TOKEN || !API_KEY) { console.error("usage: see the top of data.mjs"); process.exit(2); }
 
 const us = c => `(extract(epoch from ${c}) * 1000000)::bigint`;
 const TABLES = {
@@ -20,11 +22,12 @@ const TABLES = {
   board_pages: `code, key, pos, width, height, template, paper, infinite::int, bg, deleted::int, ${us("updated_at")}, ${us("coalesce(changed_at, updated_at)")} from board_pages`,
   board_items: `code, id, page, data, deleted::int, ${us("updated_at")}, ${us("coalesce(changed_at, updated_at)")} from board_items`,
   board_members: `code, uid, name, avatar, ${us("last_open")} from board_members`,
-  item_history: `code, id, ${us("until")}, page, data, deleted::int, ${us("at")} from item_history`,
-  page_history: `code, key, ${us("until")}, data, deleted::int, ${us("at")} from page_history`,
+  item_history: `code, ${us("until")}, id, page, data, deleted::int, ${us("at")} from item_history`,
+  page_history: `code, ${us("until")}, key, data, deleted::int, ${us("at")} from page_history`,
   history_start: `${us("at")} from history_start`,
   card_reviews: `code, uid, card, state from card_reviews`,
 };
+const KEYS = { board_pages: 2, board_items: 2, board_members: 2, item_history: 3, page_history: 3, card_reviews: 3 }; // columns of the primary key
 const JSON_COLUMN = { board_items: 3, item_history: 4, page_history: 3, card_reviews: 3 };
 
 function psql(query) {
@@ -50,17 +53,23 @@ function here(table) {
 async function there(table) {
   const rows = [];
   for (;;) {
-    const part = await (await ask(`/admin/export?table=${table}&after=${rows.length}`)).json();
-    rows.push(...part);
-    if (part.length < 500) return rows;
+    const after = rows.length ? "&after=" + encodeURIComponent(JSON.stringify(rows[rows.length - 1].slice(0, KEYS[table] || 1))) : "";
+    const part = await (await ask(`/admin/export?table=${table}${after}`)).json();
+    for (const r of part.rows) rows.push(r);
+    if (!part.more) return rows;
   }
 }
-const images = () => !UPLOADS || !existsSync(UPLOADS) ? [] : readdirSync(UPLOADS, { withFileTypes: true }).filter(d => d.isDirectory())
-  .flatMap(d => readdirSync(`${UPLOADS}/${d.name}`).filter(f => !f.startsWith(".")).map(f => `${d.name}/${f}`));
+const images = (from = UPLOADS) => !from || !existsSync(from) ? [] : readdirSync(from, { withFileTypes: true }).filter(d => d.isDirectory())
+  .flatMap(d => readdirSync(`${from}/${d.name}`).filter(f => !f.startsWith(".")).map(f => `${d.name}/${f}`));
 
-async function push() {
+const push = () => send(here, psql("select code from boards"), UPLOADS);
+const load = () => {
+  const saved = table => gunzipSync(readFileSync(`${dir}/${table}.jsonl.gz`)).toString().split("\n").filter(Boolean).map(l => JSON.parse(l));
+  return send(saved, saved("boards").map(r => r[0]), dir + "/uploads");
+};
+async function send(read, codes, folder) {
   for (const table of Object.keys(TABLES)) {
-    const rows = here(table);
+    const rows = read(table);
     let part = [], size = 0, first = true;
     const flush = async () => {
       await ask(`/admin/import?table=${table}${first ? "&clear" : ""}`, { method: "POST", body: JSON.stringify(part) });
@@ -74,11 +83,11 @@ async function push() {
     await flush();
     console.log(`${table}: ${rows.length} rows`);
   }
-  const known = new Set(psql("select code from boards"));
+  const known = new Set(codes);
   let n = 0;
-  for (const path of images()) {
+  for (const path of images(folder)) {
     if (!known.has(path.split("/")[0])) continue; // its notebook no longer exists
-    await ask("/storage/v1/object/nt-files/" + path, { method: "POST", headers: { apikey: API_KEY, Authorization: "", "x-upsert": "true" }, body: readFileSync(`${UPLOADS}/${path}`) });
+    await ask("/storage/v1/object/nt-files/" + path, { method: "POST", headers: { apikey: API_KEY, Authorization: "", "x-upsert": "true" }, body: readFileSync(`${folder}/${path}`) });
     n++;
   }
   console.log(`images: ${n}`);
@@ -110,16 +119,18 @@ async function compare() {
 
 async function pull() {
   mkdirSync(dir, { recursive: true });
-  for (const table of [...Object.keys(TABLES), "image_bytes"]) {
+  for (const table of Object.keys(TABLES)) {
     const rows = await there(table);
     writeFileSync(`${dir}/${table}.jsonl.gz`, gzipSync(rows.map(r => JSON.stringify(r)).join("\n")));
     console.log(`${table}: ${rows.length} rows`);
     if (table !== "boards") continue;
     for (const [code] of rows) for (const f of await (await ask(`/admin/files?board=${code}`)).json()) {
       mkdirSync(`${dir}/uploads/${code}`, { recursive: true });
-      writeFileSync(`${dir}/uploads/${code}/${f.name}`, Buffer.from(await (await ask(`/storage/v1/object/public/nt-files/${code}/${f.name}`)).arrayBuffer()));
+      const to = `${dir}/uploads/${code}/${f.name}`, had = previous && `${previous}/uploads/${code}/${f.name}`;
+      if (had && existsSync(had) && statSync(had).size === f.size) linkSync(had, to); // they never change
+      else writeFileSync(to, Buffer.from(await (await ask(`/storage/v1/object/public/nt-files/${code}/${f.name}`)).arrayBuffer()));
     }
   }
 }
-if (what === "pull" && !dir) { console.error("pull needs a folder"); process.exit(2); }
-await { push, compare, pull }[what]();
+if ((what === "pull" || what === "load") && !dir) { console.error(what + " needs a folder"); process.exit(2); }
+await { push, compare, pull, load }[what]();

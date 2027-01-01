@@ -3,6 +3,11 @@
 //   OLD=http://127.0.0.1:8787 NEW=http://localhost:8790 node tests/server.mjs
 import { createHmac, createSign, generateKeyPairSync, createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gunzipSync } from "node:zlib";
 const { OLD, NEW, API_KEY: KEY, JWT_SECRET, ADMIN_TOKEN } = process.env;
 const results = [], sleep = ms => new Promise(r => setTimeout(r, ms));
 const check = (name, ok, info = "") => { results.push(!!ok); console.log(`${ok ? "PASS" : "FAIL"}  ${name}  ${ok ? "" : info}`); };
@@ -136,8 +141,23 @@ function token(sub, name, exp = 3600) {
 { // 4. moving data
   const admin = (path, t, body) => fetch(`${NEW}/admin/${path}`, { method: body ? "POST" : "GET", headers: { Authorization: "Bearer " + t }, body: body && JSON.stringify(body) });
   check("the admin door needs its token", (await admin("export?table=boards", "x".repeat(40))).status === 404 && (await fetch(`${NEW}/admin/export?table=boards`)).status === 404);
-  const boards = await (await admin("export?table=boards", ADMIN_TOKEN)).json();
-  check("data can be taken out and put back", boards.length >= 2 && (await (await admin("import?table=boards", ADMIN_TOKEN, boards)).json()).rows === boards.length && same(boards, await (await admin("export?table=boards", ADMIN_TOKEN)).json()));
+  const boards = (await (await admin("export?table=boards", ADMIN_TOKEN)).json()).rows;
+  check("data can be taken out and put back", boards.length >= 2 && (await (await admin("import?table=boards", ADMIN_TOKEN, boards)).json()).rows === boards.length && same(boards, (await (await admin("export?table=boards", ADMIN_TOKEN)).json()).rows));
+
+  // A backup, a mistake, and the backup put back: everything is there again, images too.
+  const tmp = mkdtempSync(join(tmpdir(), "nt-")), run = (...a) => { const r = spawnSync("node", ["data.mjs", ...a], { encoding: "utf8" }); return r.status === 0 ? r.stdout : "FAILED " + r.stderr; };
+  const files = d => readdirSync(d, { recursive: true }).filter(f => statSync(join(d, f)).isFile()).sort();
+  const text = d => files(d).map(f => f + " " + (f.endsWith(".gz") ? gunzipSync(readFileSync(join(d, f))) : readFileSync(join(d, f))).toString("base64")).join("\n");
+  const code = "backup" + randomUUID().slice(0, 8);
+  await rpc(NEW, "nt_create_board", { p_code: code, p_title: "b" }); await rpc(NEW, "nt_pages", { p_code: code, p_put: [{ key: "p", pos: 0, w: 1, h: 1 }] });
+  for (let i = 0; i < 2500; i += 500) await rpc(NEW, "nt_apply", { p_code: code, p_put: Array.from({ length: 500 }, (_, j) => ({ id: "s" + (i + j), page: "p", data: { t: "ink", p: [i, j], s: "x".repeat(j === 7 ? 1e6 : 900) } })) });
+  await fetch(`${NEW}/storage/v1/object/nt-files/${code}/a.jpg`, { method: "POST", headers: { apikey: KEY }, body: new Uint8Array(2e6).fill(1).with(0, 0xff).with(1, 0xd8).with(2, 0xff) });
+  const one = run("pull", NEW, join(tmp, "1"));
+  await rpc(NEW, "nt_apply", { p_code: code, p_del: Array.from({ length: 2500 }, (_, i) => "s" + i) }); await rpc(NEW, "nt_rename_board", { p_code: code, p_title: "oops" });
+  const back = run("load", NEW, join(tmp, "1")), two = run("pull", NEW, join(tmp, "2"), join(tmp, "1"));
+  check("a backup can be put back completely", !/FAILED/.test(one + back + two) && text(join(tmp, "1")) === text(join(tmp, "2")) && (await rpc(NEW, "nt_state", { p_code: code })).body.items.length === 2500, (one + back + two).slice(0, 800));
+  check("unchanged images take no extra room in the next backup", statSync(join(tmp, "2/uploads", code, "a.jpg")).nlink === 2);
+  rmSync(tmp, { recursive: true });
 }
 const ok = results.every(Boolean);
 console.log(ok ? "ALL PASSED" : "SOME FAILED");

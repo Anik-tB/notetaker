@@ -38,10 +38,10 @@ export default {
   },
 };
 
-// The website and the Pad app read the server's address from here: it is always this very site.
+// The website and the Pad app read the server's address from here: this very site, unless API_URL says otherwise.
 function config(url, env) {
   const body = `window.NT_CONFIG = {
-  SUPABASE_URL: ${JSON.stringify(url.origin)},
+  SUPABASE_URL: ${JSON.stringify(env.API_URL || url.origin)},
   SUPABASE_KEY: ${JSON.stringify(env.API_KEY)},
   GOOGLE_CLIENT_ID: ${JSON.stringify(env.GOOGLE_CLIENT_ID)},
 };
