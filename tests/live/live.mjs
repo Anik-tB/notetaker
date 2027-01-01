@@ -196,6 +196,28 @@ async function until(p, n, ms) {
   const ivs = await a.evaluate(() => { let r = null, t = Date.now(); const o = []; for (const g of [2, 2, 2, 2, 0, 2, 3]) { r = __nt.nextReview(r, g, t); o.push(r.iv); t += r.iv * 864e5; } return o.join(); });
   check("intervals grow, and start again after a mistake", ivs === "1,3,8,20,0,1,4", ivs);
 }
+{ // 9. a notebook too big for localStorage (5 MB): what couldn't be sent before a reload is not lost
+  const c = await board();
+  const ink = i => ({ id: "b" + i, page: "page1", data: { t: "ink", k: 0, c: -16777216, s: 2, p: Array.from({ length: 800 }, (_, j) => j % 4 === 2 ? 0.5 : j % 4 === 3 ? j : 900 + (i * 7 + j) % 300 + 0.25) } });
+  for (let i = 0; i < 1500; i += 150) await rpc("nt_apply", { p_code: c, p_put: Array.from({ length: 150 }, (_, j) => ink(i + j)), p_del: [] });
+  const a = await open(c);
+  await draw(a, 300); await sleep(2000);
+  const strokes = async () => (await rpc("nt_state", { p_code: c })).items.filter(i => !i.id.startsWith("b"));
+  const before = await strokes();
+  let down = true;
+  await a.route(/nt_apply/, r => down ? r.abort() : r.continue());
+  await a.keyboard.press("v"); await a.mouse.click(390, 302); await sleep(200);
+  await a.mouse.move(390, 302); await a.mouse.down(); await a.mouse.move(420, 330); await a.mouse.move(450, 352); await a.mouse.up();
+  await sleep(300); await a.keyboard.press("Escape");
+  await a.keyboard.press("p"); await draw(a, 500); await sleep(1500);
+  check("the edits are waiting", before.length === 1 && await a.evaluate(() => __nt.state().outbox) === 2, `${before.length} ${await a.evaluate(() => __nt.state().outbox)}`);
+  down = false;
+  await a.reload(); await a.waitForFunction(() => window.__nt && __nt.state().live, null, { timeout: 20000 }); await sleep(3500);
+  const after = await strokes(), moved = after.find(i => i.id === before[0].id);
+  check("a stroke drawn while the server was away is saved after a reload", after.length - (moved ? 1 : 0) === 1, `${after.length} strokes`);
+  check("a stroke moved meanwhile is kept, and moved", !!moved && JSON.stringify(moved.data) !== JSON.stringify(before[0].data), moved ? "not moved" : "it was DELETED");
+  check("nothing else was touched", (await rpc("nt_state", { p_code: c })).items.length === 1500 + after.length && await count(a) === 1500 + after.length, `${await count(a)}`);
+}
 await browser.close();
 const ok = results.every(Boolean);
 console.log(ok ? "ALL PASSED" : "SOME FAILED");

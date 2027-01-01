@@ -125,6 +125,41 @@
       });
     },
   };
+  /**
+   * The copies of notebooks in this browser. They are in IndexedDB, because localStorage has room for
+   * about 5 MB in all: one big notebook fills it, and after that nothing else gets saved there either.
+   */
+  const boardCopies = {
+    async run(mode, ask) {
+      const db = await idbMedia.open();
+      return new Promise((res, rej) => {
+        const tx = db.transaction("blobs", mode), r = ask(tx.objectStore("blobs"));
+        tx.oncomplete = () => res(r.result);
+        tx.onerror = tx.onabort = () => rej(tx.error || new Error("IndexedDB failed"));
+      });
+    },
+    async get(c) {
+      const s = await this.run("readonly", o => o.get("board:" + c)).catch(() => null);
+      return s ? JSON.parse(s) : store.get("nt.board." + c, null); // older copies, and browsers without IndexedDB
+    },
+    async set(c, v) {
+      const s = JSON.stringify(v);
+      try { await this.run("readwrite", o => o.put(s, "board:" + c)); store.del("nt.board." + c); }
+      catch (e) { console.warn("IndexedDB unavailable", e); store.set("nt.board." + c, v); }
+    },
+    async rename(c, title) { const b = await this.get(c); if (b) await this.set(c, Object.assign(b, { title })); },
+    async del(c) { store.del("nt.board." + c); await this.run("readwrite", o => o.delete("board:" + c)).catch(() => { }); },
+    /** Copies from before this was in IndexedDB. */
+    async moveOld() {
+      let keys = [];
+      try { keys = [...new Set([...Object.keys(localStorage), ...Object.keys(sessionStorage)])].filter(k => k.startsWith("nt.board.")); } catch { }
+      for (const k of keys) {
+        const c = k.slice("nt.board.".length), v = store.get(k, null);
+        if (v && !await this.run("readonly", o => o.getKey("board:" + c)).catch(() => true)) await this.set(c, v);
+        else if (!v) store.del(k);
+      }
+    },
+  };
   const idbObjectUrls = new Map();
   function rewriteMediaUrl(url) {
     const s = String(url || "");
@@ -875,7 +910,7 @@
           await rpc("nt_pages", { p_code: c, p_put: rows, p_del: [] });
           broadcastUserLive("board_added", { code: c, title: scanTitle, pages: res.length });
         }
-        store.set("nt.board." + c, { code: c, title: scanTitle, pages: rows, items: [], updated: Date.now(), opened: Date.now(), isLocal: !isServer });
+        await boardCopies.set(c, { code: c, title: scanTitle, pages: rows, items: [], updated: Date.now(), opened: Date.now(), isLocal: !isServer });
         const recent = store.get("nt.recent", []) || [];
         store.set("nt.recent", [{ code: c, title: scanTitle, pages: rows.length, updated: Date.now(), opened: Date.now(), isLocal: !isServer }, ...recent.filter(b => b.code !== c)]);
         tk.done("Opening…"); openBoard(c);
@@ -913,7 +948,7 @@
         await rpc("nt_pages", { p_code: c, p_put: rows, p_del: [] });
         broadcastUserLive("board_added", { code: c, title: pdfTitle, pages: rows.length });
       }
-      store.set("nt.board." + c, { code: c, title: pdfTitle, pages: rows, items: [], updated: Date.now(), opened: Date.now(), isLocal: !isServer });
+      await boardCopies.set(c, { code: c, title: pdfTitle, pages: rows, items: [], updated: Date.now(), opened: Date.now(), isLocal: !isServer });
       const recent = store.get("nt.recent", []) || [];
       store.set("nt.recent", [{ code: c, title: pdfTitle, pages: rows.length, updated: Date.now(), opened: Date.now(), isLocal: !isServer }, ...recent.filter(b => b.code !== c)]);
       tk.done(`Ready — ${rows.length} page${rows.length > 1 ? "s" : ""}`, 800);
@@ -937,7 +972,7 @@
     }
     const initPage = { key: randomKey(10), pos: 0, w: w || 2400, h: h || 1600, tpl: tpl || "BLANK", paper, inf: !!inf };
     const boardState = { code: c, title: finalTitle, pages: [initPage], items: [], updated: Date.now(), opened: Date.now(), isLocal: !isServer };
-    store.set("nt.board." + c, boardState);
+    await boardCopies.set(c, boardState);
     const recent = store.get("nt.recent", []) || [];
     store.set("nt.recent", [{ code: c, title: finalTitle, pages: 1, updated: Date.now(), opened: Date.now(), isLocal: !isServer }, ...recent.filter(b => b.code !== c)]);
     return c;
@@ -1042,8 +1077,7 @@
             try { await rpc("nt_rename_board", { p_code: b.code, p_title: t }); } catch {}
           }
           b.title = t;
-          const localB = store.get("nt.board." + b.code, null);
-          if (localB) { localB.title = t; store.set("nt.board." + b.code, localB); }
+          await boardCopies.rename(b.code, t);
           const recent = store.get("nt.recent", []) || [];
           const idx = recent.findIndex(r => r.code === b.code);
           if (idx >= 0) { recent[idx].title = t; store.set("nt.recent", recent); }
@@ -1056,7 +1090,7 @@
         if (auth.user && !b.isLocal && !b.view && API && KEY) {
           try { await rpc("nt_leave_board", { p_code: b.code }); } catch {}
         }
-        store.del("nt.board." + b.code);
+        await boardCopies.del(b.code);
         store.set("nt.recent", (store.get("nt.recent", []) || []).filter(r => r.code !== b.code));
         broadcastUserLive("board_removed", { code: b.code });
         loadLibrary();
@@ -2753,7 +2787,7 @@
       for (const [pk, pm] of items) {
         for (const it of pm.values()) allItems.push({ id: it.id, page: pk, data: it.data });
       }
-      store.set("nt.board." + code, { code, title, pages, items: allItems, updated: Date.now() });
+      boardCopies.set(code, { code, title, pages, items: allItems, updated: Date.now() });
       const recent = store.get("nt.recent", []) || [];
       const idx = recent.findIndex(r => r.code === code);
       if (idx >= 0) {
@@ -2808,7 +2842,27 @@
       if (code) broadcastUserLive("board_sync", { code, title, updated: Date.now() });
     }, 1500);
   }
-  const saveOutbox = () => { if (code) store.set("nt.outbox." + code, [...outbox]); };
+  // With the items themselves (up to a limit), so unsent edits don't depend on the copy of the whole notebook.
+  function saveOutbox() {
+    if (!code) return;
+    let room = 300000;
+    store.set("nt.outbox." + code, [...outbox].map(([id, v]) => {
+      const it = !v.del && room > 0 && pageItems(v.page).get(id);
+      if (!it) return [id, v];
+      room -= it.data.p ? it.data.p.length * 6 : 500;
+      return [id, { page: v.page, del: false, data: it.data }];
+    }));
+  }
+  function loadOutbox() {
+    outbox = new Map();
+    for (const [id, v] of store.get("nt.outbox." + code, [])) {
+      const m = pageItems(v.page);
+      if (v.data) try { m.set(id, makeItem(id, v.page, v.data)); } catch { continue; }
+      // Without the item we don't know what the edit was. Sending it would delete the item for everyone.
+      if (v.del) m.delete(id); else if (!m.has(id)) continue;
+      outbox.set(id, { page: v.page, del: !!v.del });
+    }
+  }
   function scheduleFlush(hint, delay = 250) {
     if (hint) hintAfter = true;
     saveOutbox(); clearTimeout(flushTimer); flushTimer = setTimeout(flush, delay);
@@ -5315,8 +5369,7 @@
     const t = await prompt2("Rename notebook", title); if (!t || t === title) return;
     setTitle(t);
     if (code) {
-      const localB = store.get("nt.board." + code, null);
-      if (localB) { localB.title = t; store.set("nt.board." + code, localB); }
+      await boardCopies.rename(code, t);
       const recent = store.get("nt.recent", []) || [];
       const idx = recent.findIndex(r => r.code === code);
       if (idx >= 0) { recent[idx].title = t; store.set("nt.recent", recent); }
@@ -6926,7 +6979,7 @@
       }
     }
     if (readOnly && !b && !joinErr) { code = c; await showHome(); viewEnded(); return; }
-    const localData = store.get("nt.board." + c, null);
+    const localData = await boardCopies.get(c);
     if (!b) {
       if (joinErr && !(localData && localData.isLocal)) {
         b = { code: c, title: localData ? localData.title : "Notebook " + c.slice(0, 4) };
@@ -6947,7 +7000,6 @@
     $("home").classList.add("hidden"); $("editor").classList.remove("hidden");
     desk = deskColor(); loadFonts();
     setTitle(b.title || "Notebook");
-    outbox = new Map(store.get("nt.outbox." + code, []));
     setStatus(isLocal ? "offline" : "connecting");
     resize(); setTool("pen"); updateUndo();
 
@@ -6965,7 +7017,9 @@
       }
       relayout();
       render();
-    } else if (isLocal && !pages.length) {
+    }
+    loadOutbox();
+    if (!pages.length && isLocal) {
       pages = [{ key: randomKey(10), pos: 0, w: 2400, h: 1600, tpl: "BLANK", paper: PAPERS[0], inf: true }];
       relayout();
       render();
@@ -7086,6 +7140,7 @@
       }
     }
     showHome();
+    boardCopies.moveOld();
   }
   start();
 })();
