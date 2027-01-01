@@ -383,12 +383,13 @@ begin
   where p.key is null or public.nt_page_json(p) <> o.data;
   select array_agg(p.key) into v_pages_del from public.board_pages p
   where p.code = p_code and not p.deleted and p.key not in (select o.key from public.nt_pages_at(p_code, p_at) o);
+  -- First, because this also deletes what is on the removed pages, and some of that may have to come back.
+  perform public.nt_pages(p_code, v_pages, v_pages_del);
   select coalesce(jsonb_agg(jsonb_build_object('id', o.id, 'page', o.page, 'data', o.data)), '[]'::jsonb) into v_items
   from public.nt_items_at(p_code, p_at) o left join public.board_items i on i.code = p_code and i.id = o.id
   where i.id is null or i.deleted or i.page <> o.page or i.data <> o.data;
   select array_agg(i.id) into v_items_del from public.board_items i
   where i.code = p_code and not i.deleted and i.id not in (select o.id from public.nt_items_at(p_code, p_at) o);
-  perform public.nt_pages(p_code, v_pages, v_pages_del);
   perform public.nt_apply(p_code, v_items, v_items_del);
 end $$;
 
