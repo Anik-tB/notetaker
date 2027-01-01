@@ -40,6 +40,9 @@ func testServer(t *testing.T) *Server {
 	}
 	s.guard = newUploadGuard(s.cfg)
 	s.boardExists = func(_ context.Context, code string) (bool, error) { return code == "abc123def456", nil }
+	s.resolveView = func(_ context.Context, view string) (string, bool, error) {
+		return "abc123def456", view == "v-viewer123456", nil
+	}
 	return s
 }
 
@@ -279,8 +282,8 @@ func TestWaitForPostgres(t *testing.T) {
 
 func TestLiveSessionNeedsTwoClientsOnANotebook(t *testing.T) {
 	h := newHub()
-	a := &wsClient{joined: map[string]struct{}{}}
-	b := &wsClient{joined: map[string]struct{}{}}
+	a := &wsClient{joined: map[string]string{}}
+	b := &wsClient{joined: map[string]string{}}
 	h.join("realtime:user-x", a)
 	h.join("realtime:user-x", b)
 	h.join("realtime:nt-abcdef123456", a)

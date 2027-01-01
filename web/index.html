@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=5.1">
+<link rel="stylesheet" href="style.css?v=5.2">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="icon" type="image/png" sizes="192x192" href="logo-192.png">
 <link rel="preload" href="fonts/Excalifont-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -98,6 +98,7 @@
 
     <!-- Centered Excalidraw Floating Toolbar Pill -->
     <div class="toolbar-wrapper">
+      <div id="view-badge" class="pill"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>View only</div>
       <nav id="toolbar" class="pill excal-toolbar" role="toolbar" aria-label="Canvas tools">
         <button id="tool-lock" class="tool lock-tool" data-tip="Keep tool active after drawing" aria-label="Lock tool">
           <svg viewBox="0 0 24 24" class="lock-svg"><path class="lock-shackle" d="M8 11V7a4 4 0 018 0v4"/><rect class="lock-body" x="5" y="11" width="14" height="10" rx="2"/><circle class="lock-keyhole" cx="12" cy="16" r="1.2"/></svg>
@@ -389,7 +390,7 @@
 <div id="tasks"></div>
 
 <script src="config.js"></script>
-<script src="app.js?v=5.6"></script>
+<script src="app.js?v=5.7"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {

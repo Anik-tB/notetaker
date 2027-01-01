@@ -48,6 +48,8 @@ trap start_again EXIT
 # All or nothing: on any error the database stays as it was.
 pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error \
   --dbname="$DATABASE_URL" "$FROM/db.dump"
+# The backup may be older than the server: add what the schema got since.
+PGOPTIONS="-c client_min_messages=warning" psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -f "$SCRIPT_DIR/schema.sql"
 mkdir -p "$DATA_DIR/uploads"
 rsync -a "$FROM/uploads/" "$DATA_DIR/uploads/"
 echo "Restored $(basename "$FROM")."

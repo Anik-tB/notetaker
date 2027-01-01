@@ -92,5 +92,9 @@ class CollabStore private constructor(private val file: File, val code: String) 
             val t = input.trim().substringAfterLast('#').substringAfterLast('/').substringAfterLast('=').lowercase()
             return t.takeIf { it.length in 10..32 && it.all { c -> c.isLetterOrDigit() } }
         }
+
+        /** The code of a view-only link ("v-…"). Those open in the browser, which has the read-only view. */
+        fun parseViewCode(input: String): String? =
+            Regex("""(?:^|[#/=])(v-[a-z0-9]{10,32})$""").find(input.trim().lowercase())?.groupValues?.get(1)
     }
 }

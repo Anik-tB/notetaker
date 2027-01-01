@@ -24,6 +24,7 @@ type Server struct {
 	guard *uploadGuard
 	// boardExists is a field so tests can run without a database.
 	boardExists func(ctx context.Context, code string) (bool, error)
+	resolveView func(ctx context.Context, view string) (code string, ok bool, err error)
 }
 
 func main() {
@@ -73,6 +74,7 @@ func main() {
 		guard: newUploadGuard(cfg),
 	}
 	srv.boardExists = srv.queryBoardExists
+	srv.resolveView = srv.queryView
 
 	go srv.cleanupLoop(ctx)
 	go srv.keepAwakeLoop(ctx)

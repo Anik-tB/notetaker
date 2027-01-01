@@ -25,6 +25,7 @@ async function open(c, prep) {
   await sleep(600);
   return p;
 }
+const shot = (p, name) => p.screenshot({ path: `screenshots/${name}.png` });
 const count = p => p.evaluate(() => __nt.count("ink"));
 async function draw(p, y) {
   await p.mouse.move(300, y); await p.mouse.down();
@@ -84,6 +85,41 @@ async function until(p, n, ms) {
   const put = (c, body) => fetch(`${API}/storage/v1/object/nt-files/${c}/${key()}.png`, { method: "POST", headers: { apikey: KEY, "Content-Type": "image/png" }, body }).then(r => r.status);
   const c = await board(), got = [await put(c, png), await put("nosuchboard1", png), await put(c, "<html></html>")];
   check("uploads are checked", got.join() === "200,404,415", got.join());
+}
+{ // 5. a view-only link shows everything live, changes nothing and never gives the edit code away
+  const c = await board(), a = await open(c);
+  await a.click("#share"); await a.click('[data-a="view-on"]');
+  const link = await a.inputValue("#view-url"), v = link.split("#")[1];
+  await shot(a, "share");
+  await a.click('[data-a="close"]');
+  const seen = [];
+  const b = await open(v, p => {
+    p.on("websocket", ws => ws.on("framereceived", f => seen.push(String(f.payload))));
+    p.on("response", async r => { if (r.url().startsWith(API)) seen.push(`${r.status()} ${r.url()}`, await r.text().catch(() => "")); });
+  });
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await fetch(`${API}/storage/v1/object/nt-files/${c}/pic.png`, { method: "POST", headers: { apikey: KEY, "Content-Type": "image/png" }, body: png });
+  await rpc("nt_apply", { p_code: c, p_put: [{ id: "pic", page: "page1", data: { t: "img", x0: 100, y0: 480, x1: 300, y1: 680, u: `${API}/storage/v1/object/public/nt-files/${c}/pic.png` } }], p_del: [] });
+  await draw(a, 300);
+  check("a viewer sees ink live", await until(b, 1, 4000) >= 0);
+  await b.waitForFunction(() => __nt.count("img") === 1, null, { timeout: 5000 }).catch(() => { });
+  await sleep(1000);
+  const pics = seen.filter(s => /^\d+ http.*\/nt-files\//.test(s));
+  check("a viewer gets images", await b.evaluate(() => __nt.count("img")) === 1 && pics.some(u => u.startsWith("200 ") && u.endsWith(`/nt-files/${v}/pic.png`)), pics.join(" ") || "no image was requested");
+  await shot(b, "viewer");
+  await b.keyboard.press("p"); await draw(b, 400);
+  await b.keyboard.press("Control+a"); await b.keyboard.press("Delete"); await b.keyboard.press("Control+z");
+  await b.mouse.dblclick(500, 500); await b.keyboard.type("hello");
+  await sleep(1000);
+  const s = await rpc("nt_state", { p_code: c, p_since: null });
+  check("a viewer can't change anything", s.items.length === 2 && await count(a) === 1 && await count(b) === 1 && await b.evaluate(() => __nt.texts().length) === 0);
+  const refused = await Promise.all(["nt_apply", "nt_pages", "nt_rename_board", "nt_create_board", "nt_view_link"].map(f => rpc(f, { p_code: v, p_title: "x", p_on: true }).then(() => false, () => true)));
+  check("the server refuses a viewer's changes", refused.every(Boolean), refused.join());
+  check("the edit code never reaches a viewer", seen.length > 5 && !seen.some(x => x.includes(c)), `${seen.length} messages checked`);
+  await a.click("#share"); await a.click('[data-a="view-off"]');
+  const ended = await b.waitForSelector("text=This link was turned off", { timeout: 8000 }).then(() => true, () => false);
+  check("turning the link off ends it at once", ended && await rpc("nt_state", { p_code: v }) === null);
+  await shot(b, "turned-off");
 }
 await browser.close();
 const ok = results.every(Boolean);

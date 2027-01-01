@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.activity.compose.LocalActivity
+import com.anik.notetaker.ui.openInBrowser
 import com.anik.notetaker.collab.Account
 import com.anik.notetaker.collab.CollabStore
 import com.anik.notetaker.collab.Supabase
@@ -83,7 +84,13 @@ fun SharedNotebooksDialog(onDismiss: () -> Unit, onOpen: (code: String) -> Unit)
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(code, { code = it }, label = { Text("Code or link") }, singleLine = true, modifier = Modifier.weight(1f))
-                    TextButton(enabled = CollabStore.parseCode(code) != null, onClick = { CollabStore.parseCode(code)?.let(onOpen) }) { Text("Join") }
+                    val viewCode = CollabStore.parseViewCode(code)
+                    TextButton(enabled = viewCode != null || CollabStore.parseCode(code) != null, onClick = {
+                        if (viewCode != null) {
+                            runCatching { context.openInBrowser(com.anik.notetaker.collab.CollabSession.shareLink(viewCode)) }
+                                .onFailure { error = "Open this view-only link in a browser" }
+                        } else CollabStore.parseCode(code)?.let(onOpen)
+                    }) { Text(if (viewCode != null) "View" else "Join") }
                 }
                 if (user == null) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

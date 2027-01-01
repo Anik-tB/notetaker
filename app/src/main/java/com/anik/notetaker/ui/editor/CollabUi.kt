@@ -31,10 +31,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +52,9 @@ import androidx.compose.material3.VerticalDivider
 import com.anik.notetaker.collab.CollabSession
 import com.anik.notetaker.collab.Supabase
 import com.anik.notetaker.ui.isAppDark
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import org.json.JSONTokener
 
 /** Avatars and status of everyone in the notebook, positioned bottom-right of the screen. Tap one to follow them. */
 @Composable
@@ -211,6 +216,7 @@ fun CollabDialog(
                             context.startActivity(Intent.createChooser(send, "Share link"))
                         }) { Text("Share…") }
                     }
+                    ViewLink(collab)
                     Spacer(Modifier.height(2.dp))
                     TextButton(onClick = onStop) { Text("Stop sharing on this device", color = MaterialTheme.colorScheme.error) }
                 }
@@ -225,4 +231,49 @@ fun CollabDialog(
         },
         dismissButton = { if (collab == null) TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** A second link that shows everything live but can't change anything, for a class for example. */
+@Composable
+private fun ViewLink(collab: CollabSession) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var link by remember(collab) { mutableStateOf<String?>(null) }
+    var busy by remember(collab) { mutableStateOf(true) }
+    var error by remember(collab) { mutableStateOf<String?>(null) }
+
+    /** [on] null only asks for the link, true makes one, false turns it off. */
+    suspend fun update(on: Boolean?) {
+        busy = true
+        runCatching {
+            val args = JSONObject().put("p_code", collab.code).put("p_on", on ?: JSONObject.NULL)
+            val code = JSONTokener(Supabase.rpc("nt_view_link", args)).nextValue() as? String
+            code?.let(CollabSession::shareLink)
+        }.onSuccess { link = it; error = null }
+            .onFailure { error = "Couldn't reach the server for the view-only link." }
+        busy = false
+    }
+    LaunchedEffect(collab) { update(null) }
+
+    Text("View-only link", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(error ?: if (link == null) "Let people watch in their browser without being able to change anything."
+        else "People with this link see everything live but can't change it.", style = MaterialTheme.typography.bodySmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val current = link
+        if (current == null) {
+            TextButton(enabled = !busy, onClick = { scope.launch { update(true) } }) { Text("Create view-only link") }
+        } else {
+            TextButton(onClick = {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, current)
+                context.startActivity(Intent.createChooser(send, "Share view-only link"))
+            }) { Text("Share…") }
+            TextButton(onClick = {
+                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("NoteTaker view-only link", current))
+            }) { Text("Copy") }
+            TextButton(enabled = !busy, onClick = { scope.launch { update(false) } }) {
+                Text("Turn off", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
 }

@@ -70,3 +70,6 @@ jobs:
         working-directory: tests/live
       - if: failure()
         run: tail -50 /tmp/nt-server.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: screenshots, path: tests/live/screenshots, retention-days: 5, if-no-files-found: ignore }

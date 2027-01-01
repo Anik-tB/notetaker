@@ -583,6 +583,7 @@
           if (m.payload && m.payload.status === "ok") { this.joined = true; this.skipToken = false; this.attempts = 0; this.onStatus(true); }
           else { // refused (usually an expired token): get a fresh one and start over (fall back anonymously if unchanged)
             console.warn("realtime join refused", m.payload);
+            if (readOnly && this === channel) sync(); // the link may have been turned off
             const oldT = auth.token();
             const usedAuth = this.joinedWithToken;
             auth.refresh(true).finally(() => {
@@ -948,7 +949,13 @@
     const list = $("nb-list");
     list.innerHTML = `<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>`;
     try {
-      boardsCache = auth.user ? (await rpc("nt_my_boards") || []) : store.get("nt.recent", []);
+      const recent = store.get("nt.recent", []) || [];
+      boardsCache = recent;
+      if (auth.user) {
+        // Notebooks opened with a view-only link are remembered in this browser only.
+        const at = b => Math.max(new Date(b.updated || 0), new Date(b.opened || 0));
+        boardsCache = (await rpc("nt_my_boards") || []).concat(recent.filter(b => b.view)).sort((a, b) => at(b) - at(a));
+      }
     } catch (e) { list.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
     renderBoards();
   }
@@ -992,7 +999,7 @@
         <button class="more" title="Options" aria-label="Options"><svg class="i" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
         <div class="body"><div class="t">${esc(b.title || "Untitled")}</div>
           <div class="meta">${b.pages != null ? b.pages + (b.pages === 1 ? " page · " : " pages · ") : ""}edited ${esc(ago(b.updated || b.opened || Date.now()))}</div>
-          <div class="foot"><div class="faces">${faces}</div>${people.length ? `<span class="shared"><svg class="i" viewBox="0 0 24 24" style="width:14px;height:14px"><circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0114 0M16 11a3 3 0 100-6M22 20a6 6 0 00-5-5.9"/></svg>Shared with ${people.length}</span>` : ""}</div></div>`;
+          <div class="foot">${b.view ? `<span class="shared">View only</span>` : ""}<div class="faces">${faces}</div>${people.length ? `<span class="shared"><svg class="i" viewBox="0 0 24 24" style="width:14px;height:14px"><circle cx="9" cy="8" r="3.5"/><path d="M2 20a7 7 0 0114 0M16 11a3 3 0 100-6M22 20a6 6 0 00-5-5.9"/></svg>Shared with ${people.length}</span>` : ""}</div></div>`;
       el.onclick = e => { if (e.target.closest(".more")) return; openBoard(b.code); };
       el.onkeydown = e => { if (e.key === "Enter") openBoard(b.code); };
       el.oncontextmenu = e => { e.preventDefault(); boardMenu(b); };
@@ -1018,14 +1025,15 @@
   function boardMenu(b) {
     modal(`<h3>${esc(b.title || "Untitled")}</h3>
       <div class="results" style="margin:0">
-        <button data-a="open"><b>Open</b><small>Continue writing</small></button>
-        <button data-a="copy"><b>Copy invite link</b><small>Anyone with the link can join and edit</small></button>
-        <button data-a="rename"><b>Rename</b></button>
+        <button data-a="open"><b>Open</b><small>${b.view ? "View only" : "Continue writing"}</small></button>
+        ${b.view ? `<button data-a="copy"><b>Copy view-only link</b><small>Anyone with the link can look, not edit</small></button>`
+          : `<button data-a="copy"><b>Copy invite link</b><small>Anyone with the link can join and edit</small></button>
+        <button data-a="rename"><b>Rename</b></button>`}
         <button data-a="leave"><b style="color:var(--danger)">Remove from my list</b><small>The notebook stays for everyone else</small></button>
       </div>
       <div class="row end"><button class="link" data-a="close">Close</button></div>`, async (a, close) => {
       if (a === "open") { close(); openBoard(b.code); }
-      if (a === "copy") { await copyText(linkFor(b.code)); toast("Invite link copied"); close(); }
+      if (a === "copy") { await copyText(linkFor(b.code)); toast("Link copied"); close(); }
       if (a === "rename") {
         close();
         const t = await prompt2("Rename notebook", b.title);
@@ -1045,7 +1053,7 @@
       }
       if (a === "leave") {
         close();
-        if (auth.user && !b.isLocal && API && KEY) {
+        if (auth.user && !b.isLocal && !b.view && API && KEY) {
           try { await rpc("nt_leave_board", { p_code: b.code }); } catch {}
         }
         store.del("nt.board." + b.code);
@@ -1087,8 +1095,10 @@
 
   function parseCode(s) {
     const t = String(s || "").trim().split("#").pop().split("/").pop().split("=").pop().toLowerCase();
-    return /^[a-z0-9]{10,32}$/.test(t) ? t : null;
+    return /^(v-)?[a-z0-9]{10,32}$/.test(t) ? t : null;
   }
+  /** View-only links use a code of their own; the server refuses changes made with it. */
+  const isViewCode = c => c.startsWith("v-");
   const linkFor = c => location.origin + location.pathname + "#" + c;
   function openBoard(c) { location.hash = c; location.reload(); }
 
@@ -1125,6 +1135,7 @@
   // ================================================================== EDITOR STATE
 
   let code = null, title = "", channel = null, since = null;
+  let readOnly = false; // opened through a view-only link
   let canvasBg = store.get("nt.canvasBg", "");
   let pages = [];                 // [{key,pos,w,h,tpl,paper,inf,bg}] in order
   const items = new Map();        // pageKey -> Map(id -> item)
@@ -2724,6 +2735,7 @@
   }
   function saveLocal() {
     saveLocalDirty = false;
+    if (readOnly) return;
     if (code) {
       const allItems = [];
       for (const [pk, pm] of items) {
@@ -2749,6 +2761,7 @@
   }
 
   function commit(key, removed, added, record = true) {
+    if (readOnly) return;
     const addedIds = new Set(added.map(i => i.id));
     applyChange(key, removed.map(i => i.id), added);
     scheduleSaveLocal();
@@ -2823,6 +2836,7 @@
   }
   const pageRow = p => ({ key: p.key, pos: p.pos, w: p.w, h: p.h, tpl: p.tpl, paper: p.paper, inf: p.inf, bg: p.bg || null });
   async function pushPages(list, del) {
+    if (readOnly) return;
     saveLocal();
     if (!code || !API || !KEY) return;
     try {
@@ -2870,6 +2884,7 @@
     try {
       const p_since = since ? new Date(new Date(since.replace(/(\.\d{3})\d+/, "$1")).getTime() - 10000).toISOString() : null;
       const st = await rpc("nt_state", { p_code: code, p_since });
+      if (!st && readOnly) { viewEnded(); return; }
       if (!st) { toast("This shared notebook no longer exists", 0); return; }
       if (st.title && st.title !== title) setTitle(st.title);
       const serverPages = st.pages || [];
@@ -2903,9 +2918,9 @@
   }
   function setTitle(t) {
     title = t; $("title").textContent = t; document.title = t + " · NoteTaker Live";
-    if (!auth.user && code) {
+    if (code && (readOnly || !auth.user)) {
       const rec = (store.get("nt.recent", []) || []).filter(r => r.code !== code);
-      rec.unshift({ code, title: t, opened: new Date().toISOString() });
+      rec.unshift({ code, title: t, opened: new Date().toISOString(), ...(readOnly ? { view: true } : {}) });
       store.set("nt.recent", rec.slice(0, 50));
     }
   }
@@ -3014,7 +3029,7 @@
       }
       if (changed) { renderPeople(); render(); }
     }
-    if (!channel || !channel.joined) return;
+    if (readOnly || !channel || !channel.joined) return;
     const s = currentSlot();
     const vp = s ? { pg: s.page.key, y: Math.round((camY + (H + topInset()) / 2) / zoom - s.top), x: Math.round((camX + W / 2) / zoom - s.left) } : null;
     const vpStr = JSON.stringify(vp);
@@ -3146,6 +3161,7 @@
   }
 
   function setTool(t) {
+    if (readOnly) t = "hand";
     if (t !== "lasso" && sel) clearSelection();
     if (["rect", "diamond", "ellipse", "arrow", "line"].includes(t)) {
       shapeKind = t;
@@ -4086,6 +4102,7 @@
 
   // right-click / long-press menu
   function openContext(x, y) {
+    if (readOnly) return;
     const box = $("ctx");
     const has = !!sel, local = !!store.get("nt.clip", null);
     const row = (act, label, key, cls) => `<button data-ctx="${act}" class="${cls || ""}">${label}${key ? `<span class="key">${key}</span>` : ""}</button>`;
@@ -4507,7 +4524,7 @@
   });
 
   canvas.addEventListener("dblclick", e => {
-    if (tool !== "lasso" && tool !== "hand" && tool !== "text") return;
+    if (readOnly || (tool !== "lasso" && tool !== "hand" && tool !== "text")) return;
     const xy = canvasXY(e);
     const s = slotAt(xy.x, xy.y); if (!s) return;
     const pt = toPage(s, xy.x, xy.y);
@@ -4622,10 +4639,14 @@
   canvas.addEventListener("dragover", e => e.preventDefault());
   canvas.addEventListener("drop", e => {
     e.preventDefault();
+    if (readOnly) return;
     const f = [...(e.dataTransfer.files || [])];
     const pdf = f.find(x => x.type === "application/pdf");
     if (pdf) importPdf(pdf); else f.filter(x => x.type.startsWith("image/")).forEach(x => insertImageFile(x, { x: e.offsetX, y: e.offsetY }));
   });
+  // What still works in a notebook opened with a view-only link: moving around, search, export.
+  const VIEW_CTRL_KEYS = new Set(["h", "s", "e", "f", "=", "+", "-", "0"]);
+  const VIEW_KEYS = new Set(["escape", "?", "g", " ", "pagedown", "pageup", "arrowleft", "arrowright", "arrowup", "arrowdown"]);
   // Keyboard copy/cut/paste go through the browser's clipboard events (works in every browser).
   const typing = e => !code || editing || e.target.tagName === "INPUT" || (e.target.tagName === "TEXTAREA" && e.target !== ta) || !$("modal").classList.contains("hidden");
   function onCopy(e, cut) {
@@ -4641,7 +4662,7 @@
   window.addEventListener("copy", e => onCopy(e, false));
   window.addEventListener("cut", e => onCopy(e, true));
   window.addEventListener("paste", e => {
-    if (typing(e)) return;
+    if (readOnly || typing(e)) return;
     e.preventDefault();
     const cd = e.clipboardData;
     const image = cd ? [...cd.files].find(f => f.type.startsWith("image/")) : null;
@@ -4653,6 +4674,7 @@
     const field = e.target.tagName === "INPUT" || (e.target.tagName === "TEXTAREA" && e.target !== ta);
     if ((!code && !isEditing()) || editing || field || !$("modal").classList.contains("hidden")) return;
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+    if (readOnly && !(mod ? VIEW_CTRL_KEYS : VIEW_KEYS).has(k)) return;
     if (mod && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (mod && k === "y") { e.preventDefault(); redo(); return; }
     if (mod && k === "h") { e.preventDefault(); goHome(); return; }
@@ -5167,6 +5189,7 @@
   }
 
   async function renameBoard() {
+    if (readOnly) return;
     const t = await prompt2("Rename notebook", title); if (!t || t === title) return;
     setTitle(t);
     if (code) {
@@ -6339,15 +6362,38 @@
       <div class="share-link"><input id="share-url" readonly value="${esc(link)}"><button class="primary" data-a="copy">Copy link</button></div>
       <div class="row"><span class="muted">Code</span><b style="font-family:ui-monospace,monospace;letter-spacing:.06em">${esc(code.match(/.{1,4}/g).join(" "))}</b>
         ${navigator.share ? `<span class="spacer" style="flex:1"></span><button class="secondary" data-a="native">Share via…</button>` : ""}</div>
+      <label>View-only link</label>
+      <div id="view-link"><p class="muted">Loading…</p></div>
       <label>In this notebook</label>
       <div class="people-list"><div class="p">${avatarEl(me.name, me.color, me.avatar, "", "").outerHTML}<span>${esc(me.name)} (you)</span></div>${people}</div>
       <div class="row end"><button class="link" data-a="close">Done</button></div>`, async (a, c) => {
       if (a === "copy") { await copyText(link); toast("Link copied — send it to your friend", 2200); }
       if (a === "native") { try { await navigator.share({ title, text: "Write with me live", url: link }); } catch { } }
+      if (a === "view-on") showViewLink(true);
+      if (a === "view-off") showViewLink(false);
+      if (a === "view-copy") { await copyText($("view-url").value); toast("View-only link copied", 2200); }
       if (a === "close") c();
     });
     void close;
+    showViewLink(null);
     const inp = $("share-url"); if (inp) { inp.onfocus = () => inp.select(); inp.select(); }
+  }
+
+  /** Fills the view-only part of the share dialog; [on] true makes a link, false turns it off. */
+  async function showViewLink(on) {
+    let html;
+    try {
+      const v = await rpc("nt_view_link", { p_code: code, p_on: on });
+      html = v
+        ? `<div class="share-link"><input id="view-url" readonly value="${esc(linkFor(v))}"><button class="secondary" data-a="view-copy">Copy link</button></div>
+           <p class="muted">People with this link see everything live but can't change it. <button class="link danger" data-a="view-off">Turn off</button></p>`
+        : `<p class="muted">Let people watch without being able to change anything, like a class. <button class="link" data-a="view-on">Create view-only link</button></p>`;
+      if (on === false) toast("View-only link turned off", 2200);
+    } catch (e) {
+      console.warn("view link", e);
+      html = `<p class="error">Couldn't reach the server. Try again in a moment.</p>`;
+    }
+    const box = $("view-link"); if (box) box.innerHTML = html;
   }
 
   $("share").onclick = () => {
@@ -6498,7 +6544,19 @@
     });
   }
 
+  /** The view-only link was turned off (or never existed). */
+  function viewEnded() {
+    if (channel) { channel.closed = true; channel.restart(); channel = null; }
+    store.set("nt.recent", (store.get("nt.recent", []) || []).filter(r => r.code !== code));
+    setStatus("offline");
+    modal(`<h3>This link was turned off</h3><p>Ask the person who shared the notebook for a new link.</p>
+      <div class="row end"><button class="primary" data-a="home">Go to my notebooks</button></div>`,
+    a => { if (a === "home") { history.replaceState(null, "", location.pathname); location.reload(); } });
+  }
+
   async function openEditor(c) {
+    readOnly = isViewCode(c);
+    document.body.classList.toggle("viewing", readOnly);
     let b = null;
     let isLocal = false;
     let joinErr = null;
@@ -6510,6 +6568,7 @@
         console.warn("Could not join remote board:", e);
       }
     }
+    if (readOnly && !b && !joinErr) { code = c; await showHome(); viewEnded(); return; }
     const localData = store.get("nt.board." + c, null);
     if (!b) {
       if (joinErr && !(localData && localData.isLocal)) {
@@ -6568,7 +6627,7 @@
     }
 
     const pendingTpl = store.get("nt.pendingTpl", null);
-    if (pendingTpl && TEMPLATES_BOARD[pendingTpl]) { store.del("nt.pendingTpl"); setTimeout(() => { insertTemplate(TEMPLATES_BOARD[pendingTpl]()); setTool("pen"); }, 350); }
+    if (!readOnly && pendingTpl && TEMPLATES_BOARD[pendingTpl]) { store.del("nt.pendingTpl"); setTimeout(() => { insertTemplate(TEMPLATES_BOARD[pendingTpl]()); setTool("pen"); }, 350); }
     startTicker();
     setInterval(() => auth.refresh(), 60000);
     window.addEventListener("beforeunload", () => { flushSaveLocal(); if (channel) channel.send("bye", { u: me.id }); });

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net"
@@ -25,7 +26,10 @@ func newHub() *Hub {
 	}
 }
 
-func (h *Hub) join(topic string, c *wsClient) {
+func (h *Hub) join(topic string, c *wsClient) { h.joinAs(topic, "", c) }
+
+// joinAs adds a client to a topic; view is the view code when it may only read.
+func (h *Hub) joinAs(topic, view string, c *wsClient) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	peers := h.topics[topic]
@@ -36,7 +40,7 @@ func (h *Hub) join(topic string, c *wsClient) {
 	}
 	h.syncs[topic].lastJoin = time.Now()
 	peers[c] = struct{}{}
-	c.joined[topic] = struct{}{}
+	c.joined[topic] = view
 }
 
 func (h *Hub) leave(topic string, c *wsClient) {
@@ -69,18 +73,19 @@ func (h *Hub) leaveAll(c *wsClient) {
 
 func (h *Hub) broadcast(topic string, sender *wsClient, msg []byte) {
 	for _, p := range h.others(topic, sender) {
-		p.tryEnqueue(msg)
+		_, frame := p.forPeer(topic, msg)
+		p.tryEnqueue(frame)
 	}
 }
 
-func (h *Hub) others(topic string, sender *wsClient) []*wsClient {
+func (h *Hub) others(topic string, sender *wsClient) []peer {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	peers := h.topics[topic]
-	targets := make([]*wsClient, 0, len(peers))
+	targets := make([]peer, 0, len(peers))
 	for p := range peers {
 		if p != sender {
-			targets = append(targets, p)
+			targets = append(targets, peer{p, p.joined[topic]})
 		}
 	}
 	return targets
@@ -89,7 +94,7 @@ func (h *Hub) others(topic string, sender *wsClient) []*wsClient {
 type wsClient struct {
 	conn   *websocket.Conn
 	wake   chan struct{}
-	joined map[string]struct{}
+	joined map[string]string // topic -> view code ("" = may also send); guarded by the hub
 	uid    string
 	mu     sync.Mutex
 	queue  []outMsg
@@ -173,7 +178,14 @@ func (s *Server) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 				client.tryEnqueue(phxReply(msg.Topic, msg.Ref, msg.JoinRef, "error", errPayload))
 				continue
 			}
-			s.hub.join(msg.Topic, client)
+			if code := strings.TrimPrefix(msg.Topic, notebookTopic); isViewCode(code) {
+				if !s.joinView(r.Context(), client, code) {
+					client.tryEnqueue(phxReply(msg.Topic, msg.Ref, msg.JoinRef, "error", json.RawMessage(`{"reason":"link turned off"}`)))
+					continue
+				}
+			} else {
+				s.hub.join(msg.Topic, client)
+			}
 			client.tryEnqueue(phxReply(msg.Topic, msg.Ref, msg.JoinRef, "ok", json.RawMessage(`{}`)))
 
 		case "access_token":
@@ -191,7 +203,7 @@ func (s *Server) handleRealtimeWS(w http.ResponseWriter, r *http.Request) {
 			}
 
 		case "broadcast":
-			if !s.isJoined(client, msg.Topic) {
+			if !s.maySend(client, msg.Topic) {
 				continue
 			}
 			out, err := json.Marshal(phxMessage{
@@ -224,7 +236,9 @@ func (s *Server) relay(client *wsClient, msg phxMessage, frame []byte) {
 	switch b.Event {
 	case "live":
 		for _, p := range s.hub.others(msg.Topic, client) {
-			p.enqueueLive(msg.Topic, b.Payload, frame)
+			topic, out := p.forPeer(msg.Topic, frame)
+			_, live := p.forPeer(msg.Topic, b.Payload)
+			p.enqueueLive(topic, live, out)
 		}
 		return
 	case "sync":
@@ -241,11 +255,27 @@ func (s *Server) relay(client *wsClient, msg phxMessage, frame []byte) {
 	}
 }
 
-func (s *Server) isJoined(c *wsClient, topic string) bool {
+// maySend: viewers are joined under the notebook's real topic, which they don't know, and read only.
+func (s *Server) maySend(c *wsClient, topic string) bool {
 	s.hub.mu.RLock()
 	defer s.hub.mu.RUnlock()
-	_, ok := c.joined[topic]
-	return ok
+	view, ok := c.joined[topic]
+	return ok && view == ""
+}
+
+func (s *Server) joinView(ctx context.Context, c *wsClient, view string) bool {
+	code, ok, err := s.resolveView(ctx, view)
+	if err != nil || !ok {
+		return false
+	}
+	topic := notebookTopic + code
+	s.hub.joinAs(topic, view, c)
+	// Turned off while joining: dropViewers may have run just before we were in the list.
+	if _, ok, err := s.resolveView(ctx, view); err != nil || !ok {
+		s.hub.leave(topic, c)
+		return false
+	}
+	return true
 }
 
 func (s *Server) authorizeJoin(c *wsClient, topic, accessToken string) string {

@@ -38,7 +38,7 @@ type broadcastPayload struct {
 }
 
 func newWSClient(conn *websocket.Conn) *wsClient {
-	return &wsClient{conn: conn, wake: make(chan struct{}, 1), joined: make(map[string]struct{})}
+	return &wsClient{conn: conn, wake: make(chan struct{}, 1), joined: make(map[string]string)}
 }
 
 func (c *wsClient) signal() {

@@ -54,6 +54,29 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	view := ""
+	if code := argString(args, "p_code"); isViewCode(code) {
+		switch fn {
+		case "nt_join":
+			fn = "nt_board" // viewers don't become members
+		case "nt_board", "nt_state":
+		default:
+			writeJSONError(w, http.StatusForbidden, "this link can only be used to view the notebook")
+			return
+		}
+		real, ok, err := s.resolveView(r.Context(), code)
+		if err != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "database unavailable")
+			return
+		}
+		if !ok {
+			writeJSON(w, http.StatusOK, nil)
+			return
+		}
+		view = code
+		args["p_code"], _ = json.Marshal(real)
+	}
+
 	switch fn {
 	case "nt_create_board":
 		if !s.allow(w, r, newBoardCost) {
@@ -101,6 +124,8 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		_, execErr = tx.Exec(r.Context(), `SELECT public.nt_leave_board($1)`, argString(args, "p_code"))
 	case "nt_state":
 		execErr = tx.QueryRow(r.Context(), `SELECT public.nt_state($1, $2::timestamptz)::text`, argString(args, "p_code"), argOptString(args, "p_since")).Scan(&out)
+	case "nt_view_link":
+		execErr = tx.QueryRow(r.Context(), `SELECT to_json(public.nt_view_link($1, $2))::text`, argString(args, "p_code"), argOptBool(args, "p_on")).Scan(&out)
 	case "nt_apply":
 		_, execErr = tx.Exec(r.Context(), `SELECT public.nt_apply($1, $2::jsonb, $3::text[])`,
 			argString(args, "p_code"), argJSON(args, "p_put", "[]"), argStringSlice(args, "p_del"))
@@ -127,6 +152,12 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.announceSaved(fn, args, clientID(r))
+	if on := argOptBool(args, "p_on"); fn == "nt_view_link" && on != nil && !*on {
+		s.hub.dropViewers(notebookTopic + argString(args, "p_code"))
+	}
+	if view != "" {
+		out = hideCode(out, argString(args, "p_code"), view)
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -159,6 +190,12 @@ func argOptString(args map[string]json.RawMessage, key string) *string {
 		return nil
 	}
 	return &s
+}
+
+func argOptBool(args map[string]json.RawMessage, key string) *bool {
+	var b *bool
+	_ = json.Unmarshal(args[key], &b)
+	return b
 }
 
 func argJSON(args map[string]json.RawMessage, key, fallback string) string {

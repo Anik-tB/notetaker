@@ -167,6 +167,15 @@ func (s *Server) handleStoragePublic(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	cache := "public, max-age=31536000, immutable"
+	if isViewCode(board) {
+		code, ok, err := s.resolveView(r.Context(), board)
+		if err != nil || !ok {
+			http.NotFound(w, r)
+			return
+		}
+		board, cache = code, "private, max-age=86400" // no shared cache may outlive the link
+	}
 	full := filepath.Join(s.cfg.DataDir, "uploads", board, file)
 	f, err := os.Open(full)
 	if err != nil {
@@ -180,6 +189,6 @@ func (s *Server) handleStoragePublic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", cache)
 	http.ServeContent(w, r, file, st.ModTime(), f)
 }

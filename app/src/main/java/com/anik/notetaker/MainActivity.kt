@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.anik.notetaker.ui.openInBrowser
 import com.anik.notetaker.collab.CollabSession
 import com.anik.notetaker.collab.CollabStore
 import com.anik.notetaker.ui.NoteTheme
@@ -138,6 +139,13 @@ class MainActivity : ComponentActivity() {
 
         val uriStr = uri.toString()
         val collabCode = CollabStore.parseCode(uriStr) ?: uri.fragment?.let { CollabStore.parseCode(it) }
+
+        val viewCode = CollabStore.parseViewCode(uriStr)
+        if (viewCode != null) {
+            runCatching { openInBrowser(CollabSession.shareLink(viewCode)) }
+                .onFailure { Toast.makeText(this, "Open this view-only link in a browser", Toast.LENGTH_LONG).show() }
+            return
+        }
 
         if (collabCode != null && (uri.host?.contains("workers.dev") == true || uri.scheme == "notetaker" || !uriStr.lowercase().endsWith(".pdf"))) {
             busy = true

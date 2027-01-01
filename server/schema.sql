@@ -57,6 +57,8 @@ create table if not exists public.board_pages (
 );
 
 alter table public.board_pages add column if not exists bg text;
+-- The code of the view-only link ("v-…"), null while there is none.
+alter table public.boards add column if not exists view_code text unique;
 
 create table if not exists public.board_items (
   code       text not null references public.boards(code) on delete cascade,
@@ -132,6 +134,21 @@ create or replace function public.nt_rename_board(p_code text, p_title text)
 returns void language sql security definer set search_path = public as $$
   update public.boards set title = left(coalesce(nullif(trim(p_title), ''), title), 120), updated_at = now() where code = p_code;
 $$;
+
+-- The notebook's view-only link: p_on true makes one, false turns it off, null only asks.
+create or replace function public.nt_view_link(p_code text, p_on boolean default null)
+returns text language plpgsql security definer set search_path = public as $$
+declare v text;
+begin
+  if p_on then
+    update public.boards set view_code = 'v-' || left(replace(gen_random_uuid()::text, '-', ''), 24)
+    where code = p_code and view_code is null;
+  elsif not p_on then
+    update public.boards set view_code = null where code = p_code;
+  end if;
+  select view_code into v from public.boards where code = p_code;
+  return v;
+end $$;
 
 create or replace function public.nt_leave_board(p_code text)
 returns void language sql security definer set search_path = public, auth as $$
