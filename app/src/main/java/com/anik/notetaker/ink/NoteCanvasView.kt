@@ -98,6 +98,8 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         fun onPasteMenu(x: Float, y: Float) {}
         /** Edit a sticky note's text (tapped with the text tool, or just added). */
         fun onStickyEdit(pageId: Long, item: StickyItem) {}
+        /** A link to another page was tapped; [pageKey] is that page's shared key. */
+        fun onPageLink(pageKey: String) {}
         /** The user scrolled/zoomed by hand (ends "follow collaborator"). */
         fun onUserNavigate() {}
         /** Current camera viewport relative to active page (for live minimap). */
@@ -3830,6 +3832,23 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
         listener?.onStickyEdit(slot.page.id, item)
     }
 
+    /** Adds a link to another page in the middle of the view, selected. */
+    fun insertPageLink(pageKey: String, label: String) {
+        val slot = currentSlot() ?: return
+        val h = 48f
+        val paint = android.text.TextPaint().apply { textSize = h * 0.46f }
+        val w = (paint.measureText("→ $label") + h * 1.1f).coerceAtMost(slot.page.width)
+        val c = toPage(slot, width / 2f, height / 2f)
+        val data = org.json.JSONObject().put("t", "plink")
+            .put("x", (c.x - w / 2).coerceIn(0f, slot.page.width - w).toDouble())
+            .put("y", (c.y - h / 2).coerceIn(0f, (slot.page.height - h).coerceAtLeast(0f)).toDouble())
+            .put("w", w.toDouble()).put("h", h.toDouble()).put("v", label).put("pg", pageKey)
+        val item = DataItem(newItemId(), data)
+        session?.apply(EditAction(slot.page.id, emptyList(), listOf(item)))
+        onItemsAdded?.invoke(slot.page.id, listOf(item))
+        select(slot.page.id, listOf(item))
+    }
+
     /** Adds an emoji sticker or stamp in the middle of the view, selected. */
     fun insertSticker(emoji: String, size: Float = 42f) {
         val slot = currentSlot() ?: return
@@ -4043,7 +4062,9 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
                     return
                 }
                 lastTapTime = time; lastTapX = x; lastTapY = y
-                if (tools.fingerDrawing && tools.tool == Tool.LASSO && !readOnly) {
+                val selecting = tools.fingerDrawing && tools.tool == Tool.LASSO && !readOnly
+                if (!selecting && selection == null) pageLinkAt(x, y)?.let { lastTapTime = 0; listener?.onPageLink(it); return }
+                if (selecting) {
                     // Select tool: a finger tap picks the object under it, or clears on empty paper.
                     val slot = slotAt(x, y)
                     val hit = slot?.let { sl -> session?.content(sl.page.id)?.let { hitTest(it, toPage(sl, x, y)) } }
@@ -4054,6 +4075,14 @@ class NoteCanvasView(context: Context) : FrameLayout(context) {
             2 -> if (tools.tapGestures) listener?.onUndoGesture()
             3 -> if (tools.tapGestures) listener?.onRedoGesture()
         }
+    }
+
+    /** The page key of the link at a point on the screen. */
+    private fun pageLinkAt(x: Float, y: Float): String? {
+        val slot = slotAt(x, y) ?: return null
+        val p = toPage(slot, x, y)
+        val hit = session?.content(slot.page.id)?.items?.lastOrNull { it is DataItem && it.kind == "plink" && it.bounds.contains(p.x, p.y) }
+        return (hit as? DataItem)?.data?.optString("pg")?.ifBlank { null }
     }
 
     // ------------------------------------------------------------------ helpers for the host

@@ -51,6 +51,8 @@ import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
@@ -550,6 +552,8 @@ fun EditorMenuDialog(
     onResetCanvas: () -> Unit,
     onDeletePage: () -> Unit,
     onInsertSticky: () -> Unit,
+    onInsertPageLink: () -> Unit,
+    onOpenWeb: () -> Unit,
     onScan: () -> Unit,
     onInsertPdf: () -> Unit,
     onInsertImages: () -> Unit,
@@ -591,6 +595,7 @@ fun EditorMenuDialog(
                 EditorMenuItem("Save PDF to device…", Icons.Default.Download) { onDismiss(); onSavePdf() }
                 EditorMenuItem("Export page as image", Icons.Default.Image, shortcut = "Ctrl+Shift+E") { onDismiss(); onShareImage() }
                 EditorMenuItem(if (collabActive) "Shared live · invite…" else "Collaborate live…", Icons.Default.Groups) { onDismiss(); onCollab() }
+                if (collabActive) EditorMenuItem("History & flashcards (web)…", Icons.Default.Language) { onDismiss(); onOpenWeb() }
 
                 HorizontalDivider(Modifier.padding(vertical = 4.dp))
                 MenuSection("Canvas & Tools")
@@ -654,6 +659,7 @@ fun EditorMenuDialog(
                 EditorMenuItem("Duplicate this page", Icons.Default.ContentCopy) { onDismiss(); onDuplicatePage() }
                 EditorMenuItem("Delete this page", Icons.Default.Delete, danger = true) { onDismiss(); onDeletePage() }
                 EditorMenuItem("Sticky note", Icons.AutoMirrored.Filled.StickyNote2) { onDismiss(); onInsertSticky() }
+                EditorMenuItem("Link to a page…", Icons.Default.Link) { onDismiss(); onInsertPageLink() }
                 EditorMenuItem("Scan document…", Icons.Default.DocumentScanner) { onDismiss(); onScan() }
                 EditorMenuItem("PDF pages…", Icons.Default.PictureAsPdf) { onDismiss(); onInsertPdf() }
                 EditorMenuItem("Images as pages…", Icons.Default.Image) { onDismiss(); onInsertImages() }

@@ -1255,6 +1255,8 @@
     } else if (d.t === "conn") {
       const e = it.ends = connEnds(it), pad = (d.s || 3) * 5 + 14;
       it.b = { x0: Math.min(e.ax, e.bx) - pad, y0: Math.min(e.ay, e.by) - pad, x1: Math.max(e.ax, e.bx) + pad, y1: Math.max(e.ay, e.by) + pad };
+    } else if (d.t === "plink") {
+      it.b = { x0: d.x, y0: d.y, x1: d.x + d.w, y1: d.y + d.h };
     } else if (d.t === "cmt") {
       it.b = { x0: d.x, y0: d.y - 44, x1: d.x + 44, y1: d.y };
     } else if (d.t === "emo") {
@@ -1537,6 +1539,14 @@
       c.restore();
     } else if (d.t === "conn") {
       c.save(); drawConnector(c, it.ends || connEnds(it), d.c, d.s, d.ar); c.restore();
+    } else if (d.t === "plink") {
+      const fs = d.h * 0.46, r = d.h / 2;
+      c.save();
+      c.beginPath(); c.roundRect(d.x, d.y, d.w, d.h, r); c.fillStyle = darkPaper ? "#2b3a67" : "#e4ebff"; c.fill();
+      c.beginPath(); c.rect(d.x, d.y, d.w - r * 0.6, d.h); c.clip();
+      c.fillStyle = darkPaper ? "#c5d3ff" : "#2450c8"; c.font = PLINK_FONT(fs); c.textBaseline = "middle";
+      c.fillText("→ " + d.v, d.x + d.h * 0.42, d.y + d.h * 0.53);
+      c.restore();
     } else if (d.t === "cmt") {
       c.save();
       c.globalAlpha = d.done ? 0.45 : 1;
@@ -1604,6 +1614,7 @@
     if (d.t === "sticky") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), w: r1(Math.max(40, d.w * s)), h: r1(Math.max(40, d.h * s)), s: clamp(r1(d.s * s), 8, 400) });
     if (d.t === "frame") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), w: r1(Math.max(60, d.w * s)), h: r1(Math.max(60, d.h * s)) });
     if (d.t === "conn") return Object.assign({}, d, { a: Object.assign({}, d.a, { x: X(d.a.x), y: Y(d.a.y) }), b: Object.assign({}, d.b, { x: X(d.b.x), y: Y(d.b.y) }) });
+    if (d.t === "plink") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), w: r1(Math.max(30, d.w * s)), h: r1(Math.max(16, d.h * s)) });
     if (d.t === "cmt") return Object.assign({}, d, { x: X(d.x), y: Y(d.y) });
     if (d.t === "emo") return Object.assign({}, d, { x: X(d.x), y: Y(d.y), s: clamp(r1((d.s || 64) * s), 16, 600) });
     return d;
@@ -4537,6 +4548,7 @@
       if (touches.size > 2) return;
     }
     const panTool = tool === "hand" || spaceDown || e.button === 1 || (e.pointerType === "touch" && sawPen);
+    linkTap = panTool && e.button === 0 ? { x: xy.x, y: xy.y } : null;
     if (panTool) { panning = { x: xy.x, y: xy.y }; canvas.style.cursor = "grabbing"; return; }
     if (e.button !== 0 && e.pointerType === "mouse") return;
     const s = slotAt(xy.x, xy.y);
@@ -4622,7 +4634,17 @@
     }
   });
 
+  let linkTap = null; // where a press that may be a tap on a page link began
+  canvas.addEventListener("pointerup", e => {
+    const t = linkTap, xy = canvasXY(e); linkTap = null;
+    if (!t || touches.size > 1 || Math.hypot(xy.x - t.x, xy.y - t.y) > 8) return;
+    const link = pageLinkAt(t.x, t.y); if (link) openPageLink(link);
+  });
   canvas.addEventListener("dblclick", e => {
+    if (tool === "lasso" && !readOnly) {
+      const at = canvasXY(e), link = pageLinkAt(at.x, at.y);
+      if (link) { clearSelection(); openPageLink(link); return; }
+    }
     if (readOnly || (tool !== "lasso" && tool !== "hand" && tool !== "text")) return;
     const xy = canvasXY(e);
     const s = slotAt(xy.x, xy.y); if (!s) return;
@@ -5525,6 +5547,44 @@
     await savePageOrder();
     const s = slotOf(key); if (s) scrollTo(s.top * zoom - topInset());
   }
+  // ---------------------------------------------------------------- links to pages
+
+  const PLINK_FONT = s => `600 ${s}px system-ui, -apple-system, Roboto, sans-serif`;
+  function pageLinkDialog() {
+    const cs = currentSlot(); if (!cs) return;
+    if (pages.length < 2) { toast("Add a second page first, then link to it.", 2500); return; }
+    const here = pages.indexOf(cs.page), first = here ? 0 : 1;
+    modal(`<h3>Link to a page</h3><p>Puts a button on this page. Tapping it goes to the page you choose.</p>
+      <label>Page</label><select id="pl-page">${pages.map((p, i) => i === here ? "" : `<option value="${p.key}">Page ${i + 1} · ${esc(pageLabel(p))}</option>`).join("")}</select>
+      <label>Text</label><input id="pl-text" maxlength="60" placeholder="Page ${first + 1}">
+      <div class="row end"><button class="link" data-a="no">Cancel</button><button class="primary" data-a="ok">Add link</button></div>`, (a, close) => {
+      if (!a) return;
+      const key = $("pl-page").value, v = $("pl-text").value.trim() || $("pl-text").placeholder;
+      close();
+      if (a === "ok") addPageLink(key, v);
+    });
+    $("pl-page").onchange = e => { $("pl-text").placeholder = `Page ${pages.findIndex(p => p.key === e.target.value) + 1}`; };
+  }
+  function addPageLink(pg, v) {
+    const s = currentSlot(); if (!s) return;
+    const h = 48, c = document.createElement("canvas").getContext("2d"); c.font = PLINK_FONT(h * 0.46);
+    const w = Math.min(s.page.w, Math.ceil(c.measureText("→ " + v).width + h * 0.95));
+    const pt = toPage(s, W / 2, H / 2);
+    const it = makeItem(newId(), s.page.key, { t: "plink", x: r1(clamp(pt.x - w / 2, 0, s.page.w - w)), y: r1(clamp(pt.y - h / 2, 0, s.page.h - h)), w, h, v, pg });
+    commit(s.page.key, [], [it]);
+    setTool("lasso"); setSelection(s.page.key, [it]);
+  }
+  function pageLinkAt(x, y) {
+    const s = slotAt(x, y); if (!s) return null;
+    const pt = toPage(s, x, y);
+    return [...pageItems(s.page.key).values()].reverse().find(it => it.data.t === "plink" && pt.x >= it.b.x0 && pt.x <= it.b.x1 && pt.y >= it.b.y0 && pt.y <= it.b.y1) || null;
+  }
+  function openPageLink(it) {
+    const s = slotOf(it.data.pg);
+    if (!s) { toast("That page was deleted", 2000); return; }
+    stopFollow(); scrollTo(s.top * zoom - topInset());
+  }
+
   async function duplicatePage(key) {
     const i = pages.findIndex(p => p.key === key); if (i < 0) return;
     const src = pages[i], copy = Object.assign({}, src, { key: randomKey(10) });
@@ -6259,6 +6319,10 @@
               <svg viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>
               <span>Templates &amp; layouts…</span>
             </button>
+            <button class="more-act-btn" data-mact="pagelink">
+              <svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 00-5.7 0l-3 3A4 4 0 0011 18.7l1-1"/></svg>
+              <span>Link to a page…</span>
+            </button>
             <button class="more-act-btn" data-mact="frames">
               <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
               <span>Frames &amp; present mode…</span>
@@ -6299,7 +6363,7 @@
       }
       if (b.dataset.mact) {
         popMore.classList.add("hidden");
-        ({ templates: templatesDialog, frames: framesDialog, timer: timerDialog, vote: voteDialog })[b.dataset.mact]?.();
+        ({ templates: templatesDialog, pagelink: pageLinkDialog, frames: framesDialog, timer: timerDialog, vote: voteDialog })[b.dataset.mact]?.();
         return;
       }
     });

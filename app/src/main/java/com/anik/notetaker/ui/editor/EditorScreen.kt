@@ -88,6 +88,7 @@ import com.anik.notetaker.KeyBus
 import com.anik.notetaker.NoteApp
 import com.anik.notetaker.PenPreset
 import com.anik.notetaker.ui.isAppDark
+import com.anik.notetaker.ui.openInBrowser
 import com.anik.notetaker.ink.PenButtonAction
 import com.anik.notetaker.ai.StudyAssistant
 import com.anik.notetaker.collab.CollabSession
@@ -135,6 +136,7 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
     var zoomMenu by remember { mutableStateOf(false) }
     var pasteAt by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
     var goToPage by remember { mutableStateOf(false) }
+    var linkToPage by remember { mutableStateOf(false) }
     var customColors by remember { mutableStateOf(prefs.customColors) }
     var canUndo by remember { mutableStateOf(false) }
     var canRedo by remember { mutableStateOf(false) }
@@ -242,6 +244,11 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             override fun onUndoGesture() { session.undo() }
             override fun onRedoGesture() { session.redo() }
             override fun onStickyEdit(pageId: Long, item: com.anik.notetaker.ink.StickyItem) { stickyEdit = pageId to item }
+            override fun onPageLink(pageKey: String) {
+                val id = collab?.pageIdOf(pageKey)
+                val index = session.pages.indexOfFirst { it.id == id }
+                if (index >= 0) view.scrollToPage(index, smooth = true) else toast("That page was deleted")
+            }
             override fun onUserNavigate() { collab?.let { if (it.following.value != null) it.follow(null) } }
             override fun onViewport(info: NoteCanvasView.ViewportInfo) {
                 if (showMinimap) viewportInfo = info
@@ -994,6 +1001,14 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
             }
         }
     }
+    if (linkToPage) {
+        TextPromptDialog("Link to a page", "", label = "Page (1–${pages?.size ?: 1})", onDismiss = { linkToPage = false }) {
+            linkToPage = false
+            val n = it.trim().toIntOrNull()
+            val key = n?.let { i -> pages?.getOrNull(i - 1) }?.let { p -> collab?.pageKeyOf(p.id) }
+            if (key == null) toast("There is no such page") else view.insertPageLink(key, "Page $n")
+        }
+    }
     if (goToPage) {
         TextPromptDialog("Go to page", "${pageIndex + 1}", label = "Page (1–${pages?.size ?: 1})", onDismiss = { goToPage = false }) {
             goToPage = false
@@ -1058,6 +1073,14 @@ fun EditorScreen(notebookId: Long, startPageId: Long?, onClose: () -> Unit, onSe
                 if ((pages?.size ?: 0) <= 1) toast("A notebook needs at least one page") else deleteFor = cur
             },
             onInsertSticky = { view.insertSticky(com.anik.notetaker.ink.StickyItem.COLORS[0]) },
+            onInsertPageLink = {
+                if (collab == null) toast("Page links work in shared notebooks. Tap Collaborate first.")
+                else if ((pages?.size ?: 0) < 2) toast("Add a second page first, then link to it")
+                else linkToPage = true
+            },
+            onOpenWeb = {
+                collab?.let { c -> runCatching { context.openInBrowser(c.link) }.onFailure { toast("Open ${c.link} in a browser") } }
+            },
             onScan = { startScan() },
             onInsertPdf = { pdfInsert.launch(arrayOf("application/pdf")) },
             onInsertImages = { imagesAsPages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },

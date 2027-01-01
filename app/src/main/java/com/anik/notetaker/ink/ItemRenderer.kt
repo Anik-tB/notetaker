@@ -60,6 +60,7 @@ class ItemRenderer {
         for (it in items) if (it is InkItem && it.kind.isHighlighter) drawInk(canvas, it, pageToScreen)
         for (it in items) if (it is InkItem && !it.kind.isHighlighter) drawInk(canvas, it, pageToScreen)
         for (it in items) if (it is TextItem) drawText(canvas, it, darkPaper)
+        for (it in items) if (it is DataItem && it.kind == "plink") drawPageLink(canvas, it, darkPaper)
         for (it in items) if (it is DataItem && it.kind == "emo") drawEmoji(canvas, it)
         for (it in items) if (it is DataItem && it.kind == "cmt") drawComment(canvas, it)
     }
@@ -129,6 +130,19 @@ class ItemRenderer {
         objText.textAlign = Paint.Align.CENTER
         canvas.drawText(d.optString("e", "👍"), d.optDouble("x").toFloat(), d.optDouble("y").toFloat() + s * 0.35f, objText)
         objText.textAlign = Paint.Align.LEFT
+    }
+
+    private val linkType = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
+    fun drawPageLink(canvas: Canvas, it: DataItem, dark: Boolean) {
+        val b = it.bounds; val h = b.height()
+        objPaint.style = Paint.Style.FILL; objPaint.color = if (dark) 0xFF2B3A67.toInt() else 0xFFE4EBFF.toInt()
+        canvas.drawRoundRect(b, h / 2f, h / 2f, objPaint)
+        objText.textSize = h * 0.46f; objText.typeface = linkType; objText.color = if (dark) 0xFFC5D3FF.toInt() else 0xFF2450C8.toInt()
+        canvas.save()
+        canvas.clipRect(b.left, b.top, b.right - h * 0.3f, b.bottom)
+        canvas.drawText("→ " + it.data.optString("v"), b.left + h * 0.42f, b.centerY() + h * 0.17f, objText)
+        canvas.restore()
     }
 
     fun drawComment(canvas: Canvas, it: DataItem) {

@@ -75,6 +75,8 @@ class CollabSession(
 
     val code get() = store.code
     val link get() = shareLink(store.code)
+    fun pageKeyOf(pageId: Long) = store.keyOf(pageId)
+    fun pageIdOf(pageKey: String) = store.pageOf(pageKey)
 
     private val _status = MutableStateFlow(Status.CONNECTING)
     val status: StateFlow<Status> = _status
