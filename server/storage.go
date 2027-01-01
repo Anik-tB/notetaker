@@ -12,7 +12,8 @@ import (
 
 var (
 	validBoardSeg = regexp.MustCompile(`^[a-zA-Z0-9_-]{6,64}$`)
-	validFileSeg  = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,128}$`)
+	validFileSeg  = regexp.MustCompile(`^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}$`)
+	imageName     = regexp.MustCompile(`(?i)\.(jpe?g|png|webp)$`)
 )
 
 func parseObjectPath(prefix, path string) (board, file string, ok bool) {
@@ -29,7 +30,6 @@ func parseObjectPath(prefix, path string) (board, file string, ok bool) {
 }
 
 func isAllowedImageMime(m string) bool {
-	m = strings.TrimSpace(strings.Split(m, ";")[0])
 	return m == "image/jpeg" || m == "image/png" || m == "image/webp"
 }
 
@@ -56,6 +56,29 @@ func (s *Server) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid object path")
 		return
 	}
+	if !imageName.MatchString(file) {
+		writeJSONError(w, http.StatusUnsupportedMediaType, "only jpeg, png, and webp images are allowed")
+		return
+	}
+	if r.ContentLength > s.cfg.MaxUploadBytes {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, "file exceeds 15 MB limit")
+		return
+	}
+	// A body of unknown length is charged as the largest one allowed.
+	cost := r.ContentLength
+	if cost < 0 {
+		cost = s.cfg.MaxUploadBytes
+	}
+	if !s.allow(w, r, max(cost, minUploadCost)) {
+		return
+	}
+	if exists, err := s.boardExists(r.Context(), board); err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "database unavailable")
+		return
+	} else if !exists {
+		writeJSONError(w, http.StatusNotFound, "unknown board")
+		return
+	}
 
 	limited := http.MaxBytesReader(w, r.Body, s.cfg.MaxUploadBytes+1)
 	data, err := io.ReadAll(limited)
@@ -73,11 +96,8 @@ func (s *Server) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ct := r.Header.Get("Content-Type")
-	if !isAllowedImageMime(ct) {
-		ct = http.DetectContentType(data)
-	}
-	if !isAllowedImageMime(ct) {
+	// What the file really is; the Content-Type header could say anything.
+	if !isAllowedImageMime(http.DetectContentType(data)) {
 		writeJSONError(w, http.StatusUnsupportedMediaType, "only jpeg, png, and webp images are allowed")
 		return
 	}
@@ -95,6 +115,17 @@ func (s *Server) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	if status, msg := s.guard.reserve(board, int64(len(data))); status != 0 {
+		writeJSONError(w, status, msg)
+		return
+	}
+	stored := false
+	defer func() {
+		if !stored {
+			s.guard.release(board, int64(len(data)))
+		}
+	}()
 
 	tmp, err := os.CreateTemp(dir, ".up-*")
 	if err != nil {
@@ -119,6 +150,7 @@ func (s *Server) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "storage rename failed")
 		return
 	}
+	stored = true
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"Key": "nt-files/" + board + "/" + file,
@@ -147,6 +179,7 @@ func (s *Server) handleStoragePublic(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	http.ServeContent(w, r, file, st.ModTime(), f)
 }

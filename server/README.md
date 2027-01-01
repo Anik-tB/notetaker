@@ -32,3 +32,21 @@ Then (one time only):
 ./server/start.sh   # starts Postgres, Go backend, Quick Tunnel & updates web/config.js
 ./server/stop.sh    # stops Go backend + tunnel cleanly
 ```
+
+## Backups
+
+Every night at 3:00 (or as soon as the laptop is on again) the database and the uploaded images are
+saved to `~/Backups/NoteTaker/`; the newest 14 backups are kept. `setup.sh` turns this on, or run
+`./server/install-backup.sh`. Set `BACKUP_DIR` in `server/.env` to use another disk or a synced folder.
+
+```bash
+./server/backup.sh                       # back up now
+./server/restore.sh                      # list backups
+./server/restore.sh 2027-01-01_030000    # go back to one (the current state is backed up first)
+```
+
+## Upload limits
+
+The API key is public, so the server limits what it allows: images go only into notebooks that exist,
+at most 1 GB per notebook and 20 GB in all, uploads stop when less than 5 GB of the disk is free, and
+each address has a budget that refills. Change the sizes in `server/.env` (see `.env.example`).

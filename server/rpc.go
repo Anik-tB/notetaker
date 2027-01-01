@@ -54,6 +54,21 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	switch fn {
+	case "nt_create_board":
+		if !s.allow(w, r, newBoardCost) {
+			return
+		}
+	case "nt_apply", "nt_pages":
+		if !s.allow(w, r, int64(len(rawBody))) {
+			return
+		}
+		if !s.guard.hasRoom(int64(len(rawBody))) {
+			writeJSONError(w, http.StatusInsufficientStorage, "the server is out of storage space")
+			return
+		}
+	}
+
 	tx, err := s.db.Begin(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "database unavailable")

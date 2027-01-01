@@ -12,6 +12,7 @@ CF_CONFIG="$HOME/.cloudflared/notetaker-config.yml"
 echo "==> [1/7] Checking packages (postgresql, cloudflared, npm)..."
 MISSING=()
 command -v postgres >/dev/null 2>&1 || [ -x /usr/bin/postgres ] || MISSING+=(postgresql)
+command -v rsync >/dev/null 2>&1 || MISSING+=(rsync)
 command -v cloudflared >/dev/null 2>&1 || MISSING+=(cloudflared)
 if ! command -v wrangler >/dev/null 2>&1 && ! command -v npx >/dev/null 2>&1; then
   MISSING+=(npm)
@@ -221,6 +222,7 @@ rm -f "$SCRIPT_DIR/.current_tunnel_url"
 if systemctl --user show-environment >/dev/null 2>&1; then
   systemctl --user daemon-reload
   systemctl --user restart notetaker-server.service notetaker-tunnel.service
+  "$SCRIPT_DIR/install-backup.sh"
 else
   "$SCRIPT_DIR/start.sh"
 fi

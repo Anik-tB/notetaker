@@ -22,6 +22,9 @@ type Config struct {
 	AllowedOrigins     []string
 	DataDir            string
 	MaxUploadBytes     int64
+	MaxBoardBytes      int64
+	MaxStorageBytes    int64
+	MinFreeBytes       int64
 }
 
 func loadConfig() Config {
@@ -32,13 +35,6 @@ func loadConfig() Config {
 		o = strings.TrimRight(strings.TrimSpace(o), "/")
 		if o != "" {
 			origins = append(origins, o)
-		}
-	}
-
-	maxUpload := int64(15 * 1024 * 1024)
-	if v := strings.TrimSpace(os.Getenv("MAX_UPLOAD_BYTES")); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-			maxUpload = n
 		}
 	}
 
@@ -63,7 +59,10 @@ func loadConfig() Config {
 		GoogleClientSecret: strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET")),
 		AllowedOrigins:     origins,
 		DataDir:            dataDir,
-		MaxUploadBytes:     maxUpload,
+		MaxUploadBytes:     envBytes("MAX_UPLOAD_BYTES", 15<<20),
+		MaxBoardBytes:      envBytes("MAX_BOARD_BYTES", 1<<30),
+		MaxStorageBytes:    envBytes("MAX_STORAGE_BYTES", 20<<30),
+		MinFreeBytes:       envBytes("MIN_FREE_BYTES", 5<<30),
 	}
 }
 
@@ -97,6 +96,13 @@ func loadDotEnv(path string) {
 func envOr(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
 		return v
+	}
+	return fallback
+}
+
+func envBytes(key string, fallback int64) int64 {
+	if n, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(key)), 10, 64); err == nil && n > 0 {
+		return n
 	}
 	return fallback
 }

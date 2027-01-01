@@ -23,3 +23,5 @@ server/data/
 server/*.log
 server/.pid*
 server/.current_tunnel_url
+
+node_modules/

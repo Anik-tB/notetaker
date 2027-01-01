@@ -22,19 +22,25 @@ import (
 
 func testServer(t *testing.T) *Server {
 	t.Helper()
-	return &Server{
+	s := &Server{
 		cfg: Config{
-			APIKey:         "nt_pub_test_key_1234567890abcdef",
-			JWTSecret:      "test-jwt-secret-0123456789abcdef0123456789abcdef",
-			GoogleClientID: "test-google-client-id.apps.googleusercontent.com",
-			WebURL:         "https://notetaker-live.ote-aker.workers.dev",
-			AllowedOrigins: []string{"https://notetaker-live.ote-aker.workers.dev"},
-			DataDir:        t.TempDir(),
-			MaxUploadBytes: 1024,
+			APIKey:          "nt_pub_test_key_1234567890abcdef",
+			JWTSecret:       "test-jwt-secret-0123456789abcdef0123456789abcdef",
+			GoogleClientID:  "test-google-client-id.apps.googleusercontent.com",
+			WebURL:          "https://notetaker-live.ote-aker.workers.dev",
+			AllowedOrigins:  []string{"https://notetaker-live.ote-aker.workers.dev"},
+			DataDir:         t.TempDir(),
+			MaxUploadBytes:  1024,
+			MaxBoardBytes:   1500,
+			MaxStorageBytes: 1 << 20,
+			MinFreeBytes:    1,
 		},
 		hub:   newHub(),
 		certs: newGoogleCertCache(),
 	}
+	s.guard = newUploadGuard(s.cfg)
+	s.boardExists = func(_ context.Context, code string) (bool, error) { return code == "abc123def456", nil }
+	return s
 }
 
 func TestJWTAndState(t *testing.T) {

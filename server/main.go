@@ -21,6 +21,9 @@ type Server struct {
 	db    *pgxpool.Pool
 	hub   *Hub
 	certs *GoogleCertCache
+	guard *uploadGuard
+	// boardExists is a field so tests can run without a database.
+	boardExists func(ctx context.Context, code string) (bool, error)
 }
 
 func main() {
@@ -67,7 +70,9 @@ func main() {
 		db:    db,
 		hub:   newHub(),
 		certs: newGoogleCertCache(),
+		guard: newUploadGuard(cfg),
 	}
+	srv.boardExists = srv.queryBoardExists
 
 	go srv.cleanupLoop(ctx)
 	go srv.keepAwakeLoop(ctx)
@@ -118,6 +123,7 @@ func (s *Server) cleanupLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			_, _ = s.db.Exec(ctx, `DELETE FROM auth.refresh_tokens WHERE expires_at < now()`)
+			s.guard.forgetIdle()
 		}
 	}
 }

@@ -1,0 +1,72 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, "ci/**"]
+    paths: ["server/**", "web/**", "tests/**", ".github/workflows/tests.yml"]
+  pull_request:
+    paths: ["server/**", "web/**", "tests/**", ".github/workflows/tests.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: { run: { working-directory: server } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
+      - run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  live-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable
+      API_KEY: nt_pub_ci_key_1234567890abcdef
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: ci }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
+      - name: PostgreSQL 18 client
+        run: |
+          if ! pg_dump --version | grep -q ' 18'; then
+            sudo apt-get install -y -qq postgresql-common > /dev/null
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+            sudo apt-get install -y -qq postgresql-client-18 > /dev/null
+            echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+          fi
+      - run: psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -f server/schema.sql
+      - name: Backup and restore
+        run: tests/backup.sh
+      - name: Start the server and the site
+        run: |
+          (cd server && go build -o /tmp/nt-server . && nohup /tmp/nt-server > /tmp/nt-server.log 2>&1 &)
+          cat > web/config.js <<JS
+          window.NT_CONFIG = { SUPABASE_URL: "http://127.0.0.1:8787", SUPABASE_KEY: "$API_KEY", GOOGLE_CLIENT_ID: "" };
+          JS
+          (cd web && nohup python3 -m http.server 8080 > /dev/null 2>&1 &)
+          curl -sf --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:8787/healthz
+      - run: npm ci --silent && npx playwright install --with-deps --only-shell chromium > /dev/null
+        working-directory: tests/live
+      - name: Two people writing together
+        run: npm test
+        working-directory: tests/live
+      - if: failure()
+        run: tail -50 /tmp/nt-server.log
