@@ -86,7 +86,7 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		if !s.allow(w, r, restoreCost) {
 			return
 		}
-	case "nt_apply", "nt_pages":
+	case "nt_apply", "nt_pages", "nt_review":
 		if !s.allow(w, r, int64(len(rawBody))) {
 			return
 		}
@@ -134,6 +134,10 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		execErr = tx.QueryRow(r.Context(), `SELECT public.nt_version($1, $2::timestamptz)::text`, argString(args, "p_code"), argOptString(args, "p_at")).Scan(&out)
 	case "nt_restore":
 		_, execErr = tx.Exec(r.Context(), `SELECT public.nt_restore($1, $2::timestamptz)`, argString(args, "p_code"), argOptString(args, "p_at"))
+	case "nt_reviews":
+		execErr = tx.QueryRow(r.Context(), `SELECT public.nt_reviews($1)::text`, argString(args, "p_code")).Scan(&out)
+	case "nt_review":
+		_, execErr = tx.Exec(r.Context(), `SELECT public.nt_review($1, $2::jsonb)`, argString(args, "p_code"), argJSON(args, "p_reviews", "{}"))
 	case "nt_view_link":
 		execErr = tx.QueryRow(r.Context(), `SELECT to_json(public.nt_view_link($1, $2))::text`, argString(args, "p_code"), argOptBool(args, "p_on")).Scan(&out)
 	case "nt_apply":

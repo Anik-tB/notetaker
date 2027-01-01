@@ -73,7 +73,7 @@ func TestViewersReadButNeverSeeTheCode(t *testing.T) {
 
 func TestViewCodeCannotChangeAnything(t *testing.T) {
 	s := testServer(t) // has no database: anything let through would panic
-	for _, fn := range []string{"nt_apply", "nt_pages", "nt_rename_board", "nt_create_board", "nt_view_link", "nt_leave_board", "nt_versions", "nt_version", "nt_restore"} {
+	for _, fn := range []string{"nt_apply", "nt_pages", "nt_rename_board", "nt_create_board", "nt_view_link", "nt_leave_board", "nt_versions", "nt_version", "nt_restore", "nt_review"} {
 		req := httptest.NewRequest(http.MethodPost, "/rest/v1/rpc/"+fn, strings.NewReader(`{"p_code":"`+testView+`","p_on":true}`))
 		req.Header.Set("apikey", s.cfg.APIKey)
 		rec := httptest.NewRecorder()

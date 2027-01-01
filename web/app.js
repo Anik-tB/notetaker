@@ -1261,7 +1261,7 @@
       it.b = { x0: d.x, y0: d.y - 44, x1: d.x + 44, y1: d.y };
     } else if (d.t === "emo") {
       const h = (d.s || 64) / 2; it.b = { x0: d.x - h, y0: d.y - h, x1: d.x + h, y1: d.y + h };
-    } else if (d.t === "timer" || d.t === "vote" || d.t === "votes") {
+    } else if (d.t === "card" || d.t === "timer" || d.t === "vote" || d.t === "votes") {
       it.meta = true; it.b = { x0: -1e7, y0: -1e7, x1: -1e7, y1: -1e7 };
     } else if (d.t === "sticky") {
       it.fit = fitSticky(d);
@@ -3044,7 +3044,8 @@
     if (!p || p.u === me.id || preview) return;
     if (event === "ops") {
       applyRows((p.put || []).map(o => ({ id: o.id, page: p.pg, data: o.data })).concat((p.del || []).map(id => ({ id, page: p.pg, del: true }))), true);
-    } else if (event === "sync") sync();
+    } else if (event === "restored") { liveEdits.clear(); sync(); } // an older version is back: it replaces recent live edits too
+    else if (event === "sync") sync();
     else if (event === "bye") { peers.delete(p.u); renderPeople(); render(); }
     else if (event === "react" && p.e) { floats.push(Object.assign({ t0: performance.now() }, p)); render(); }
     else if (event === "live") onLive(p);
@@ -5547,6 +5548,193 @@
     await savePageOrder();
     const s = slotOf(key); if (s) scrollTo(s.top * zoom - topInset());
   }
+  // ---------------------------------------------------------------- flashcards
+  // A card is an item of the page it was made on: {t:"card", q, a, qd, ad, bg}. Each side is text (q, a)
+  // and/or a copy of selected handwriting (qd, ad: item data). Reviews are personal: {iv, e, n, due, t}.
+
+  const DAY = 86400000, GRADES = ["Again", "Hard", "Good", "Easy"];
+  const allCards = () => { const o = []; for (const p of pages) for (const it of pageItems(p.key).values()) if (it.data.t === "card") o.push(it); return o.sort((a, b) => a.n - b.n); };
+  /** SM-2, as in Anki: [g] 0 again … 3 easy. Intervals are in days, due at the start of that day. */
+  function nextReview(s, g, now = Date.now()) {
+    const n = s ? s.n : 0, iv = s ? s.iv : 0, e = s ? s.e : 2.5;
+    const r = { n: n + 1, e, iv: 0, t: now };
+    if (g === 0) return Object.assign(r, { n: 0, e: Math.max(1.3, e - 0.2), due: now });
+    if (g === 1) { r.iv = Math.max(1, Math.round(iv * 1.2)); r.e = Math.max(1.3, e - 0.15); }
+    const good = n === 0 ? 1 : n === 1 ? 3 : Math.max(iv + 1, Math.round(iv * e));
+    if (g === 2) r.iv = good;
+    if (g === 3) { r.iv = n === 0 ? 4 : Math.max(good + 1, Math.round(good * 1.3)); r.e = e + 0.15; }
+    r.iv = Math.min(r.iv, 3650);
+    const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + r.iv);
+    return Object.assign(r, { due: d.getTime() });
+  }
+  const spanText = iv => iv < 1 ? "now" : iv < 31 ? `${iv} day${iv > 1 ? "s" : ""}` : iv < 365 ? `${Math.round(iv / 30)} mo` : `${r1(iv / 365)} y`;
+
+  let reviews = null; // card id -> review
+  const reviewsKey = () => "nt.cards." + (code || "local");
+  const syncsReviews = () => !!(code && channel && auth.user && !isViewCode(code));
+  async function loadReviews() {
+    reviews = store.get(reviewsKey(), {}) || {};
+    if (!syncsReviews()) return;
+    try {
+      const theirs = await rpc("nt_reviews", { p_code: code }) || {}, mine = {};
+      for (const [id, r] of Object.entries(theirs)) if (!reviews[id] || reviews[id].t < r.t) reviews[id] = r;
+      for (const [id, r] of Object.entries(reviews)) if (!theirs[id] || theirs[id].t < r.t) mine[id] = r; // made offline
+      store.set(reviewsKey(), reviews);
+      if (Object.keys(mine).length) await rpc("nt_review", { p_code: code, p_reviews: mine });
+    } catch (e) { console.warn("reviews", e); }
+  }
+  function saveReview(id, r) {
+    reviews[id] = r; store.set(reviewsKey(), reviews);
+    if (syncsReviews()) rpc("nt_review", { p_code: code, p_reviews: { [id]: r } }).catch(e => console.warn("review", e)); // sent again by loadReviews
+  }
+  const isDue = (it, now = Date.now()) => !reviews[it.id] || reviews[it.id].due <= now;
+
+  /** Draws copied handwriting on a canvas of its own. */
+  function drawingCanvas(data, paper) {
+    const list = sorted(data.map((d, i) => { const it = makeItem(i, "", d); return it; }));
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const { b } of list) { x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1); }
+    const pad = 14, w = x1 - x0 + pad * 2, h = y1 - y0 + pad * 2, scale = Math.min(2, 1600 / Math.max(w, h));
+    const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(h * scale));
+    c.style.width = Math.round(w * 0.6) + "px";
+    const paint = () => {
+      const g = c.getContext("2d");
+      g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = css(paper); g.fillRect(0, 0, c.width, c.height);
+      g.setTransform(scale, 0, 0, scale, -(x0 - pad) * scale, -(y0 - pad) * scale);
+      for (const it of list) drawItem(g, it, isDark(paper));
+    };
+    paint();
+    const urls = data.filter(d => d.t === "img").map(d => d.u);
+    if (urls.length) imagesReady(urls).then(paint);
+    return c;
+  }
+  function cardFace(d, side) {
+    const el = document.createElement("div"); el.className = "fc-face";
+    const drawn = d[side + "d"], text = d[side];
+    if (drawn && drawn.length) el.appendChild(drawingCanvas(drawn, d.bg ?? -1));
+    if (text) { const t = document.createElement("div"); t.textContent = text; el.appendChild(t); }
+    return el;
+  }
+
+  /** Makes a card (from the selection, if there is one) or edits [it]. */
+  function cardDialog(it) {
+    const d = it ? it.data : null;
+    let drawn = null, paper = -1, pageKey = null, drawnSide = "a";
+    if (d) { drawnSide = d.qd ? "q" : "a"; drawn = d.qd || d.ad || null; paper = d.bg ?? -1; pageKey = it.page; }
+    else if (sel) {
+      drawn = clipPayload().items.map(x => { const c = Object.assign({}, x); delete c._id; return c; }).filter(x => x.t !== "cmt" && x.t !== "plink");
+      pageKey = sel.key; paper = pageByKey(sel.key).paper;
+      if (!drawn.length) drawn = null;
+      else if (JSON.stringify(drawn).length > 300000) { toast("That's too much for one card. Select less.", 3000); return; }
+    } else { const cs = currentSlot(); if (!cs) return; pageKey = cs.page.key; }
+    modal(`<h3>${d ? "Edit flashcard" : "New flashcard"}</h3>
+      ${drawn ? `<div id="fc-pic" class="fc-face"></div><label>The handwriting is the</label>
+      <div class="seg" id="fc-side"><button data-a="side-q">Question</button><button data-a="side-a">Answer</button></div>` : ""}
+      <label>Question</label><textarea id="fc-q" rows="2" maxlength="2000"></textarea>
+      <label>Answer</label><textarea id="fc-a" rows="2" maxlength="2000"></textarea>
+      <p id="fc-err" class="error"></p>
+      <div class="row end"><button class="link" data-a="no">Cancel</button><button class="primary" data-a="ok">${d ? "Save" : "Add card"}</button></div>`, (a, close) => {
+      if (a === "no") return close();
+      if (a === "side-q" || a === "side-a") { drawnSide = a.slice(-1); update(); return; }
+      if (a !== "ok") return;
+      const nd = { t: "card", q: $("fc-q").value.trim(), a: $("fc-a").value.trim(), at: d ? d.at : Date.now() };
+      if (drawn) { nd[drawnSide + "d"] = drawn; nd.bg = paper; }
+      if (!nd.q && !nd.qd) { $("fc-err").textContent = "Write a question."; $("fc-q").focus(); return; }
+      if (!nd.a && !nd.ad) { $("fc-err").textContent = "Write an answer."; $("fc-a").focus(); return; }
+      if (!pageByKey(pageKey)) { $("fc-err").textContent = "The page of this card was deleted."; return; }
+      close();
+      const now = it && pageItems(pageKey).get(it.id);
+      commit(pageKey, now ? [now] : [], [makeItem(it ? it.id : newId(), pageKey, nd)]);
+      if (d) cardsDialog(); else { clearSelection(); render(); toast("Flashcard added. Study from the menu.", 2200); }
+    });
+    const update = () => {
+      if (!drawn) return;
+      document.querySelectorAll("#fc-side button").forEach(b => b.classList.toggle("on", b.dataset.a === "side-" + drawnSide));
+      $("fc-q").placeholder = drawnSide === "q" ? "Optional: text with the handwriting" : "Type the question";
+      $("fc-a").placeholder = drawnSide === "a" ? "Optional: text with the handwriting" : "Type the answer";
+    };
+    if (drawn) $("fc-pic").appendChild(drawingCanvas(drawn, paper));
+    if (d) { $("fc-q").value = d.q || ""; $("fc-a").value = d.a || ""; }
+    update(); (drawnSide === "q" && drawn ? $("fc-a") : $("fc-q")).focus();
+  }
+
+  async function cardsDialog() {
+    await loadReviews();
+    const cards = allCards(), due = cards.filter(c => isDue(c));
+    modal(`<h3>Flashcards</h3>
+      <p>${cards.length ? `${cards.length} card${cards.length > 1 ? "s" : ""} in this notebook, ${due.length ? `<b>${due.length} to review now</b>` : "nothing to review right now"}.`
+        : readOnly ? "This notebook has no flashcards yet." : "No cards yet. Select some handwriting and choose the flashcard button, or type one here."}</p>
+      <div class="fc-list" id="fc-list"></div>
+      <div class="row end">${readOnly ? "" : `<button class="link" data-a="new">New card</button>`}<span class="spacer" style="flex:1"></span>
+        ${cards.length > due.length && cards.length ? `<button class="secondary" data-a="all">Practise all</button>` : ""}
+        ${due.length ? `<button class="primary" data-a="due">Review ${due.length}</button>` : `<button class="link" data-a="close">Close</button>`}</div>`, (a, close, card, t) => {
+      const it = t.dataset.id && allCards().find(c => c.id === t.dataset.id);
+      if (a === "close") close();
+      if (a === "new") { close(); clearSelection(); cardDialog(); }
+      if (a === "due") { close(); study(due); }
+      if (a === "all") { close(); study(cards); }
+      if (a === "edit" && it) { close(); cardDialog(it); }
+      if (a === "del" && it) { commit(it.page, [it], []); t.closest(".fc-row").remove(); toast("Card deleted. Undo with Ctrl+Z.", 2500); }
+    });
+    const list = $("fc-list");
+    for (const it of cards) {
+      const r = reviews[it.id], row = document.createElement("div"); row.className = "fc-row";
+      const q = document.createElement("div"); q.className = "fc-q";
+      if (it.data.qd) q.appendChild(drawingCanvas(it.data.qd, it.data.bg ?? -1)); else q.textContent = it.data.q;
+      const when = document.createElement("small"); when.textContent = !r ? "New" : r.due <= Date.now() ? "Due" : "in " + spanText(Math.max(1, Math.round((r.due - Date.now()) / DAY)));
+      row.append(q, when);
+      if (!readOnly) row.insertAdjacentHTML("beforeend", `<button class="link" data-a="edit" data-id="${it.id}">Edit</button><button class="link" data-a="del" data-id="${it.id}" aria-label="Delete card">✕</button>`);
+      list.appendChild(row);
+    }
+  }
+
+  function study(cards) {
+    const queue = cards.map(c => c.id), total = queue.length;
+    let done = 0, shown = false, card = null;
+    const onKey = e => {
+      if ($("modal").classList.contains("hidden") || !$("fc-stage")) { document.removeEventListener("keydown", onKey, true); return; }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!shown && (e.key === " " || e.key === "Enter")) { e.preventDefault(); e.stopPropagation(); reveal(); }
+      else if (shown && "1234".includes(e.key)) { e.preventDefault(); e.stopPropagation(); grade(Number(e.key) - 1); }
+    };
+    const close = modal(`<div class="row"><b>Review</b><span class="spacer" style="flex:1"></span><span class="muted" id="fc-left"></span></div>
+      <div class="fc-study" id="fc-stage"></div><div id="fc-actions"></div>`, a => {
+      if (a === "show") reveal();
+      if (a === "end") close();
+      if (/^g[0-3]$/.test(a || "")) grade(Number(a[1]));
+    });
+    document.addEventListener("keydown", onKey, true);
+    function show() {
+      do { card = allCards().find(c => c.id === queue[0]); if (!card && queue.length) { queue.shift(); done++; } } while (!card && queue.length); // deleted meanwhile
+      const stage = $("fc-stage"); if (!stage) return;
+      stage.innerHTML = ""; shown = false;
+      if (!card) {
+        $("fc-left").textContent = "";
+        stage.innerHTML = `<div class="fc-face"><div>All done for now 🎉</div></div>`;
+        $("fc-actions").innerHTML = `<div class="row end"><button class="primary" data-a="end">Close</button></div>`;
+        return;
+      }
+      $("fc-left").textContent = `${done + 1} of ${total}`;
+      stage.appendChild(cardFace(card.data, "q"));
+      $("fc-actions").innerHTML = `<div class="row end"><button class="primary" data-a="show">Show answer</button></div>`;
+    }
+    function reveal() {
+      if (!card || shown) return;
+      shown = true;
+      const a = cardFace(card.data, "a"); a.classList.add("fc-answer"); $("fc-stage").appendChild(a);
+      a.scrollIntoView({ block: "nearest" });
+      $("fc-actions").innerHTML = `<div class="fc-grades">${GRADES.map((g, i) => `<button class="secondary" data-a="g${i}">${g}<small>${spanText(nextReview(reviews[card.id], i).iv)}</small></button>`).join("")}</div>`;
+    }
+    function grade(g) {
+      if (!card || !shown) return;
+      saveReview(card.id, nextReview(reviews[card.id], g));
+      const id = queue.shift();
+      if (g === 0) queue.push(id); else done++;
+      show();
+    }
+    show();
+  }
+
   // ---------------------------------------------------------------- links to pages
 
   const PLINK_FONT = s => `600 ${s}px system-ui, -apple-system, Roboto, sans-serif`;
@@ -5986,7 +6174,7 @@
       duplicate: duplicateSelection,
       copy: () => copySelection(false),
       cut: cutSelection,
-      image: copySelectionImage,
+      image: copySelectionImage, card: () => cardDialog(),
       totext: inkToText,
       font: toggleSelectionFont,
       edit: editSelectionText,
@@ -6621,12 +6809,13 @@
       rename: renameBoard,
       pages: () => togglePages(true),
       history: openHistory,
+      cards: cardsDialog,
       search: searchDialog,
       shortcuts: shortcutsDialog,
       "clear-page": () => {
         const cs = currentSlot();
         if (!cs) return;
-        const list = [...pageItems(cs.page.key).values()];
+        const list = [...pageItems(cs.page.key).values()].filter(it => it.data.t !== "card");
         if (!list.length) {
           toast("Canvas is already empty", 1200);
           return;
@@ -6687,6 +6876,7 @@
   // Test hook for the local QA suite only (never on the real site).
   if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__nt = {
     previewing: () => !!preview,
+    nextReview, reviews: () => reviews,
     count: t => { let n = 0; for (const m of items.values()) for (const it of m.values()) if (!t || it.data.t === t) n++; return n; },
     texts: () => { const o = []; for (const m of items.values()) for (const it of m.values()) if (it.data.v != null) o.push(it.data.v); return o; },
     state: () => ({ pages: pages.length, outbox: outbox.size, peers: peers.size, live: !!(channel && channel.joined), tool, undo: undoStack.length, selCount: sel ? sel.items.length : 0, selBox: sel ? Object.assign({}, sel.box) : null, selRect: selScreenRect(), selDragging: !!(sel && sel.dragging), selMode: sel ? sel.mode : null, selScale: sel && sel.m ? sel.m.s : 1, marquee: !!(marquee && marquee.active) }),

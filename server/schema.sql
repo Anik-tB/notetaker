@@ -391,3 +391,31 @@ begin
   perform public.nt_pages(p_code, v_pages, v_pages_del);
   perform public.nt_apply(p_code, v_items, v_items_del);
 end $$;
+
+-- ------------------------------------------------------------------ Flashcards
+-- The cards are items of the notebook ("card"); when to see each one again is personal.
+
+create table if not exists public.card_reviews (
+  code  text not null references public.boards(code) on delete cascade,
+  uid   uuid not null,
+  card  text not null check (length(card) <= 40),
+  state jsonb not null check (pg_column_size(state) <= 1000),
+  primary key (code, uid, card)
+);
+
+create or replace function public.nt_reviews(p_code text)
+returns jsonb language sql stable security definer set search_path = public, auth as $$
+  select coalesce(jsonb_object_agg(card, state), '{}'::jsonb) from public.card_reviews where code = p_code and uid = auth.uid();
+$$;
+
+-- Saves reviews ({card: state}); of two devices the later review ("t") wins. Cards that are gone are forgotten.
+create or replace function public.nt_review(p_code text, p_reviews jsonb)
+returns void language plpgsql security definer set search_path = public, auth as $$
+begin
+  if auth.uid() is null then return; end if;
+  insert into public.card_reviews (code, uid, card, state)
+  select p_code, auth.uid(), r.key, r.value from jsonb_each(coalesce(p_reviews, '{}'::jsonb)) r
+  where exists (select 1 from public.board_items i where i.code = p_code and i.id = r.key and i.data->>'t' = 'card')
+  on conflict (code, uid, card) do update set state = excluded.state
+  where coalesce((excluded.state->>'t')::double precision, 0) >= coalesce((card_reviews.state->>'t')::double precision, 0);
+end $$;

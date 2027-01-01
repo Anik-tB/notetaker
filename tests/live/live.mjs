@@ -15,13 +15,13 @@ async function board() {
   await rpc("nt_pages", { p_code: c, p_put: [{ key: "page1", pos: 0, w: 1240, h: 1754, tpl: "BLANK", paper: -1, inf: false }], p_del: [] });
   return c;
 }
-async function open(c, prep) {
+async function open(c, prep, pages = 1) {
   const ctx = await browser.newContext({ viewport: { width: 1000, height: 800 }, serviceWorkers: "block" });
   const p = await ctx.newPage();
   p.on("pageerror", e => check("no page errors", false, e.message));
   if (prep) await prep(p);
   await p.goto(SITE + "/#" + c);
-  await p.waitForFunction(() => window.__nt && __nt.state().live && __nt.state().pages === 1, null, { timeout: 15000 });
+  await p.waitForFunction(n => window.__nt && __nt.state().live && __nt.state().pages === n, pages, { timeout: 15000 });
   await sleep(600);
   return p;
 }
@@ -148,9 +148,53 @@ async function until(p, n, ms) {
   await a.click(".hist-item:nth-of-type(2)");
   await a.waitForFunction(() => __nt.previewing(), null, { timeout: 5000 });
   await a.click("#preview-restore"); await a.click('[data-a="ok"]');
-  check("restoring brings it back for everyone", await until(a, 12, 5000) >= 0 && await until(b, 12, 5000) >= 0);
+  check("restoring brings it back for everyone", await until(a, 12, 5000) >= 0 && await until(b, 12, 3000) >= 0, `a=${await count(a)} b=${await count(b)}`);
   const after = (await rpc("nt_state", { p_code: c })).items.map(i => i.id + JSON.stringify(i.data)).sort().join();
   check("exactly as it was", after === before);
+}
+{ // 7. a link on page 1 goes to page 3, for writers and viewers
+  const c = await board();
+  await rpc("nt_pages", { p_code: c, p_put: [2, 3].map(i => ({ key: "page" + i, pos: i, w: 1240, h: 1754, tpl: "BLANK", paper: -1, inf: false })), p_del: [] });
+  const a = await open(c, null, 3), b = await open(await rpc("nt_view_link", { p_code: c, p_on: true }), null, 3);
+  const label = p => p.textContent("#page-label").then(t => t.trim());
+  await a.click("#more-btn"); await a.click('[data-mact="pagelink"]');
+  await a.selectOption("#pl-page", "page3"); await a.fill("#pl-text", "Chapter 3"); await sleep(400); await shot(a, "link-new"); await a.click('[data-a="ok"]');
+  await b.waitForFunction(() => __nt.count("plink") === 1, null, { timeout: 5000 });
+  await sleep(500); await shot(a, "page-link");
+  const mid = { x: 500, y: 400 };
+  await b.mouse.click(mid.x, mid.y); await sleep(900);
+  check("a viewer's click on a page link opens the page", (await label(b)).startsWith("3"), await label(b));
+  await a.mouse.dblclick(mid.x, mid.y); await sleep(900);
+  check("a double click opens it while selecting", (await label(a)).startsWith("3"), await label(a));
+}
+{ // 8. flashcards: make one from handwriting, study it, find it again after a reload
+  const c = await board(), a = await open(c);
+  await draw(a, 300);
+  await a.keyboard.press("v"); await a.keyboard.press("Control+a"); await a.waitForSelector('[data-sel="card"]');
+  await a.click('[data-sel="card"]');
+  await a.click('[data-a="ok"]');
+  check("a card needs a question", (await a.textContent("#fc-err")).includes("question"));
+  await a.fill("#fc-q", "What is this line?"); await sleep(400); await shot(a, "card-new");
+  check("nothing covers the card dialog", !await a.isVisible("#selbar") && await a.isVisible("#fc-pic canvas"));
+  await a.click('[data-a="ok"]');
+  await sleep(1200);
+  const v = await rpc("nt_view_link", { p_code: c, p_on: true }), b = await open(v);
+  const openCards = async p => { await p.click("#menu-btn"); await p.click('[data-act="cards"]'); await p.waitForSelector(".fc-row"); };
+  await openCards(a); await sleep(400); await shot(a, "cards");
+  await a.click('[data-a="due"]');
+  await a.keyboard.press("Space"); await sleep(300); await shot(a, "card-study");
+  check("the answer shows the handwriting", await a.locator(".fc-answer canvas").count() === 1);
+  await a.keyboard.press("1");
+  check("a card that was wrong comes back", (await a.textContent("#fc-stage")).includes("What is this line?"));
+  await a.keyboard.press("Space"); await a.keyboard.press("3");
+  check("then the review is done", (await a.textContent("#fc-stage")).includes("All done"));
+  await a.click('[data-a="end"]'); await a.reload(); await a.waitForFunction(() => window.__nt && __nt.state().live); await sleep(800);
+  await openCards(a);
+  check("it is remembered after a reload", (await a.textContent(".fc-row small")) === "in 1 day", await a.textContent(".fc-row small"));
+  await openCards(b);
+  check("viewers can study but not edit", await b.locator('[data-a="due"]').count() === 1 && await b.locator('[data-a="edit"],[data-a="new"],[data-a="del"]').count() === 0);
+  const ivs = await a.evaluate(() => { let r = null, t = Date.now(); const o = []; for (const g of [2, 2, 2, 2, 0, 2, 3]) { r = __nt.nextReview(r, g, t); o.push(r.iv); t += r.iv * 864e5; } return o.join(); });
+  check("intervals grow, and start again after a mistake", ivs === "1,3,8,20,0,1,4", ivs);
 }
 await browser.close();
 const ok = results.every(Boolean);
