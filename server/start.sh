@@ -3,6 +3,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+if grep -q '^CLOUD_URL=.' "$SCRIPT_DIR/.env" 2>/dev/null; then
+  echo "The server runs on Cloudflare now, so there is nothing to start here. Remove CLOUD_URL from server/.env to use this computer again."
+  exit 0
+fi
+
 if ! pg_isready -h 127.0.0.1 -p 5432 >/dev/null 2>&1; then
   sudo systemctl start postgresql
 fi

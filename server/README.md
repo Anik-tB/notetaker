@@ -1,5 +1,13 @@
 # NoteTaker Self-Hosted Backend (Local PostgreSQL + Go + Free Cloudflare Quick Tunnel)
 
+> **Since 1 January 2027 the live server is on Cloudflare (`../cloud`), not on this computer.** `CLOUD_URL` in
+> `server/.env` says so: the tunnel stays off, and the nightly backup fetches everything from Cloudflare.
+> The code here still works for hosting it yourself, and the tests compare the two servers.
+>
+> Put a backup back (replaces everything on the server): with `ADMIN_TOKEN` and `API_KEY` from `server/.env`,
+> `node cloud/data.mjs load https://notetaker-live.ote-aker.workers.dev ~/Backups/NoteTaker/<date>`.
+> Backups from before the move contain `db.dump` instead and belong to `./server/restore.sh`.
+
 Ultra-lightweight replacement for Supabase (~12 MB Go binary + low-RAM tuned local PostgreSQL).
 Works **with zero purchased domain** using Cloudflare Quick Tunnel + automatic `config.js` syncing on your Cloudflare Workers site (`https://notetaker-live.ote-aker.workers.dev`).
 

@@ -13,11 +13,11 @@ import java.util.concurrent.TimeUnit
 /**
  * Backend configuration used for live collaboration. Both values are public by design
  * (the "anon"/publishable key only allows calling the nt_* functions in schema.sql).
- * Automatically refreshes from `$WEB_URL/config.js` so rotating tunnel URLs work without rebuilding the APK.
+ * Automatically refreshes from `$WEB_URL/config.js`, so the server can move without rebuilding the APK.
  * Keep defaults in sync with web/config.js.
  */
 object CollabConfig {
-    private const val DEFAULT_SUPABASE_URL = "https://scanners-inspiration-explained-unity.trycloudflare.com"
+    private const val DEFAULT_SUPABASE_URL = "https://notetaker-live.ote-aker.workers.dev"
     private const val DEFAULT_SUPABASE_KEY = "nt_pub_15a2ad56b98a7af32d308d6115204cfb"
 
     @Volatile

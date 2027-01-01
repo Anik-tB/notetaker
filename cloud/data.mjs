@@ -69,8 +69,13 @@ const load = () => {
 };
 async function send(read, codes, folder) {
   for (const table of Object.keys(TABLES)) {
-    const rows = read(table);
-    let part = [], size = 0, first = true;
+    // Only what differs: every row written counts towards the free plan's 100,000 a day.
+    const all = read(table), have = new Set((await there(table)).map(r => JSON.stringify(r)));
+    const key = r => JSON.stringify(r.slice(0, KEYS[table] || 1)), keys = new Set(all.map(key));
+    const extra = [...have].some(t => !keys.has(key(JSON.parse(t))));
+    const rows = extra ? all : all.filter(r => !have.has(JSON.stringify(r)));
+    if (!extra && !rows.length) { console.log(`${table}: nothing new`); continue; }
+    let part = [], size = 0, first = extra;
     const flush = async () => {
       await ask(`/admin/import?table=${table}${first ? "&clear" : ""}`, { method: "POST", body: JSON.stringify(part) });
       part = []; size = 0; first = false;
@@ -81,7 +86,7 @@ async function send(read, codes, folder) {
       part.push(r); size += n;
     }
     await flush();
-    console.log(`${table}: ${rows.length} rows`);
+    console.log(`${table}: ${rows.length} rows sent`);
   }
   const known = new Set(codes);
   let n = 0;

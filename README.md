@@ -191,11 +191,11 @@ gh secret list -R Anik-tB/notetaker
 The web client (`web/`) is an Excalidraw-style vector whiteboard with live collaboration, local file support, and offline PWA capability.
 
 - **Hosted URL**: [https://notetaker-live.ote-aker.workers.dev](https://notetaker-live.ote-aker.workers.dev)
-- **Deployment**: Powered by Cloudflare Workers (static asset pipeline via `wrangler.jsonc`):
+- **Deployment**: Website, API, live sync and storage run on Cloudflare (`cloud/`, free plan):
   ```bash
-  npx wrangler deploy
+  cd cloud && npx wrangler deploy
   # Or with mise:
-  PATH="$HOME/.local/share/mise/shims:$PATH" npx wrangler deploy
+  cd cloud && PATH="$HOME/.local/share/mise/shims:$PATH" npx wrangler deploy
   ```
 
 ### Web Client Features:
