@@ -3,9 +3,9 @@ name: Tests
 on:
   push:
     branches: [main, "ci/**"]
-    paths: ["server/**", "web/**", "tests/**", ".github/workflows/tests.yml"]
+    paths: ["server/**", "web/**", "cloud/**", "tests/**", ".github/workflows/tests.yml"]
   pull_request:
-    paths: ["server/**", "web/**", "tests/**", ".github/workflows/tests.yml"]
+    paths: ["server/**", "web/**", "cloud/**", "tests/**", ".github/workflows/tests.yml"]
   workflow_dispatch:
 
 permissions:
@@ -87,3 +87,47 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: screenshots, path: tests/live/screenshots, retention-days: 5, if-no-files-found: ignore }
+
+  cloud:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { suite: [same-answers, writing-together] }
+    env:
+      DATABASE_URL: postgres://postgres:ci@127.0.0.1:5432/postgres?sslmode=disable
+      API_KEY: nt_pub_15a2ad56b98a7af32d308d6115204cfb # public, same as in cloud/wrangler.jsonc
+      GOOGLE_CLIENT_ID: 659108664306-oo101pbcagjgvaqmfkhaj47pdt6s3gdh.apps.googleusercontent.com
+      JWT_SECRET: ci-secret-ci-secret-ci-secret-ci-secret
+      ADMIN_TOKEN: ci-admin-ci-admin-ci-admin-ci-admin
+      WRANGLER_SEND_METRICS: "false"
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: ci }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: cloud/package-lock.json }
+      - run: psql "$DATABASE_URL" -q -v ON_ERROR_STOP=1 -f server/schema.sql
+      - name: Start both servers
+        run: |
+          (cd server && go build -o /tmp/nt-server . && nohup /tmp/nt-server > /tmp/nt-server.log 2>&1 &)
+          cd cloud && npm ci --silent
+          printf 'JWT_SECRET=%s\nADMIN_TOKEN=%s\nGOOGLE_CERTS_URL=http://127.0.0.1:8799/\n' "$JWT_SECRET" "$ADMIN_TOKEN" > .dev.vars
+          nohup npm run dev > /tmp/nt-cloud.log 2>&1 &
+          for port in 8787 8790; do curl -sf --retry 60 --retry-delay 1 --retry-all-errors http://localhost:$port/healthz; done
+      - if: matrix.suite == 'same-answers'
+        run: node tests/server.mjs
+        working-directory: cloud
+        env: { OLD: "http://127.0.0.1:8787", NEW: "http://localhost:8790" }
+      - if: matrix.suite == 'writing-together'
+        run: npm ci --silent && npm test
+        working-directory: tests/live
+        env: { API_URL: "http://localhost:8790", SITE_URL: "http://localhost:8790" }
+      - if: failure()
+        run: tail -80 /tmp/nt-cloud.log; tail -20 /tmp/nt-server.log

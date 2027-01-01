@@ -1,0 +1,24 @@
+// The NoteTaker server on Cloudflare: website, API, live sync and storage in one Worker (free plan).
+// This is the test copy; the live site is still deployed from ../wrangler.jsonc.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "notetaker-test",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "../web",
+    "run_worker_first": ["/config.js", "/rest/*", "/realtime/*", "/storage/*", "/auth/*", "/admin/*", "/healthz"]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "STORE", "class_name": "Store" },
+      { "name": "FILES", "class_name": "Files" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Store", "Files"] }],
+  // Both are public: every web page contains them. Secrets: JWT_SECRET, and ADMIN_TOKEN while moving data.
+  "vars": {
+    "API_KEY": "nt_pub_15a2ad56b98a7af32d308d6115204cfb",
+    "GOOGLE_CLIENT_ID": "659108664306-oo101pbcagjgvaqmfkhaj47pdt6s3gdh.apps.googleusercontent.com"
+  }
+}
