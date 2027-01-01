@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=5.2">
+<link rel="stylesheet" href="style.css?v=5.3">
 <link rel="icon" type="image/svg+xml" href="logo.svg">
 <link rel="icon" type="image/png" sizes="192x192" href="logo-192.png">
 <link rel="preload" href="fonts/Excalifont-Regular.woff2" as="font" type="font/woff2" crossorigin>
@@ -99,6 +99,7 @@
     <!-- Centered Excalidraw Floating Toolbar Pill -->
     <div class="toolbar-wrapper">
       <div id="view-badge" class="pill"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>View only</div>
+      <div id="preview-bar" class="pill"><span id="preview-when"></span><button id="preview-back" class="link">Back to now</button><button id="preview-restore" class="primary small">Restore</button></div>
       <nav id="toolbar" class="pill excal-toolbar" role="toolbar" aria-label="Canvas tools">
         <button id="tool-lock" class="tool lock-tool" data-tip="Keep tool active after drawing" aria-label="Lock tool">
           <svg viewBox="0 0 24 24" class="lock-svg"><path class="lock-shackle" d="M8 11V7a4 4 0 018 0v4"/><rect class="lock-body" x="5" y="11" width="14" height="10" rx="2"/><circle class="lock-keyhole" cx="12" cy="16" r="1.2"/></svg>
@@ -317,6 +318,7 @@
     <!-- Canvas Tools & Navigation -->
     <button data-act="rename"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>Rename notebook…</button>
     <button data-act="pages"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="9" rx="1.5"/><rect x="3" y="15" width="7" height="6" rx="1.5"/><rect x="14" y="15" width="7" height="6" rx="1.5"/></svg>All pages…<span class="key">G</span></button>
+    <button data-act="history"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 109-9 9 9 0 00-7.5 4M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg>Version history</button>
     <button data-act="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>Find on canvas<span class="key">Ctrl+F</span></button>
     <button data-act="shortcuts"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 15h10"/></svg>Help &amp; shortcuts<span class="key">?</span></button>
     <button data-act="clear-page" class="danger"><svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/></svg>Reset the canvas</button>
@@ -349,6 +351,12 @@
       <button id="pp-pdf" class="tool" title="Export PDF" aria-label="Export PDF"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 12v6M9 15l3 3 3-3"/></svg></button>
       <button id="pp-add" class="primary small">+ Add page</button><button id="pp-close" class="tool" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div id="pp-list" class="pp-list"></div>
+  </aside>
+
+  <aside id="history-panel" class="pages-panel hidden" aria-label="Version history">
+    <div class="pp-head"><b>Version history</b><span class="spacer"></span>
+      <button id="hist-close" class="tool" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div id="hist-list" class="pp-list"></div>
   </aside>
 
   <div id="selbar" class="pill hidden" role="toolbar" aria-label="Selection options">
@@ -390,7 +398,7 @@
 <div id="tasks"></div>
 
 <script src="config.js"></script>
-<script src="app.js?v=5.7"></script>
+<script src="app.js?v=5.8"></script>
 <script>
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {

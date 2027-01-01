@@ -125,6 +125,9 @@ func (s *Server) cleanupLoop(ctx context.Context) {
 			return
 		case <-t.C:
 			_, _ = s.db.Exec(ctx, `DELETE FROM auth.refresh_tokens WHERE expires_at < now()`)
+			// Keep in step with nt_history_from().
+			_, _ = s.db.Exec(ctx, `DELETE FROM public.item_history WHERE until < now() - interval '30 days'`)
+			_, _ = s.db.Exec(ctx, `DELETE FROM public.page_history WHERE until < now() - interval '30 days'`)
 			s.guard.forgetIdle()
 		}
 	}

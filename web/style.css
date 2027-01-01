@@ -1105,9 +1105,19 @@ body.menu-open [data-tip="Menu"]::after,
 #view-badge svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.85; stroke-linecap: round; stroke-linejoin: round; }
 body.viewing #view-badge { display: flex; }
 body.viewing :is(#toolbar, #props, #share, #undo, #redo, .vsep:has(+ #undo), #pp-add, .pp-acts, #vote-end),
-body.viewing #menu :is([data-act="open"], [data-act="import-pdf"], [data-act="collab"], [data-act="rename"], [data-act="clear-page"]) { display: none !important; }
+body.viewing #menu :is([data-act="open"], [data-act="import-pdf"], [data-act="collab"], [data-act="rename"], [data-act="history"], [data-act="clear-page"]) { display: none !important; }
 body.viewing :is(#title, #timer-pill) { pointer-events: none; }
 body.viewing #collab-pill:not(:has(.avatar)) { display: none; }
 #view-link p { margin: 6px 0 0; font-size: 13.5px; }
 #view-link .link { padding: 2px 6px; text-decoration: underline; }
 #view-link .link.danger { color: var(--danger); }
+
+/* Version history */
+.hist-item { display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border: 1px solid transparent; border-radius: 14px; background: none; color: var(--ink); text-align: left; cursor: pointer; flex: none; }
+.hist-item:hover { background: var(--surface-2); }
+.hist-item.cur { border-color: var(--accent); background: var(--accent-soft); }
+.hist-item b { font-size: 13.5px; font-weight: 600; }
+.hist-item small { color: var(--muted); font-size: 12px; }
+#preview-bar { display: none; height: 44px; padding: 0 6px 0 16px; align-items: center; gap: 4px; font-size: 14px; font-weight: 500; white-space: nowrap; pointer-events: auto; }
+body.preview #preview-bar { display: flex; }
+body.preview #view-badge { display: none; }

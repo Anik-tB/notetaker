@@ -225,3 +225,169 @@ begin
   end if;
   update public.boards set updated_at = now() where code = p_code;
 end $$;
+
+-- ------------------------------------------------------------------ Version history
+-- Every change keeps what was there before, with the time it was valid ([at, until)). Together with
+-- the current rows that gives the notebook exactly as it was at any moment of the last 30 days.
+
+create table if not exists public.item_history (
+  code    text not null references public.boards(code) on delete cascade,
+  id      text not null,
+  page    text not null,
+  data    jsonb not null,
+  deleted boolean not null,
+  at      timestamptz not null,
+  until   timestamptz not null
+);
+create index if not exists item_history_code on public.item_history (code, until);
+create index if not exists item_history_until on public.item_history (until);
+
+create table if not exists public.page_history (
+  code    text not null references public.boards(code) on delete cascade,
+  key     text not null,
+  data    jsonb not null,
+  deleted boolean not null,
+  at      timestamptz not null,
+  until   timestamptz not null
+);
+create index if not exists page_history_code on public.page_history (code, until);
+create index if not exists page_history_until on public.page_history (until);
+
+-- When keeping history began: nothing is known about changes before that.
+create table if not exists public.history_start (at timestamptz primary key);
+insert into public.history_start select now() where not exists (select 1 from public.history_start);
+
+-- When the content last changed (updated_at also moves when the same content is saved again).
+-- Null in rows from before the history.
+alter table public.board_items add column if not exists changed_at timestamptz;
+alter table public.board_items alter column changed_at set default now();
+alter table public.board_pages add column if not exists changed_at timestamptz;
+alter table public.board_pages alter column changed_at set default now();
+
+create or replace function public.nt_page_json(p public.board_pages)
+returns jsonb language sql immutable as $$
+  select jsonb_build_object('key', p.key, 'pos', p.pos, 'w', p.width, 'h', p.height, 'tpl', p.template,
+    'paper', p.paper, 'inf', p.infinite, 'bg', p.bg, 'del', p.deleted);
+$$;
+
+create or replace function public.nt_keep_item()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare v_from timestamptz := coalesce(old.changed_at, old.updated_at);
+begin
+  if old.page = new.page and old.data = new.data and old.deleted = new.deleted then
+    new.changed_at := v_from;
+    return new;
+  end if;
+  if v_from < now() then
+    insert into public.item_history (code, id, page, data, deleted, at, until)
+    values (old.code, old.id, old.page, case when old.deleted then '{}'::jsonb else old.data end, old.deleted, v_from, now());
+  end if;
+  new.changed_at := now();
+  return new;
+end $$;
+create or replace trigger keep_item before update on public.board_items
+  for each row execute function public.nt_keep_item();
+
+create or replace function public.nt_keep_page()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare v_from timestamptz := coalesce(old.changed_at, old.updated_at);
+begin
+  if public.nt_page_json(old) = public.nt_page_json(new) then
+    new.changed_at := v_from;
+    return new;
+  end if;
+  if v_from < now() then
+    insert into public.page_history (code, key, data, deleted, at, until)
+    values (old.code, old.key, public.nt_page_json(old), old.deleted, v_from, now());
+  end if;
+  new.changed_at := now();
+  return new;
+end $$;
+create or replace trigger keep_page before update on public.board_pages
+  for each row execute function public.nt_keep_page();
+
+create or replace function public.nt_history_from()
+returns timestamptz language sql stable security definer set search_path = public as $$
+  select greatest((select min(at) from public.history_start), now() - interval '30 days');
+$$;
+
+create or replace function public.nt_items_at(p_code text, p_at timestamptz)
+returns table (id text, page text, data jsonb) language sql stable security definer set search_path = public as $$
+  select i.id, i.page, i.data from public.board_items i
+  where i.code = p_code and not i.deleted and coalesce(i.changed_at, i.updated_at) <= p_at
+  union all
+  select h.id, h.page, h.data from public.item_history h
+  where h.code = p_code and not h.deleted and h.at <= p_at and h.until > p_at;
+$$;
+
+create or replace function public.nt_pages_at(p_code text, p_at timestamptz)
+returns table (key text, data jsonb) language sql stable security definer set search_path = public as $$
+  select p.key, public.nt_page_json(p) from public.board_pages p
+  where p.code = p_code and not p.deleted and coalesce(p.changed_at, p.updated_at) <= p_at
+  union all
+  select h.key, h.data from public.page_history h
+  where h.code = p_code and not h.deleted and h.at <= p_at and h.until > p_at;
+$$;
+
+-- The moments worth going back to, newest first: the end of every 5 minutes with changes, and the
+-- moment right before a lot was removed at once.
+create or replace function public.nt_versions(p_code text)
+returns jsonb language sql stable security definer set search_path = public as $$
+  with start as (select public.nt_history_from() as at),
+  event as (
+    select coalesce(changed_at, updated_at) as t, 1 as n, deleted::int as gone, deleted::int as weight from public.board_items where code = p_code
+    union all select at, 1, deleted::int, deleted::int from public.item_history where code = p_code
+    union all select coalesce(changed_at, updated_at), 0, 0, deleted::int * 10 from public.board_pages where code = p_code
+    union all select at, 0, 0, deleted::int * 10 from public.page_history where code = p_code
+  ),
+  moment as (
+    select greatest(t, s.at) as t, sum(n) filter (where t > s.at) as n, sum(gone) filter (where t > s.at) as gone,
+           coalesce(sum(weight) filter (where t > s.at), 0) as weight
+    from event, start s group by 1
+  ),
+  marked as (
+    select *, (weight >= 10 or date_bin('5 minutes', t, 'epoch') is distinct from lag(date_bin('5 minutes', t, 'epoch')) over (order by t))::int as first
+    from moment
+  ),
+  grouped as (select *, sum(first) over (order by t) as g from marked),
+  version as (
+    select max(t) as at, coalesce(sum(n), 0) as changes, coalesce(sum(gone), 0) as removed
+    from grouped group by g order by 1 desc limit 500
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('at', at, 'changes', changes, 'removed', removed) order by at desc), '[]'::jsonb) from version;
+$$;
+
+-- The notebook as it was at p_at, in the form of nt_state.
+create or replace function public.nt_version(p_code text, p_at timestamptz)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select jsonb_build_object(
+    'pages', coalesce((select jsonb_agg(data order by (data->>'pos')::double precision) from public.nt_pages_at(p_code, p_at)), '[]'::jsonb),
+    'items', coalesce((select jsonb_agg(jsonb_build_object('id', id, 'page', page, 'data', data)) from public.nt_items_at(p_code, p_at)), '[]'::jsonb))
+  where exists (select 1 from public.boards where code = p_code) and p_at >= public.nt_history_from() - interval '1 hour';
+$$;
+
+-- Makes the notebook what it was at p_at. This is a change like any other: it can be taken back the same way.
+create or replace function public.nt_restore(p_code text, p_at timestamptz)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  v_pages jsonb; v_pages_del text[]; v_items jsonb; v_items_del text[];
+begin
+  if p_at < public.nt_history_from() - interval '1 hour' then
+    raise exception 'this version is no longer kept';
+  end if;
+  if not exists (select 1 from public.nt_pages_at(p_code, p_at)) then
+    raise exception 'there were no pages at that time';
+  end if;
+  select coalesce(jsonb_agg(o.data), '[]'::jsonb) into v_pages
+  from public.nt_pages_at(p_code, p_at) o left join public.board_pages p on p.code = p_code and p.key = o.key
+  where p.key is null or public.nt_page_json(p) <> o.data;
+  select array_agg(p.key) into v_pages_del from public.board_pages p
+  where p.code = p_code and not p.deleted and p.key not in (select o.key from public.nt_pages_at(p_code, p_at) o);
+  select coalesce(jsonb_agg(jsonb_build_object('id', o.id, 'page', o.page, 'data', o.data)), '[]'::jsonb) into v_items
+  from public.nt_items_at(p_code, p_at) o left join public.board_items i on i.code = p_code and i.id = o.id
+  where i.id is null or i.deleted or i.page <> o.page or i.data <> o.data;
+  select array_agg(i.id) into v_items_del from public.board_items i
+  where i.code = p_code and not i.deleted and i.id not in (select o.id from public.nt_items_at(p_code, p_at) o);
+  perform public.nt_pages(p_code, v_pages, v_pages_del);
+  perform public.nt_apply(p_code, v_items, v_items_del);
+end $$;

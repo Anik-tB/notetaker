@@ -182,7 +182,7 @@ func (s *Server) announceSaved(fn string, args map[string]json.RawMessage, from 
 		if !s.hub.allRelayed(topic, ops) {
 			s.hub.hintSync(topic, from)
 		}
-	case "nt_pages", "nt_rename_board":
+	case "nt_pages", "nt_rename_board", "nt_restore":
 		s.hub.hintSync(topic, from)
 	}
 }

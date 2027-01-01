@@ -25,6 +25,7 @@ const (
 	budgetRefill = 512 << 10 // per second
 	// Small requests cost at least this much, which also limits how many there can be.
 	minUploadCost = 128 << 10
+	restoreCost   = 4 << 20
 	newBoardCost  = 8 << 20 // 128 new notebooks at once, then one every 16 s
 )
 

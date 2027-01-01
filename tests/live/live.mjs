@@ -5,7 +5,7 @@ const { API_KEY: KEY, API_URL: API = "http://127.0.0.1:8787", SITE_URL: SITE = "
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const key = () => Math.random().toString(36).slice(2, 12).padEnd(12, "x");
 const rpc = (fn, a) => fetch(`${API}/rest/v1/rpc/${fn}`, { method: "POST", headers: { apikey: KEY, "Content-Type": "application/json" }, body: JSON.stringify(a) }).then(async r => { if (!r.ok) throw new Error(await r.text()); return r.json(); });
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: "chrome" }); // the runner has Chrome: nothing to download
 const results = [];
 const check = (name, ok, info = "") => { results.push(ok); console.log(`${ok ? "PASS" : "FAIL"}  ${name}  ${info}`); };
 
@@ -120,6 +120,37 @@ async function until(p, n, ms) {
   const ended = await b.waitForSelector("text=This link was turned off", { timeout: 8000 }).then(() => true, () => false);
   check("turning the link off ends it at once", ended && await rpc("nt_state", { p_code: v }) === null);
   await shot(b, "turned-off");
+}
+{ // 6. everything was erased by mistake: look at the version before it, then bring it back for everyone
+  const c = await board(), a = await open(c), b = await open(c);
+  const ink = i => ({ id: "s" + i, page: "page1", data: { t: "ink", k: 0, c: -16777216, s: 4, p: [100, 200 + i * 30, 50, 400, 210 + i * 30, 50] } });
+  await rpc("nt_apply", { p_code: c, p_put: Array.from({ length: 12 }, (_, i) => ink(i)), p_del: [] });
+  await until(b, 12, 4000);
+  const before = (await rpc("nt_state", { p_code: c })).items.map(i => i.id + JSON.stringify(i.data)).sort().join();
+  await rpc("nt_apply", { p_code: c, p_put: [], p_del: Array.from({ length: 12 }, (_, i) => "s" + i) });
+  check("everything is erased for both", await until(a, 0, 4000) >= 0 && await until(b, 0, 4000) >= 0);
+  await a.click("#menu-btn"); await a.click('[data-act="history"]');
+  await a.waitForSelector(".hist-item:nth-of-type(2)");
+  await a.click(".hist-item:nth-of-type(2)");
+  await a.waitForFunction(() => __nt.previewing(), null, { timeout: 5000 });
+  check("the version before the mistake is listed", await count(a) === 12);
+  await shot(a, "history");
+  await draw(b, 600); await sleep(600);
+  await a.keyboard.press("p"); await draw(a, 700);
+  check("looking at it changes nothing for the others", await count(a) === 12 && await count(b) === 1);
+  await a.click("#preview-back");
+  check("back to now shows what happened meanwhile", await until(a, 1, 4000) >= 0 && !await a.evaluate(() => __nt.previewing()));
+  await draw(a, 650);
+  check("writing works again afterwards", await until(b, 2, 4000) >= 0);
+  await sleep(1000);
+  await a.click("#menu-btn"); await a.click('[data-act="history"]');
+  await a.waitForSelector(".hist-item:nth-of-type(2)");
+  await a.click(".hist-item:nth-of-type(2)");
+  await a.waitForFunction(() => __nt.previewing(), null, { timeout: 5000 });
+  await a.click("#preview-restore"); await a.click('[data-a="ok"]');
+  check("restoring brings it back for everyone", await until(a, 12, 5000) >= 0 && await until(b, 12, 5000) >= 0);
+  const after = (await rpc("nt_state", { p_code: c })).items.map(i => i.id + JSON.stringify(i.data)).sort().join();
+  check("exactly as it was", after === before);
 }
 await browser.close();
 const ok = results.every(Boolean);

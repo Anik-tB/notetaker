@@ -1135,7 +1135,8 @@
   // ================================================================== EDITOR STATE
 
   let code = null, title = "", channel = null, since = null;
-  let readOnly = false; // opened through a view-only link
+  let readOnly = false; // opened through a view-only link, or showing an older version
+  function setReadOnly(on) { readOnly = on; document.body.classList.toggle("viewing", on); }
   let canvasBg = store.get("nt.canvasBg", "");
   let pages = [];                 // [{key,pos,w,h,tpl,paper,inf,bg}] in order
   const items = new Map();        // pageKey -> Map(id -> item)
@@ -2834,6 +2835,102 @@
     }
     flushing = false;
   }
+  // ------------------------------------------------------------------ version history
+
+  let preview = null; // the older version on screen, as listed by nt_versions
+  async function openHistory() {
+    if (!code || !channel) { toast("Version history works in shared notebooks. Use Share first.", 3000); return; }
+    togglePages(false);
+    $("history-panel").classList.remove("hidden");
+    const list = $("hist-list");
+    list.innerHTML = `<p class="muted">Loading…</p>`;
+    let versions;
+    try {
+      if (outbox.size) await flush();
+      versions = await rpc("nt_versions", { p_code: code }) || [];
+    } catch (e) {
+      console.warn("history", e);
+      list.innerHTML = `<p class="error">Couldn't load the history. Check your connection and try again.</p>`;
+      return;
+    }
+    list.innerHTML = versions.length ? "" : `<p class="muted">Nothing here yet.</p>`;
+    let day = "";
+    versions.forEach((v, i) => {
+      const d = new Date(v.at), g = d.toDateString() === new Date().toDateString() ? "Today" : d.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+      if (g !== day) { day = g; const h = document.createElement("div"); h.className = "group-title"; h.textContent = g; list.appendChild(h); }
+      const b = document.createElement("button"); b.className = "hist-item" + (i ? "" : " cur");
+      const what = [v.changes ? `${v.changes} change${v.changes > 1 ? "s" : ""}` : "", v.removed > 9 ? `${v.removed} removed` : ""].filter(Boolean).join(" · ");
+      b.innerHTML = `<b>${esc(d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }))}${i ? "" : " · Now"}</b><small>${esc(what || "Before the first change")}</small>`;
+      b.onclick = async () => {
+        if (!(i ? await showVersion(v) : await leaveVersion())) return;
+        list.querySelectorAll(".hist-item").forEach(x => x.classList.toggle("cur", x === b));
+      };
+      list.appendChild(b);
+    });
+  }
+  function closeHistory() {
+    if ($("history-panel").classList.contains("hidden") && !preview) return;
+    $("history-panel").classList.add("hidden");
+    leaveVersion();
+  }
+  function replaceContent(st) {
+    clearSelection(); closeThread();
+    pages = []; items.clear(); caches.clear(); waiting.clear(); liveEdits.clear();
+    applyPageRows(st.pages); applyRows(st.items);
+    relayout(); render();
+  }
+  let versionWanted = 0; // only the last click counts
+  async function showVersion(v) {
+    const n = ++versionWanted;
+    if (editing) closeText(true);
+    try {
+      if (!preview && outbox.size) await flush();
+      if (!preview && outbox.size) { toast("Some changes aren't saved yet. Try again in a moment.", 3000); return false; }
+      const st = await rpc("nt_version", { p_code: code, p_at: v.at });
+      if (n !== versionWanted) return false;
+      if (!st) throw new Error("no longer kept");
+      if (!preview && outbox.size) { toast("Some changes aren't saved yet. Try again in a moment.", 3000); return false; }
+      if (!preview) { flushSaveLocal(); toolBefore = tool === "shape" ? shapeKind : tool; }
+      preview = v;
+      setReadOnly(true); setTool("hand");
+      replaceContent(st);
+      document.body.classList.add("preview");
+      $("preview-when").textContent = new Date(v.at).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+      return true;
+    } catch (e) { console.warn("version", e); toast("Couldn't open this version: " + e.message, 3000); return false; }
+  }
+  let toolBefore = "pen";
+  /** Back to the notebook as it is now. */
+  async function leaveVersion() {
+    const n = ++versionWanted;
+    if (!preview) return true;
+    try {
+      const st = await rpc("nt_state", { p_code: code, p_since: null });
+      if (n !== versionWanted) return false;
+      if (!st) throw new Error("this notebook no longer exists");
+      preview = null;
+      replaceContent(st); since = st.now;
+      setReadOnly(false); setTool(toolBefore);
+      document.body.classList.remove("preview");
+      sync(); scheduleSaveLocal();
+      return true;
+    } catch (e) { console.warn("version", e); toast("Couldn't load the current notebook: " + e.message, 4000); return false; }
+  }
+  function restoreVersion() {
+    const v = preview; if (!v) return;
+    modal(`<h3>Restore this version?</h3><p>The notebook goes back to ${esc($("preview-when").textContent)} for everyone in it. What is there now stays in the history, so you can return to it.</p>
+      <div class="row end"><button class="link" data-a="no">Cancel</button><button class="primary" data-a="ok">Restore</button></div>`, async (a, close) => {
+      if (!a) return;
+      close();
+      if (a !== "ok") return;
+      try { await rpc("nt_restore", { p_code: code, p_at: v.at }); }
+      catch (e) { toast("Couldn't restore: " + e.message, 4000); return; }
+      undoStack.length = 0; redoStack.length = 0; updateUndo();
+      closeHistory();
+      toast("Version restored", 2000);
+    });
+  }
+
   const pageRow = p => ({ key: p.key, pos: p.pos, w: p.w, h: p.h, tpl: p.tpl, paper: p.paper, inf: p.inf, bg: p.bg || null });
   async function pushPages(list, del) {
     if (readOnly) return;
@@ -2879,11 +2976,13 @@
 
   let syncing = false, syncAgain = false;
   async function sync() {
+    if (preview) return; // the newest state is loaded when the old version is closed
     if (syncing) { syncAgain = true; return; }
     syncing = true;
     try {
       const p_since = since ? new Date(new Date(since.replace(/(\.\d{3})\d+/, "$1")).getTime() - 10000).toISOString() : null;
       const st = await rpc("nt_state", { p_code: code, p_since });
+      if (preview) return;
       if (!st && readOnly) { viewEnded(); return; }
       if (!st) { toast("This shared notebook no longer exists", 0); return; }
       if (st.title && st.title !== title) setTitle(st.title);
@@ -2931,7 +3030,7 @@
   let following = null;
 
   function onBroadcast(event, p) {
-    if (!p || p.u === me.id) return;
+    if (!p || p.u === me.id || preview) return;
     if (event === "ops") {
       applyRows((p.put || []).map(o => ({ id: o.id, page: p.pg, data: o.data })).concat((p.del || []).map(id => ({ id, page: p.pg, del: true }))), true);
     } else if (event === "sync") sync();
@@ -4691,7 +4790,7 @@
     if (mod) return;
     if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); deleteSelection(); return; }
     if (e.key === "Enter" && sel && sel.items.some(it => it.data.t === "text" || it.data.t === "sticky")) { e.preventDefault(); editSelectionText(); return; }
-    if (e.key === "Escape") { stopPresent(); closeThread(); clearSelection(); closeContext(); togglePages(false); $("more").classList.add("hidden"); $("menu").classList.add("hidden"); document.body.classList.remove("menu-open"); $("menu-btn").setAttribute("data-tip", "Menu"); return; }
+    if (e.key === "Escape") { closeHistory(); stopPresent(); closeThread(); clearSelection(); closeContext(); togglePages(false); $("more").classList.add("hidden"); $("menu").classList.add("hidden"); document.body.classList.remove("menu-open"); $("menu-btn").setAttribute("data-tip", "Menu"); return; }
     if (e.key === "?") { shortcutsDialog(); return; }
     if (k === "g") { togglePages(); return; }
     if (e.key === " ") { spaceDown = true; canvas.style.cursor = "grab"; e.preventDefault(); return; }
@@ -5365,7 +5464,7 @@
   };
   function togglePages(open = !ppOpen) {
     ppOpen = open; $("pages-panel").classList.toggle("hidden", !open);
-    if (open) { $("menu").classList.add("hidden"); renderPagesPanel(); }
+    if (open) { $("menu").classList.add("hidden"); closeHistory(); renderPagesPanel(); }
   }
   const schedulePagesPanel = () => { if (!ppOpen) return; clearTimeout(ppTimer); ppTimer = setTimeout(renderPagesPanel, 500); };
   function markCurrentPage() {
@@ -5856,6 +5955,9 @@
   if ($("page-add")) $("page-add").onclick = addPage;
   $("pp-add").onclick = addPage;
   $("pp-close").onclick = () => togglePages(false);
+  $("hist-close").onclick = closeHistory;
+  $("preview-back").onclick = closeHistory;
+  $("preview-restore").onclick = restoreVersion;
   $("img-btn").onclick = () => $("file-image").click();
   $("file-image").onchange = e => { const f = e.target.files[0]; e.target.value = ""; insertImageFile(f); };
   $("file-pdf").onchange = e => { const f = e.target.files[0]; e.target.value = ""; importPdf(f); };
@@ -6454,6 +6556,7 @@
       account: () => auth.user ? auth.signOut() : auth.signIn(),
       rename: renameBoard,
       pages: () => togglePages(true),
+      history: openHistory,
       search: searchDialog,
       shortcuts: shortcutsDialog,
       "clear-page": () => {
@@ -6519,6 +6622,7 @@
 
   // Test hook for the local QA suite only (never on the real site).
   if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__nt = {
+    previewing: () => !!preview,
     count: t => { let n = 0; for (const m of items.values()) for (const it of m.values()) if (!t || it.data.t === t) n++; return n; },
     texts: () => { const o = []; for (const m of items.values()) for (const it of m.values()) if (it.data.v != null) o.push(it.data.v); return o; },
     state: () => ({ pages: pages.length, outbox: outbox.size, peers: peers.size, live: !!(channel && channel.joined), tool, undo: undoStack.length, selCount: sel ? sel.items.length : 0, selBox: sel ? Object.assign({}, sel.box) : null, selRect: selScreenRect(), selDragging: !!(sel && sel.dragging), selMode: sel ? sel.mode : null, selScale: sel && sel.m ? sel.m.s : 1, marquee: !!(marquee && marquee.active) }),
@@ -6555,8 +6659,7 @@
   }
 
   async function openEditor(c) {
-    readOnly = isViewCode(c);
-    document.body.classList.toggle("viewing", readOnly);
+    setReadOnly(isViewCode(c));
     let b = null;
     let isLocal = false;
     let joinErr = null;
